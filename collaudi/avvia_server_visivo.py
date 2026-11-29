@@ -156,8 +156,17 @@ def _prepara(porta):
         sistema.stripe.stato_sessione = (
             lambda sessione: "paid" if isinstance(sessione, str) and sessione.startswith("cs_")
             else "")
+        # g4 (29/11): un evento SENZA `payment_intent` fa rileggere al webhook il pagamento
+        # dietro la sessione. Il banco non ne ha (la sessione non esiste), e lo dice come
+        # Stripe: «nessun pagamento dietro» (ok, pi vuoto). Senza pagamento gia' tenuto il
+        # webhook conferma come prima: e' il caso B di `admin_rimborsa_browser.js` (pagata
+        # senza payment_intent -> «da restituire a mano»). Gli eventi COL payment_intent non
+        # rileggono niente. La rilettura vera la prova test_fase83_server (prove `test_g4_*`).
+        sistema.stripe.pagamento_della_sessione = (
+            lambda sessione: {"ok": True, "pi": "", "stato": "", "incassabile_cents": 0,
+                              "motivo": ""})
         print("RILETTURA SIMULATA: il banco non completa un Checkout, la sessione risulta "
-              "pagata (chiave di prova, solo collaudi)", flush=True)
+              "pagata e senza pagamento dietro (chiave di prova, solo collaudi)", flush=True)
     return sistema
 
 

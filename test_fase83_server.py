@@ -15720,9 +15720,11 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         with self.assertLogs("core_auto.server", level="INFO") as reg:
             s, esito = self._paga(rif, "cs_altra_pagina", None, "evt_2")
         rec, dj = self._pendente(rif)
-        self.assertEqual((200, False, "pagato", self.PI_PRIMO, cs_primo),
-                         (s, esito.get("confermato"), rec["stato"], dj.get("stripe_pi"),
-                          dj.get("stripe_cs")),
+        # la risposta INTERA (giudice della CI, PR #363: `"ricevuto": True -> False` passava)
+        self.assertEqual((200, {"ricevuto": True, "tipo": "checkout.session.completed",
+                                "confermato": False, "motivo": "sessione_senza_pagamento"},
+                          "pagato", self.PI_PRIMO, cs_primo),
+                         (s, esito, rec["stato"], dj.get("stripe_pi"), dj.get("stripe_cs")),
                          "UNA SESSIONE CHE NON HA PRESO SOLDI HA RISCRITTO LA PAGINA DEL PAGAMENTO "
                          "TENUTO (%r)" % (esito,))
         self.assertEqual([], [x.getMessage() for x in reg.records if x.levelname == "ERROR"],
