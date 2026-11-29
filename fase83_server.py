@@ -11338,6 +11338,27 @@ class RouterHTTP:
             # 180 caratteri che il Guardiano manda per email (fase186), il secondo pagamento per primo.
             # Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento.
             _pi_arrivato = pi_bloccato or str(obj0.get("payment_intent") or "")
+            # g4 (29/11, «autorizzato»): un evento SENZA `payment_intent` nel corpo spegneva questo
+            # controllo, e il salvataggio qui sotto riscriveva la pagina del pagamento tenuto. Il
+            # pagamento dietro la sessione si chiede a Stripe (casella 10: l'evento e' una
+            # fotografia). Non lo so -> 503, Stripe ritenta. None = il fornitore non sa rileggerlo
+            # (comportamento di prima). Nessun pagamento dietro: vedi `_senza_pagamento` qui sotto.
+            # Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento, `test_g4_*`.
+            _senza_pagamento = False
+            if not _pi_arrivato.startswith("pi_"):
+                _dietro = self._blocco_da_stripe(sessione)
+                if _dietro is not None:
+                    if not _dietro.get("ok"):
+                        logger.error("webhook | codice: esito_non_applicato | sottocodice: "
+                                     "rilettura_pagamento_fallita | riferimento: %s | motivo: %s | "
+                                     "messaggio: evento senza payment_intent e pagamento della "
+                                     "sessione non riletto, niente conferma, rispondo 503",
+                                     _rif_per_registro(rif),
+                                     _rif_per_registro(_dietro.get("motivo") or ""))
+                        return 503, {"errore": "esito_non_applicato",
+                                     "sottocodice": "rilettura_pagamento_fallita"}
+                    _pi_arrivato = str(_dietro.get("pi") or "")
+                    _senza_pagamento = not _pi_arrivato
             try:
                 _pp_gia = getattr(self._sys, "pagamenti_pendenti", None)
                 _gia = _pp_gia.info(rif) if (_pp_gia is not None and rif) else None
@@ -11364,6 +11385,29 @@ class RouterHTTP:
                     # 503) e `salva_stripe_session` non riscrive un corpo rotto (niente confronto:
                     # non e' una gara)
                     _pi_tenuto = ""
+            if _senza_pagamento and _pi_tenuto.startswith("pi_"):
+                # g4: un'altra sessione senza pagamento dietro, su una prenotazione che ne tiene gia'
+                # uno (senza pagamento tenuto si conferma come prima: Stripe l'ha detta pagata,
+                # casella 10). «Pagata» senza pagamento: le due letture si contraddicono e il
+                # secondo pagamento non si sa quale sia; un 200 lo renderebbe definitivo senza la
+                # sua riga di rimborso -> 503, Stripe ritenta, e niente si riscrive.
+                if stato_api != "no_payment_required":
+                    logger.error("webhook | codice: esito_non_applicato | sottocodice: "
+                                 "pagamento_non_trovato | rif: %s | tenuto: %s | messaggio: altra "
+                                 "sessione pagata senza pagamento dietro, rispondo 503",
+                                 _rif_per_registro(rif), _rif_per_registro(_pi_tenuto))
+                    return 503, {"errore": "esito_non_applicato",
+                                 "sottocodice": "pagamento_non_trovato"}
+                # Pagina da zero («niente da pagare»): nessun soldo si e' mosso, la pagina del
+                # pagamento tenuto non si riscrive e non si conferma niente (lo fa l'evento di quel
+                # pagamento). WARNING e non ERROR: niente da restituire (ferrea 10). 200: ritentare
+                # non cambia niente.
+                logger.warning("webhook | codice: evento_ignorato | sottocodice: "
+                               "sessione_senza_pagamento | rif: %s | tenuto: %s | messaggio: "
+                               "nessun pagamento dietro la sessione, il tenuto resta",
+                               _rif_per_registro(rif), _rif_per_registro(_pi_tenuto))
+                return 200, {"ricevuto": True, "tipo": tipo, "confermato": False,
+                             "motivo": "sessione_senza_pagamento"}
             if (_pi_tenuto.startswith("pi_") and _pi_arrivato.startswith("pi_")
                     and _pi_arrivato != _pi_tenuto):
                 _dopo_blocco = _blocco_mai_incassato(_gia)
@@ -11420,8 +11464,9 @@ class RouterHTTP:
                 # pagamento restituire. Fino al 2026-08-16 non lo salvava nessuno, e il
                 # rimborso all'ospite andava eseguito A MANO dal pannello Stripe.
                 pi_id = (dati or {}).get("object", {}).get("payment_intent", "")
-                if pi_bloccato:
-                    pi_id = pi_bloccato          # quello riletto dall'API, non quello dell'evento
+                if _pi_arrivato.startswith("pi_"):
+                    # quello riletto dall'API (blocco, o evento senza pagamento: g4) o dell'evento
+                    pi_id = _pi_arrivato
                 pp_ = getattr(self._sys, "pagamenti_pendenti", None)
                 if pp_ is not None and rif and hasattr(pp_, "salva_stripe_session"):
                     # ⛔ IL RITORNO SI GUARDA. E' dichiarato `-> bool` e dice False anche

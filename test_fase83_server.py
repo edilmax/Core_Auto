@@ -14864,6 +14864,10 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.stati_pi = {}        # pagamento -> stato su Stripe, solo quelli che la prova sceglie
         self.contestati = set()   # pagamenti contestati dalla banca
         self.rimborsi_in_corso = set()   # pagamenti il cui rimborso Stripe tiene «pending»
+        # g4 (29/11): il pagamento che Stripe dice dietro una sessione riletta; senza voce e'
+        # quello di sempre (`pi_` + il numero della pagina), None = nessun pagamento dietro
+        self.pi_delle_sessioni = {}
+        self.stati_delle_sessioni = {}   # g4: `payment_status` della sessione, senza voce «paid»
         self._lock = threading.Lock()
         self._seconda_partita = threading.Event()
         p = mock.patch.object(_stripe.ProviderStripe, "_fetch_reale", staticmethod(self._stripe_finto))
@@ -14931,7 +14935,8 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                     "latest_charge": {"id": "ch_" + pi[3:], "disputed": pi in self.contestati}}
         if not body and "/checkout/sessions/" in url:              # rilettura della sessione
             cs = url.rsplit("/", 1)[-1]
-            return {"id": cs, "payment_status": "paid", "payment_intent": "pi_" + cs[3:]}
+            return {"id": cs, "payment_status": self.stati_delle_sessioni.get(cs, "paid"),
+                    "payment_intent": self.pi_delle_sessioni.get(cs, "pi_" + cs[3:])}
         if url.endswith("/expire") and body:                       # la pagina si chiude
             cs = url.rsplit("/", 2)[-2]
             self.chiuse.append(cs)
@@ -15381,11 +15386,13 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
     def _salvataggio_perso(self, poi_info, gia_pagato=False):
         # D19: la gara persa si costruisce a mano, senza fili: il salvataggio dice False e da li'
         # l'archivio risponde come sceglie la prova (`poi_info`, il side_effect di `info`).
-        # `gia_pagato`: c'e' gia' un pagamento salvato, e arriva un evento della stessa
-        # prenotazione SENZA `payment_intent` su un'altra pagina: la lettura non e' vuota
+        # `gia_pagato`: c'e' gia' un pagamento salvato, e arriva lo STESSO pagamento da un'altra
+        # pagina: la lettura non e' vuota e il controllo del secondo pagamento non scatta (stessa
+        # pagina = doppione, si ferma prima). Fino a g4 qui arrivava un evento SENZA
+        # `payment_intent`: era la scorciatoia che g4 ha chiuso, ora e' un secondo pagamento.
         pi = self.PI_PRIMO
         if gia_pagato:
-            rif, cs, pi = self._secondo_pagamento(), "cs_altra_pagina", ""
+            rif, cs = self._secondo_pagamento(), "cs_altra_pagina"
         else:
             s, c = self._book()
             self.assertEqual(201, s, "%r" % (c,))
@@ -15678,6 +15685,115 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                          "FALSO ALLARME: e' lo stesso pagamento")
         _rec, dj = self._pendente(rif)
         self.assertEqual("pi_" + cs[3:], dj.get("stripe_pi"))
+
+    # g4 (29/11, «autorizzato»): un evento di Checkout SENZA `payment_intent` nel corpo. Il controllo
+    # del secondo pagamento guardava solo quello dell'evento: non scattava, e il salvataggio riscriveva
+    # la pagina (`stripe_cs`) del primo pagamento con quella del secondo. Il pagamento dietro la
+    # sessione si chiede a Stripe (casella 10: l'evento e' una fotografia), come per il blocco.
+    def test_g4_un_secondo_pagamento_senza_payment_intent_nell_evento_si_vede_lo_stesso(self):
+        rif = self._secondo_pagamento()
+        cs_primo = self._pendente(rif)[1].get("stripe_cs")
+        self.pi_delle_sessioni["cs_altra_pagina"] = self.PI_SECONDO
+        self.stati_pi[self.PI_SECONDO] = "succeeded"
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, "cs_altra_pagina", None, "evt_2")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((200, True, self.PI_PRIMO, cs_primo),
+                         (s, esito.get("secondo_pagamento"), dj.get("stripe_pi"),
+                          dj.get("stripe_cs")),
+                         "SECONDO PAGAMENTO SENZA payment_intent NELL'EVENTO: sparito in silenzio e "
+                         "la pagina del primo riscritta (%r)" % (esito,))
+        gridato = [x.getMessage() for x in reg.records
+                   if x.levelname == "ERROR" and "secondo_pagamento" in x.getMessage()]
+        self.assertEqual(1, len(gridato), "%r" % (gridato,))
+        self.assertIn(self.PI_SECONDO, gridato[0])
+        self.assertEqual([self.PI_SECONDO], [r.get("payment_intent") for r in self._lista(rif)],
+                         "il secondo pagamento non e' nella lista dei rimborsi col SUO pagamento")
+
+    def test_g4_una_sessione_senza_soldi_non_riscrive_la_pagina_del_pagamento_tenuto(self):
+        rif = self._secondo_pagamento()
+        cs_primo = self._pendente(rif)[1].get("stripe_cs")
+        # una pagina da zero (Stripe: «niente da pagare», nessun pagamento dietro). Oggi fase85 non
+        # ne crea (rifiuta un totale non positivo): lo stato si costruisce a mano (D19)
+        self.stati_delle_sessioni["cs_altra_pagina"] = "no_payment_required"
+        self.pi_delle_sessioni["cs_altra_pagina"] = None
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, "cs_altra_pagina", None, "evt_2")
+        rec, dj = self._pendente(rif)
+        self.assertEqual((200, False, "pagato", self.PI_PRIMO, cs_primo),
+                         (s, esito.get("confermato"), rec["stato"], dj.get("stripe_pi"),
+                          dj.get("stripe_cs")),
+                         "UNA SESSIONE CHE NON HA PRESO SOLDI HA RISCRITTO LA PAGINA DEL PAGAMENTO "
+                         "TENUTO (%r)" % (esito,))
+        self.assertEqual([], [x.getMessage() for x in reg.records if x.levelname == "ERROR"],
+                         "FALSO ALLARME: nessun soldo si e' mosso")
+        self.assertTrue(any("sessione_senza_pagamento" in x.getMessage() for x in reg.records
+                            if x.levelname == "WARNING"), "la sessione senza soldi passa muta")
+
+    def test_g4_un_altra_sessione_pagata_senza_pagamento_dietro_e_un_non_lo_so(self):
+        # la prenotazione tiene gia' un pagamento e un'altra sessione arriva «pagata» senza nessun
+        # pagamento dietro: le due letture di Stripe si contraddicono e il secondo pagamento non
+        # si sa quale sia. Un 200 lo renderebbe definitivo senza riga di rimborso: 503, ritenta
+        rif = self._secondo_pagamento()
+        cs_primo = self._pendente(rif)[1].get("stripe_cs")
+        self.pi_delle_sessioni["cs_altra_pagina"] = None
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, "cs_altra_pagina", None, "evt_2")
+        rec, dj = self._pendente(rif)
+        self.assertEqual((503, "esito_non_applicato", "pagamento_non_trovato", self.PI_PRIMO,
+                          cs_primo),
+                         (s, esito.get("errore"), esito.get("sottocodice"), dj.get("stripe_pi"),
+                          dj.get("stripe_cs")),
+                         "UN'ALTRA SESSIONE «PAGATA» SENZA PAGAMENTO: chiusa con un 200 o la pagina "
+                         "del primo riscritta (%r)" % (esito,))
+        self.assertTrue(any("pagamento_non_trovato" in x.getMessage() for x in reg.records
+                            if x.levelname == "ERROR"))
+
+    def test_g4_una_pagina_da_zero_senza_pagamento_tenuto_si_conferma_come_prima(self):
+        # GEMELLO (code-review 29/11): «niente da pagare» su una prenotazione senza pagamento e'
+        # una prenotazione da zero, che prima di g4 si confermava: si conferma ancora, muta
+        s, c = self._book()
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        self.stati_delle_sessioni[cs] = "no_payment_required"
+        self.pi_delle_sessioni[cs] = None
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, cs, None, "evt_1")
+        rec, dj = self._pendente(rif)
+        self.assertEqual((200, "pagato", cs, None),
+                         (s, rec["stato"], dj.get("stripe_cs"), dj.get("stripe_pi")),
+                         "UNA PRENOTAZIONE DA ZERO NON SI CONFERMA PIU' (%r)" % (esito,))
+        self.assertEqual([], [x.getMessage() for x in reg.records if x.levelname == "ERROR"])
+
+    def test_g4_se_stripe_non_dice_il_pagamento_della_sessione_ritenta(self):
+        rif = self._secondo_pagamento()
+        cs_primo = self._pendente(rif)[1].get("stripe_cs")
+        self.pi_delle_sessioni["cs_altra_pagina"] = self.PI_SECONDO   # stato del pagamento muto
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, "cs_altra_pagina", None, "evt_2")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((503, "esito_non_applicato", "rilettura_pagamento_fallita", cs_primo),
+                         (s, esito.get("errore"), esito.get("sottocodice"), dj.get("stripe_cs")),
+                         "NON SI SA SE E' UN SECONDO PAGAMENTO e si e' andati avanti (%r)" % (esito,))
+        detto = [x.getMessage() for x in reg.records
+                 if x.levelname == "ERROR" and "rilettura_pagamento_fallita" in x.getMessage()]
+        self.assertEqual(1, len(detto), "%r" % (detto,))
+        # ferrea 9: il motivo che fase85 ha dato (qui la risposta di un altro oggetto), non solo
+        # «non riletto»: rete e risposta strana hanno rimedi diversi (silent-failure-hunter 29/11)
+        self.assertIn("motivo: risposta_inattesa", detto[0])
+
+    def test_g4_un_primo_pagamento_senza_payment_intent_nell_evento_si_tiene_quello_di_stripe(self):
+        # GEMELLO (ferrea 10): sul primo pagamento non si grida, e il pagamento da restituire c'e'
+        s, c = self._book()
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        self.pi_delle_sessioni[cs] = self.PI_PRIMO
+        self.stati_pi[self.PI_PRIMO] = "succeeded"
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, cs, None, "evt_1")
+        rec, dj = self._pendente(rif)
+        self.assertEqual((200, "pagato", self.PI_PRIMO, cs),
+                         (s, rec["stato"], dj.get("stripe_pi"), dj.get("stripe_cs")),
+                         "PAGATO MA SENZA IL PAGAMENTO DA RESTITUIRE (%r)" % (esito,))
+        self.assertEqual([], [x.getMessage() for x in reg.records if x.levelname == "ERROR"])
 
 
 if __name__ == "__main__":
