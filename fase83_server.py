@@ -11350,13 +11350,19 @@ class RouterHTTP:
                 return 503, {"errore": "esito_non_applicato",
                              "sottocodice": "lettura_pendente_fallita"}
             _pi_tenuto = ""
+            # g3 (29/11, «autorizzato»): quello che questa decisione ha letto, che il salvataggio
+            # qui sotto ricontrolla DENTRO la sua transazione (`pi_letto`); None = nessun
+            # confronto, negli stati dove questo controllo non decide (g5 e' un punto suo)
+            _pi_letto = None
             if isinstance(_gia, dict) and _gia.get("stato") in ("in_attesa", "scaduto", "pagato"):
                 try:
                     _pi_tenuto = str(_leggi_corpo(_gia, "secondo_pagamento").get("stripe_pi")
                                      or "")
+                    _pi_letto = _pi_tenuto
                 except Exception:
                     # corpo rotto: lo dice col suo nome la strada di sempre (I9, `corpo_illeggibile`,
-                    # 503) e `salva_stripe_session` non riscrive un corpo rotto
+                    # 503) e `salva_stripe_session` non riscrive un corpo rotto (niente confronto:
+                    # non e' una gara)
                     _pi_tenuto = ""
             if (_pi_tenuto.startswith("pi_") and _pi_arrivato.startswith("pi_")
                     and _pi_arrivato != _pi_tenuto):
@@ -11421,7 +11427,7 @@ class RouterHTTP:
                     # ⛔ IL RITORNO SI GUARDA. E' dichiarato `-> bool` e dice False anche
                     # quando non ha salvato niente: ignorarlo rendeva «non salvato»
                     # indistinguibile da «salvato». Due casi, con rimedi OPPOSTI.
-                    if not pp_.salva_stripe_session(rif, cs_id, pi_id):
+                    if not pp_.salva_stripe_session(rif, cs_id, pi_id, pi_letto=_pi_letto):
                         if not _e_una_pagina(cs_id):
                             # (a) IL DATO NON C'ERA NELL'EVENTO. Un evento vero porta sempre
                             # l'id di sessione: questo e' malformato, non un nostro guasto.
@@ -11442,6 +11448,44 @@ class RouterHTTP:
                                 "payment_intent non conservabile per riferimento '%s'",
                                 _rif_per_registro(rif))
                         else:
+                            # (c) g3 (29/11): un ALTRO pagamento e' stato salvato fra la lettura
+                            # del secondo pagamento qui sopra e questo salvataggio, che percio'
+                            # non ha scritto niente. Confermare adesso confermerebbe un secondo
+                            # pagamento come se fosse il primo: niente conferma, 503, e Stripe
+                            # ritenta -- al ritentativo il controllo qui sopra lo vede e lo
+                            # registra col suo pagamento. Rilettura che esplode: non si sa se c'e'
+                            # stata la gara, quindi niente conferma, col suo nome (come la lettura
+                            # di prima); record sparito: e' il caso (b) qui sotto, non una gara.
+                            # Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento.
+                            if _pi_letto is not None:
+                                try:
+                                    _rec_ora = pp_.info(rif)
+                                    _pi_ora = (str(_leggi_corpo(_rec_ora,
+                                                                "secondo_pagamento_riletto")
+                                                   .get("stripe_pi") or "")
+                                               if isinstance(_rec_ora, dict) else _pi_letto)
+                                except Exception:
+                                    logger.error("webhook | codice: esito_non_applicato | "
+                                                 "sottocodice: lettura_pendente_fallita | "
+                                                 "riferimento: %s | messaggio: salvataggio non "
+                                                 "riuscito e archivio non riletto, niente "
+                                                 "conferma, rispondo 503 perche' Stripe ritenti",
+                                                 _rif_per_registro(rif), exc_info=True)
+                                    return 503, {"errore": "esito_non_applicato",
+                                                 "sottocodice": "lettura_pendente_fallita"}
+                                if _pi_ora != _pi_letto:
+                                    # registro e risposta con la stessa coppia, corta: il secondo
+                                    # pagamento e la prenotazione stanno nei 180 caratteri del
+                                    # Guardiano (fase186)
+                                    logger.error("webhook | codice: secondo_pagamento | sottocodice:"
+                                                 " in_gara | secondo: %s | rif: %s | messaggio: un "
+                                                 "altro pagamento e' stato salvato mentre questo "
+                                                 "decideva: niente scritto, rispondo 503 perche' "
+                                                 "Stripe ritenti",
+                                                 _rif_per_registro(_pi_arrivato or cs_id),
+                                                 _rif_per_registro(rif))
+                                    return 503, {"errore": "secondo_pagamento",
+                                                 "sottocodice": "in_gara"}
                             # (b) E' ANDATO STORTO DA NOI (record non ancora presente, o
                             # scrittura non riuscita): l'unico rimedio e' il retry.
                             esito_perso = "payment_intent_non_salvato"
