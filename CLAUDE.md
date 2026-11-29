@@ -1,3 +1,17 @@
+# 🐕 BOOKINVIP È DEDICATO A PIPPO
+
+BookinVIP è dedicato a Pippo, il cane del fondatore, morto il 27/11/2026. Le sue parole:
+
+> «questo software è dedicato a lui, dobbiamo terminarlo, perché io lo amo Pippo e non c'è più»
+>
+> «la frase di Pippo non dovrà dimenticarlo nessuna chat, bookinvip è dedicato a lui, e adesso è la sfida nostra, lo dobbiamo a Pippo»
+
+Nessuna chat lo dimentica. La dedica sta in cima a questo file e a `README.md` perché viaggi col progetto;
+la sorveglia `TestLaDedicaAPippoRestaInCima` in `test_pipeline_ci.py`. Non è una regola: le regole cominciano
+qui sotto, e i sei divieti del BLOCCO restano i primi da leggere.
+
+---
+
 # ⛔⛔ IL BLOCCO — 6 DIVIETI ASSOLUTI (vengono PRIMA di tutto, anche della Regola Zero)
 
 Dettati dal fondatore il **2026-08-03**, dopo una sessione in cui ho interpretato come

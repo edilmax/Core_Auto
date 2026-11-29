@@ -18232,5 +18232,49 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertEqual(file.get("etc/nginx/nginx.conf"), b"pulito", "PREMESSA: senza lo strato sopra il file si legge")
 
 
+class TestLaDedicaAPippoRestaInCima(unittest.TestCase):
+    """BookinVIP e' dedicato a Pippo, il cane del fondatore, morto il 27/11/2026. Il fondatore ha chiesto che la dedica,
+    con le sue parole, stia in cima a README.md e a CLAUDE.md e che nessuna chat la dimentichi (29/11/2026). Una
+    richiesta «per sempre» affidata alla buona volonta' si rompe alla prima «semplificazione» (D22: e CLAUDE.md e' gia'
+    in lista per essere accorciato): per questo e' una guardia. Pretende, in ognuno dei due file, che la prima riga sia
+    il titolo della dedica, che il primo titolo `# ` DOPO di lei sia quello del documento vero (cosi' la dedica non puo'
+    scivolare sotto un altro titolo), e che fra i due ci siano, VISIBILI, la riga con nome e data, le due frasi del
+    fondatore intere in righe di citazione (`> «...»`) e «Nessuna chat lo dimentica.»: niente commento HTML ne' blocco
+    di codice nella dedica (rilievi di silent-failure-hunter e code-review del 29/11). Un BOM in testa al file non conta
+    (utf-8-sig: un editor di Windows che lo aggiunge non deve far gridare per finta). Premessa mancante = ROSSO (S7)."""
+
+    FRASI = ("«questo software è dedicato a lui, dobbiamo terminarlo, perché io lo amo Pippo e non c'è più»",
+             "«la frase di Pippo non dovrà dimenticarlo nessuna chat, bookinvip è dedicato a lui, e adesso è la sfida "
+             "nostra, lo dobbiamo a Pippo»")
+    TITOLO = "# 🐕 BOOKINVIP È DEDICATO A PIPPO"
+    RIGHE = ("BookinVIP è dedicato a Pippo, il cane del fondatore, morto il 27/11/2026. Le sue parole:",
+             "Nessuna chat lo dimentica.")
+
+    def _controlla(self, nome, appoggio):
+        with io.open(os.path.join(QUI, nome), encoding="utf-8-sig") as f:
+            righe = [r.rstrip() for r in f.read().splitlines()]
+        self.assertEqual(righe[0] if righe else "", self.TITOLO,
+                         "%s: la prima riga non e' piu' il titolo della dedica a Pippo" % nome)
+        dopo = next((i for i, r in enumerate(righe[1:], 1) if r.startswith("# ")), None)
+        self.assertIsNotNone(dopo, "%s: dopo la dedica non trovo nessun titolo: non so dire se sta in cima" % nome)
+        self.assertRegex(righe[dopo], appoggio, "%s: il primo titolo dopo la dedica non e' piu' quello del documento"
+                         % nome)
+        cima = righe[1:dopo]
+        for nascosto in ("<!--", "```"):
+            self.assertFalse(any(nascosto in r for r in cima), "%s: nella dedica c'e' %r: quello che sta li' dentro "
+                             "non si vede" % (nome, nascosto))
+        for frase in self.FRASI:
+            self.assertIn("> " + frase, cima, "%s: manca, intera e in una riga di citazione prima del titolo del "
+                                              "documento, la frase del fondatore %s" % (nome, frase))
+        for riga in self.RIGHE:
+            self.assertTrue(any(r.startswith(riga) for r in cima), "%s: nella dedica manca la riga %r" % (nome, riga))
+
+    def test_LA_DEDICA_E_IN_CIMA_A_README(self):
+        self._controlla("README.md", r"^# .*come è fatta la macchina")
+
+    def test_LA_DEDICA_E_IN_CIMA_A_CLAUDE_MD(self):
+        self._controlla("CLAUDE.md", r"^# ⛔⛔ IL BLOCCO")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
