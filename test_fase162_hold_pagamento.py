@@ -126,6 +126,49 @@ class TestUnTitoloNonNascondeUnBloccoDaIncassare(unittest.TestCase):
         self.assertEqual([], self.p.blocchi_aperti())
 
 
+class TestIlPagamentoSiScriveSoloSeENOraQuelloLetto(unittest.TestCase):
+    """g3 (29/11): `salva_stripe_session(..., pi_letto=)` confronta il pagamento letto da chi
+    decide DENTRO la sua transazione. Senza, due webhook di pagamenti diversi nello stesso istante
+    leggevano «nessuno» e il secondo cancellava il primo (misurato: 19 su 20 spariti; la gara vera
+    sta in `test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento`). Qui il confronto da
+    solo, perche' il giudice della CI accende questo file per fase162 (PR #362: il `return False`
+    della riga nuova girato in `True` passava)."""
+
+    def setUp(self):
+        self.p = crea_pagamenti_pendenti(":memory:", orologio=lambda: 1000)
+        self.p.inizializza_schema()
+        self.p.registra("R-g3", alloggio_id="casa", check_in="2027-01-10",
+                        check_out="2027-01-12", idem_key="k-g3", scadenza_ts=2000,
+                        corpo_json=json.dumps({"titolo": "Casa"}))
+
+    def _salvati(self):
+        dj = json.loads(self.p.info("R-g3")["corpo_json"])
+        return dj.get("stripe_cs"), dj.get("stripe_pi")
+
+    def test_chi_ha_letto_prima_dell_altro_non_scrive(self):
+        self.assertTrue(self.p.salva_stripe_session("R-g3", "cs_a", "pi_A", pi_letto=""))
+        self.assertFalse(self.p.salva_stripe_session("R-g3", "cs_b", "pi_B", pi_letto=""),
+                         "UN ALTRO PAGAMENTO E' STATO SALVATO DOPO LA LETTURA E QUESTO DICE "
+                         "«SALVATO»: chi chiama confermerebbe il secondo come se fosse il primo")
+        self.assertEqual(("cs_a", "pi_A"), self._salvati(), "il primo pagamento e' stato toccato")
+
+    def test_chi_ha_riletto_il_dato_fresco_scrive(self):
+        self.p.salva_stripe_session("R-g3", "cs_a", "pi_A", pi_letto="")
+        self.assertTrue(self.p.salva_stripe_session("R-g3", "cs_b", "pi_B", pi_letto="pi_A"))
+        self.assertEqual(("cs_b", "pi_B"), self._salvati())
+
+    def test_lo_stesso_salvataggio_ritentato_resta_salvato(self):
+        self.p.salva_stripe_session("R-g3", "cs_a", "pi_A", pi_letto="")
+        self.assertTrue(self.p.salva_stripe_session("R-g3", "cs_a", "pi_A", pi_letto=""),
+                        "il ritentativo di Stripe dello STESSO pagamento non e' una gara")
+        self.assertEqual(("cs_a", "pi_A"), self._salvati())
+
+    def test_senza_pi_letto_resta_come_prima(self):
+        self.p.salva_stripe_session("R-g3", "cs_a", "pi_A")
+        self.assertTrue(self.p.salva_stripe_session("R-g3", "cs_b", "pi_B"))
+        self.assertEqual(("cs_b", "pi_B"), self._salvati())
+
+
 class TestLHoldDuraAlmenoQuantoLaPaginaDiPagamento(unittest.TestCase):
     """⛔ D20 — scritta PRIMA della riparazione e vista ROSSA sul codice di produzione.
 
