@@ -15288,6 +15288,178 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.assertEqual(200, self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")[0])
         self.assertEqual(1, len(self._lista(rif)), "al ritentativo la riga c'e'")
 
+    def _venti_insieme(self, bloccati=False):
+        # g3 (29/11): webhook di pagamenti DIVERSI sulla stessa prenotazione nello stesso istante.
+        # Il controllo del secondo pagamento legge `stripe_pi`, e `salva_stripe_session` lo scrive
+        # dopo, in un'altra transazione: chi ha letto prima che l'altro scrivesse non vede niente e
+        # sovrascrive. La gara qui si fa nel modo peggiore e sempre uguale: venti webhook, e la
+        # barriera tiene ognuno fermo DOPO il controllo e PRIMA del salvataggio finche' non ci sono
+        # arrivati tutti. Chi riceve 503 lo si rimanda, come fa Stripe. `bloccati`: venti blocchi
+        # sulla carta (sessione `unpaid`, pagamento `requires_capture` riletto dall'API).
+        if bloccati:
+            for q in (mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"),
+                      mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                        side_effect=lambda cs: {"ok": True, "pi": "pi_" + cs[3:],
+                                                                "stato": "requires_capture"})):
+                q.start()
+                self.addCleanup(q.stop)
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif = c["riferimento"]
+        nomi = ["G%02d" % i + "Q" * 21 for i in range(20)]   # lunghi come i veri (pi_ + 24)
+        pagamenti = ["pi_" + n for n in nomi]
+        pp = self.sis.pagamenti_pendenti
+        vero = pp.salva_stripe_session
+        barriera = threading.Barrier(20, timeout=30)
+        finita_la_gara = threading.Event()
+        rotte = []
+
+        def salva_in_gara(*a, **k):
+            if not finita_la_gara.is_set():
+                try:
+                    barriera.wait()
+                except threading.BrokenBarrierError:
+                    rotte.append(a)
+            return vero(*a, **k)
+        risposte = [None] * 20
+
+        def avviso(i):
+            risposte[i] = self._paga(rif, "cs_" + nomi[i], "" if bloccati else pagamenti[i],
+                                     "evt_g3_%d" % i)
+        # l'archivio degli eventi su FILE, come in produzione (main_casavip: DB_EVENTI_STRIPE): quello
+        # in memoria dei test ha una connessione sola condivisa e venti fili insieme la rompono
+        # («cannot commit transaction - SQL statements in progress», misurato il 29/11)
+        from fase204_eventi_stripe import crea_archivio_eventi
+        su_file = crea_archivio_eventi(os.path.join(self.d, "ev.db"))
+        su_file.inizializza_schema()                 # come fa fase81 all'avvio
+        q = mock.patch.object(self.sis, "eventi_stripe", su_file)
+        q.start()
+        self.addCleanup(q.stop)
+        with mock.patch.object(pp, "salva_stripe_session", side_effect=salva_in_gara):
+            fili = [threading.Thread(target=avviso, args=(i,)) for i in range(20)]
+            for f in fili:
+                f.start()
+            for f in fili:
+                f.join(60)
+            finita_la_gara.set()
+        self.assertNotIn(None, risposte, "PREMESSA: un webhook non ha risposto entro 60 s")
+        self.assertEqual([], rotte, "PREMESSA: non tutti e venti sono arrivati insieme al "
+                                    "salvataggio: non c'e' stata la gara (%r)" % (risposte,))
+        for _giro in range(3):                     # Stripe ritenta chi non ha avuto 200
+            for i in [i for i in range(20) if risposte[i][0] != 200]:
+                avviso(i)
+        self.assertEqual([200] * 20, [s for s, _e in risposte], "%r" % (risposte,))
+        rec, dj = self._pendente(rif)
+        tenuto = dj.get("stripe_pi")
+        self.assertIn(tenuto, pagamenti, "%r" % (dj,))
+        self.assertEqual(("pagato", "cs_" + tenuto[3:]), (rec["stato"], dj.get("stripe_cs")),
+                         "la pagina salvata non e' quella del pagamento tenuto")
+        righe = {str(m.get("evento_id")): m.get("causale") for m in self.sis.finanza.movimenti(rif)
+                 if m.get("tipo") == "secondo_pagamento"}
+        attese = {"secondo_pagamento:" + x for x in pagamenti if x != tenuto}
+        self.assertEqual(attese, set(righe),
+                         "PAGAMENTI SPARITI IN SILENZIO: %d su 19 secondi pagamenti senza la loro "
+                         "riga, cioe' l'ospite li ha pagati e nessuno li restituira' (mancano %r)"
+                         % (len(attese - set(righe)), sorted(attese - set(righe))[:3]))
+        return tenuto, dj, righe
+
+    def test_venti_pagamenti_diversi_nello_stesso_istante_non_ne_perdono_nessuno(self):
+        _tenuto, _dj, righe = self._venti_insieme()
+        self.assertEqual({"restituire"}, set(righe.values()), "%r" % (righe,))
+
+    def test_venti_blocchi_sulla_carta_insieme_segnano_solo_quello_tenuto(self):
+        # il blocco si segna PRIMA della conferma (`_segna_blocco_aperto`): un webhook che ha perso
+        # la gara del salvataggio non deve arrivarci, o il giro orario incasserebbe a fine finestra
+        # un blocco diverso da quello tenuto, e quello tenuto resterebbe un'autorizzazione che scade
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        tenuto, dj, righe = self._venti_insieme(bloccati=True)
+        b = blocco_della_carta(dj)
+        self.assertEqual((tenuto, "aperto"), (b.get("pi"), b.get("stato")),
+                         "IL BLOCCO SEGNATO NON E' QUELLO DEL PAGAMENTO TENUTO: %r" % (b,))
+        self.assertEqual({"annullare"}, set(righe.values()), "%r" % (righe,))
+
+    def _salvataggio_perso(self, poi_info, gia_pagato=False):
+        # D19: la gara persa si costruisce a mano, senza fili: il salvataggio dice False e da li'
+        # l'archivio risponde come sceglie la prova (`poi_info`, il side_effect di `info`).
+        # `gia_pagato`: c'e' gia' un pagamento salvato, e arriva un evento della stessa
+        # prenotazione SENZA `payment_intent` su un'altra pagina: la lettura non e' vuota
+        pi = self.PI_PRIMO
+        if gia_pagato:
+            rif, cs, pi = self._secondo_pagamento(), "cs_altra_pagina", ""
+        else:
+            s, c = self._book()
+            self.assertEqual(201, s, "%r" % (c,))
+            rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        pp = self.sis.pagamenti_pendenti
+        dopo = mock.patch.object(pp, "info", side_effect=poi_info)
+        self.addCleanup(dopo.stop)
+
+        def salva_perso(*_a, **_k):
+            dopo.start()
+            return False
+        with mock.patch.object(pp, "salva_stripe_session", side_effect=salva_perso), \
+                mock.patch.object(self.r, "_conferma_pagamento", return_value=True) as conferma, \
+                self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, cs, pi, "evt_perso")
+        return s, esito, conferma.called, reg.records
+
+    def test_un_salvataggio_perso_con_la_rilettura_muta_non_conferma_e_dice_perche(self):
+        # non si sa se c'e' stata la gara: niente conferma, col nome vero (non «gara», che
+        # manderebbe a cercare un secondo pagamento che magari non c'e') e il TIPO nella traccia
+        s, esito, confermato, reg = self._salvataggio_perso(
+            sqlite3.OperationalError("database is locked"))
+        self.assertEqual((503, "lettura_pendente_fallita"), (s, esito.get("sottocodice")),
+                         "%r" % (esito,))
+        self.assertFalse(confermato, "CONFERMATO SENZA SAPERE SE UN ALTRO PAGAMENTO HA VINTO")
+        detto = [x for x in reg if "salvataggio non riuscito e archivio non riletto"
+                 in x.getMessage()]
+        self.assertEqual(["ERROR"], [x.levelname for x in detto],
+                         "%r" % ([x.getMessage() for x in reg],))
+        self.assertIs(sqlite3.OperationalError, (detto[0].exc_info or (None,))[0])
+        self.assertFalse([x for x in reg if "sottocodice: in_gara" in x.getMessage()],
+                         "UNA GARA DICHIARATA SENZA SAPERE SE C'E' STATA")
+
+    def test_un_salvataggio_perso_con_la_prenotazione_sparita_non_e_una_gara(self):
+        # il record non c'e' piu': e' il caso (b) di sempre (si conferma, la conferma lo dice, 503)
+        self._sparita(gia_pagato=False)
+
+    def test_un_salvataggio_perso_con_la_prenotazione_sparita_dopo_un_pagamento_non_e_una_gara(self):
+        # la lettura teneva gia' un pagamento: «sparita» non e' «cambiata» (la prova di sopra parte
+        # da una lettura vuota, dove le due cose coincidono)
+        self._sparita(gia_pagato=True)
+
+    def _sparita(self, gia_pagato):
+        s, esito, confermato, reg = self._salvataggio_perso(lambda _rif: None, gia_pagato)
+        self.assertEqual(503, s, "%r" % (esito,))
+        self.assertNotEqual("in_gara", esito.get("sottocodice"), "%r" % (esito,))
+        self.assertTrue(confermato, "la strada di sempre (b) non e' stata fatta")
+        self.assertFalse([x for x in reg if "sottocodice: in_gara" in x.getMessage()],
+                         "FALSO ALLARME DI GARA SU UNA PRENOTAZIONE SPARITA")
+
+    def test_la_gara_persa_si_dice_col_nome_della_risposta_e_del_pagamento(self):
+        # code-review 29/11: nel registro lo stesso sottocodice della risposta, e il pagamento
+        # arrivato per primo (entro i 180 caratteri del Guardiano)
+        s, c = self._book()
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        pp = self.sis.pagamenti_pendenti
+        vero = pp.salva_stripe_session
+
+        def un_altro_in_mezzo(*a, **k):        # un altro webhook scrive fra lettura e salvataggio
+            vero(rif, "cs_altra_pagina", self.PI_PRIMO)
+            return vero(*a, **k)
+        with mock.patch.object(pp, "salva_stripe_session", side_effect=un_altro_in_mezzo), \
+                self.assertLogs("core_auto.server", level="ERROR") as reg:
+            s, esito = self._paga(rif, cs, self.PI_SECONDO, "evt_2")
+        self.assertEqual((503, {"errore": "secondo_pagamento", "sottocodice": "in_gara"}),
+                         (s, esito))
+        detto = [x.getMessage() for x in reg.records
+                 if "codice: secondo_pagamento | sottocodice: in_gara |" in x.getMessage()]
+        self.assertEqual(1, len(detto), "%r" % ([x.getMessage() for x in reg.records],))
+        fine = detto[0].index(rif) + len(rif)
+        self.assertIn(self.PI_SECONDO, detto[0][:fine])
+        self.assertLessEqual(47 + fine, 180, "%r" % (detto[0],))
+        self.assertEqual(self.PI_PRIMO, self._pendente(rif)[1].get("stripe_pi"))
+
     # ── i rami di difesa del secondo pagamento, costruiti a mano (D19; misurati il 25/11 sui
     # guasti che il giudice della CI genera sulle righe cambiate: nessuna prova li guardava) ──
     def test_se_il_giornale_esplode_stripe_ritenta_e_il_registro_dice_perche(self):

@@ -250,7 +250,8 @@ class PagamentiPendenti:
             con.close()
 
     def salva_stripe_session(self, riferimento: Any, cs_id: Any,
-                             payment_intent: Any = None) -> bool:
+                             payment_intent: Any = None, *,
+                             pi_letto: Optional[str] = None) -> bool:
         """AUDIT CONSOLE (prerequisito): salva l'id sessione Stripe (cs_...) arrivato col
         webhook, dentro corpo_json (merge, MAI sovrascrive il resto). Da qui in poi lo
         shadow-check Stripe della scheda contabile puo' verificare il pagamento alla fonte.
@@ -263,7 +264,14 @@ class PagamentiPendenti:
         Arriva gratis nello stesso evento `checkout.session.completed`: la documentazione
         Stripe lo dichiara presente sulla Checkout Session in `mode=payment` (che e' la
         nostra). Parametro OPZIONALE: i chiamanti vecchi continuano a funzionare, e una
-        prenotazione senza `pi_` semplicemente non si rimborsa da sola (non si indovina)."""
+        prenotazione senza `pi_` semplicemente non si rimborsa da sola (non si indovina).
+
+        ⛔ `pi_letto` (g3, 29/11): il `stripe_pi` che il chiamante ha letto PRIMA per decidere
+        (il webhook: «c'e' gia' un altro pagamento?»). Se dentro questa transazione non e' piu'
+        quello, un altro webhook ha scritto in mezzo: non si scrive niente e si dice False, cosi'
+        chi chiama decide di nuovo sul dato fresco. Senza, due pagamenti diversi nello stesso
+        istante leggevano tutti e due «nessuno» e il secondo cancellava il primo (misurato: 19
+        su 20 spariti). None = nessun confronto (i chiamanti di prima)."""
         if not (isinstance(riferimento, str) and riferimento
                 and _e_una_pagina(cs_id)):
             return False
@@ -292,6 +300,8 @@ class PagamentiPendenti:
                     return False                      # I9: un corpo rotto non si riscrive
                 if dj.get("stripe_cs") == cs_id and (pi is None or dj.get("stripe_pi") == pi):
                     return True                       # gia' salvato (retry webhook)
+                if pi_letto is not None and str(dj.get("stripe_pi") or "") != pi_letto:
+                    return False                      # g3: un altro ha scritto dopo la lettura
                 dj["stripe_cs"] = cs_id
                 if pi is not None:
                     dj["stripe_pi"] = pi
