@@ -7306,9 +7306,10 @@ class RouterHTTP:
             if corpo.get("idempotente"):
                 gia = self._replay_prenotazione(corpo)
                 if gia is not None:
-                    # g7 (30/11, «autorizzato»): la pagina che fase59 ha appena rifatto, se la
+                    # g7 (30/11, «autorizzato»): la pagina che il concierge avesse rifatto, se la
                     # risposta non la da' all'ospite (pagina salvata, nessuna pagina, rifiuto), non
-                    # l'ha nessuno: si chiude, come nel ramo «primo clic a meta'» qui sotto.
+                    # l'ha nessuno: si chiude, come nel ramo «primo clic a meta'» qui sotto. Da g10
+                    # fase59 non la rifa' piu' (niente da chiudere): resta la difesa (D19).
                     # Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento,
                     # `test_g7_*` e la coda di `test_g6_*`.
                     if gia[1].get("payment_url") != corpo.get("payment_url"):
@@ -7319,11 +7320,14 @@ class RouterHTTP:
                 # (sta creando la sua pagina su Stripe, e il server serve le richieste insieme), o
                 # e' fallito e ha liberato la stanza (un blocco rilasciato risponde ancora «gia'
                 # tuo», fase58). Proseguire come una prenotazione nuova dava all'ospite una SECONDA
-                # pagina pagabile, oppure una prenotazione senza la stanza. La pagina che fase59 ha
-                # appena rifatto non l'ha avuta nessuno: si chiude. Primo clic a meta' -> «riprova»
+                # pagina pagabile, oppure una prenotazione senza la stanza. Una pagina rifatta dal
+                # concierge non l'avrebbe avuta nessuno: si chiude. Primo clic a meta' -> «riprova»
                 # (al nuovo clic c'e' la sua pagina); blocco gia' liberato -> va rifatto il preventivo.
                 # Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento.
-                if corpo.get("payment_url"):
+                # g10 (30/11): fase59 al doppio clic non rifa' piu' la pagina e lo dice col segno
+                # `pagina_non_rifatta`; senza, qui si andrebbe avanti come una prenotazione nuova
+                # SENZA pagina. La chiusura resta per un concierge che la rifacesse (D19).
+                if corpo.get("payment_url") or corpo.get("pagina_non_rifatta"):
                     self._chiudi_pagina_in_piu(corpo.get("stripe_cs"))
                     # la chiave del blocco e' la firma del preventivo, come in fase59: nasce li',
                     # prima di qualunque riblocco, quindi non porta mai il prefisso dei pagamenti
@@ -7415,6 +7419,7 @@ class RouterHTTP:
                          "messaggio": "Il tempo per pagare e' scaduto e le date sono di "
                                       "nuovo libere: rifai il preventivo."}
         fuori = dict(corpo)
+        fuori.pop("pagina_non_rifatta", None)   # g10: segno fra fase59 e `_book`, non per l'ospite
         try:
             salvato = _leggi_corpo(rec, "replay_prenotazione")
         except Exception:
@@ -7437,8 +7442,8 @@ class RouterHTTP:
             fuori["stato"] = "in_attesa_host"
         else:
             # 2 minuti, difetto B (11/11): UNA pagina per prenotazione, quella salvata col blocco,
-            # che e' quella che lo spazzino chiude. Quella che fase59 ha appena rifatto resta qui:
-            # data all'ospite, sarebbe rimasta pagabile a stanza gia' liberata.
+            # che e' quella che lo spazzino chiude. Una rifatta dal concierge (fase59 non lo fa piu'
+            # da g10), data all'ospite, sarebbe rimasta pagabile a stanza gia' liberata.
             pagina = salvato.get("payment_url") if isinstance(salvato, dict) else None
             if isinstance(pagina, str) and pagina:
                 fuori["payment_url"] = pagina
@@ -7447,9 +7452,10 @@ class RouterHTTP:
                 if not self._rifai_link_anticipo(fuori, rec):
                     return 503, {"errore": "pagamento_non_disponibile", "riprova": True}
             else:
-                # 24/11 (differential-review R1): senza la pagina salvata (corpo illeggibile) quella
-                # rifatta da fase59 sarebbe la SECONDA pagabile -- per chi paga in struttura, il
-                # totale. Non si da': la chiude `_book` (g7), e decide una persona (I9).
+                # 24/11 (differential-review R1): senza la pagina salvata (corpo illeggibile) una
+                # rifatta dal concierge sarebbe la SECONDA pagabile -- per chi paga in struttura, il
+                # totale. Non si da' (da g10 fase59 non la rifa'; se succedesse la chiude `_book`,
+                # g7), e decide una persona (I9).
                 logger.error("book | codice: pagina_salvata_assente | riferimento: %s | messaggio: "
                              "doppio clic senza la pagina salvata, niente seconda pagina",
                              _rif_per_registro(ref))
@@ -7458,8 +7464,9 @@ class RouterHTTP:
         return 201, fuori
 
     def _chiudi_pagina_in_piu(self, cs):
-        """La pagina che fase59 ha appena rifatto per un clic respinto non l'ha avuta nessuno: si
-        chiude su Stripe (24/11, soldi gruppo 1). Isolato: se non si chiude scade da sola."""
+        """Una pagina rifatta dal concierge per un clic respinto non l'ha avuta nessuno: si chiude su
+        Stripe (24/11, soldi gruppo 1; da g10 fase59 non la rifa' piu', resta la difesa). Isolato: se
+        non si chiude scade da sola."""
         chiudi = getattr(getattr(self._sys, "stripe", None), "chiudi_sessione", None)
         if chiudi is not None and cs:
             try:
@@ -7481,7 +7488,7 @@ class RouterHTTP:
                 numero if isinstance(numero, str) else "")
 
     def _rifai_link_anticipo(self, fuori, rec):
-        """VA1 (8/11): al doppio clic fase59 rifa' il link del TOTALE; chi paga in struttura deve
+        """VA1 (8/11): al doppio clic fase59 rifaceva il link del TOTALE (g10: ora nessuno); chi paga in struttura deve
         ricevere di nuovo quello dell'ANTICIPO. False se non si e' potuto: mai il totale. Serve
         solo ai blocchi salvati senza la loro pagina (prima del difetto B, 11/11)."""
         try:

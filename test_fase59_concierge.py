@@ -1008,13 +1008,14 @@ class TestGatewayInAvaria(unittest.TestCase):
         quello della PRIMA prenotazione (stessa idem-key, `idempotente`), che e' ancora in
         attesa con la sua pagina pagabile. Liberarlo perche' Stripe non risponde rimetteva in
         vendita la stanza: un secondo ospite la prende, il primo paga = doppia prenotazione.
-        Il 503 resta (l'ospite riprova), il rilascio no."""
+        Il rilascio no. g10 (30/11): al doppio clic il gateway non si chiama piu' (la pagina e'
+        quella del primo clic), quindi il suo guasto non c'entra: 201 col segno, mai un rilascio."""
         inv = _InventarioFinto(esito=EsitoPrenotazione(True, "", idempotente=True))
         proto = ProtocolloConcierge(inv, FirmaQuote(SEGRETO), link_pagamento=lambda d: None)
         token = proto.quota({"alloggio_id": "casa", "check_in": "2026-09-01",
                              "check_out": "2026-09-03"}).corpo["quote_token"]
         r = proto.prenota({"quote_token": token, "email": "g@x.it"})
-        self.assertEqual((r.status, r.corpo.get("riprova")), (503, True), r.corpo)
+        self.assertEqual((r.status, r.corpo.get("pagina_non_rifatta")), (201, True), r.corpo)
         self.assertEqual(inv.rilasci, 0, "la stanza della prima prenotazione non si libera")
 
     def test_prova8_il_link_porta_l_indirizzo_e_il_numero_solo_se_veri(self):
@@ -1750,8 +1751,52 @@ class TestPR320UnBloccoSenzaIlSegnoDelDoppioClicSiLibera(unittest.TestCase):
         esito = self._Esito()
         esito.idempotente = True
         r, inv = self._prenota(esito)
-        self.assertEqual(r.status, 503)
+        self.assertEqual(r.status, 201, "g10: al doppio clic il gateway non si chiama (%r)" % (r.corpo,))
         self.assertEqual(inv.rilasci, 0)
+
+
+class TestG10IlDoppioClicNonRifaLaPagina(unittest.TestCase):
+    """g10 (30/11, soldi): a ogni doppio clic fase59 creava una pagina NUOVA su Stripe, che fase83
+    non dava mai all'ospite (gli ridà quella salvata col primo clic, o risponde 409) e chiudeva
+    subito: due chiamate a Stripe per clic, fuori dal tetto anti-abuso N1. Col pagamento
+    configurato il doppio clic non chiede piu' pagine e lo dice col segno `pagina_non_rifatta`;
+    senza pagamento configurato (modo diretto) e alla prenotazione NUOVA niente cambia."""
+
+    def _prenota(self, idempotente, link):
+        inv = _InventarioFinto(esito=EsitoPrenotazione(True, "", idempotente=idempotente))
+        proto = ProtocolloConcierge(inv, FirmaQuote(SEGRETO), link_pagamento=link)
+        token = proto.quota({"alloggio_id": "casa", "check_in": "2026-09-01",
+                             "check_out": "2026-09-03"}).corpo["quote_token"]
+        return proto.prenota({"quote_token": token, "email": "g@x.it"}), inv
+
+    def test_doppio_clic_nessuna_pagina_nuova_e_il_segno(self):
+        chiamate = []
+        r, inv = self._prenota(True, lambda d: chiamate.append(d) or
+                               {"url": "https://pay/2", "id": "cs_2"})
+        self.assertEqual([], chiamate, "DOPPIO CLIC: chiesta a Stripe una pagina che nessuno avra'")
+        self.assertEqual((201, True, None, None),
+                         (r.status, r.corpo.get("pagina_non_rifatta"), r.corpo.get("payment_url"),
+                          r.corpo.get("stripe_cs")), r.corpo)
+        self.assertTrue(r.corpo["idempotente"])
+        self.assertEqual(inv.rilasci, 0)
+        # code-review g10: «confermata» senza pagina, letto da un chiamante diretto (MCP via stdio,
+        # rotta Flask), sarebbe una conferma che nessuno paga
+        self.assertEqual("gia_in_corso", r.corpo.get("stato"), r.corpo)
+
+    def test_modo_diretto_senza_pagamento_il_doppio_clic_resta_com_era(self):
+        r, _inv = self._prenota(True, None)
+        self.assertEqual(201, r.status, r.corpo)
+        self.assertNotIn("pagina_non_rifatta", r.corpo,
+                         "senza pagamento configurato non c'e' nessuna pagina del primo clic")
+
+    def test_prenotazione_nuova_una_pagina_e_nessun_segno(self):
+        chiamate = []
+        r, _inv = self._prenota(False, lambda d: chiamate.append(d) or
+                                {"url": "https://pay/1", "id": "cs_1"})
+        self.assertEqual(1, len(chiamate))
+        self.assertEqual((201, "https://pay/1", "cs_1"),
+                         (r.status, r.corpo.get("payment_url"), r.corpo.get("stripe_cs")), r.corpo)
+        self.assertNotIn("pagina_non_rifatta", r.corpo)
 
 
 if __name__ == "__main__":

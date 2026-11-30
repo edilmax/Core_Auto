@@ -615,7 +615,14 @@ class ProtocolloConcierge:
         # l'ospite paga il TOTALE (soggiorno + tassa di soggiorno) -> la tassa viene incassata
         totale_charge = dati.get("totale_cents")
         totale_charge = totale_charge if _intero(totale_charge) and totale_charge > 0 else guest
-        payment_url, stripe_cs = self._link_isolato({
+        # g10 (30/11, «autorizzato»): al DOPPIO CLIC (stessa idem-key, `idempotente`) la pagina e'
+        # quella del primo clic, salvata col blocco: fase83 ridà quella, o risponde 409, e la pagina
+        # rifatta qui la chiudeva subito -- due chiamate a Stripe a ogni clic, fuori dal tetto
+        # anti-abuso. Col pagamento configurato il doppio clic non ne chiede piu' e lo dice
+        # (`pagina_non_rifatta`). Guardia: test_fase59_concierge.TestG10IlDoppioClicNonRifaLaPagina
+        # e test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento (`test_g10_*`).
+        non_rifare = self._link is not None and bool(getattr(esito, "idempotente", False))
+        payment_url, stripe_cs = (None, "") if non_rifare else self._link_isolato({
             "alloggio_id": alloggio, "check_in": ci, "check_out": co, "email": email,
             "prezzo_guest_cents": guest, "totale_cents": totale_charge,
             "valuta": dati.get("valuta", self._valuta),   # like-for-like: si addebita nella valuta dell'annuncio
@@ -630,15 +637,15 @@ class ProtocolloConcierge:
         # Si RILASCIA il blocco appena preso e si risponde 503: e' esattamente il fail-safe che
         # il ramo su-richiesta (fase83 approvazione host) ha gia'. Il modo diretto SENZA Stripe
         # configurato (self._link is None) resta legittimo e invariato.
-        if self._link is not None and not payment_url:
+        if self._link is not None and not payment_url and not non_rifare:
             # F2 (11/11): al DOPPIO CLIC il blocco e' quello della PRIMA prenotazione, ancora in
             # attesa con la sua pagina pagabile: liberarlo rimetteva in vendita una stanza che
-            # l'ospite puo' ancora pagare (doppia prenotazione). Si libera solo un blocco NUOVO.
-            if not getattr(esito, "idempotente", False):
-                try:
-                    self._inv.rilascia(alloggio, ci, co, idem_key=idem)   # stanza subito vendibile
-                except Exception:
-                    logger.error("prenota: rilascio dopo link fallito ISOLATO", exc_info=True)
+            # l'ospite puo' ancora pagare (doppia prenotazione). Si libera solo un blocco NUOVO,
+            # e qui lo e' sempre: col pagamento configurato il doppio clic non arriva (g10).
+            try:
+                self._inv.rilascia(alloggio, ci, co, idem_key=idem)   # stanza subito vendibile
+            except Exception:
+                logger.error("prenota: rilascio dopo link fallito ISOLATO", exc_info=True)
             logger.error("PRENOTAZIONE RIFIUTATA: gateway di pagamento irraggiungibile "
                          "(riferimento %s, alloggio %s): nessuna conferma senza pagamento",
                          riferimento, alloggio)
@@ -667,6 +674,10 @@ class ProtocolloConcierge:
             corpo["payment_url"] = payment_url
         if stripe_cs:
             corpo["stripe_cs"] = stripe_cs    # lo spazzino chiude QUESTA pagina (fase83)
+        if non_rifare:
+            # g10: la pagina e' quella del primo clic, e senza pagina non e' «confermata»
+            corpo["pagina_non_rifatta"] = True
+            corpo["stato"] = "gia_in_corso"
         return RispostaConcierge(201, corpo)
 
     # ── tool agent-facing aggiuntivi (read-only, deterministici) ───────────────
