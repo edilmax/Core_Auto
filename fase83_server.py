@@ -7306,6 +7306,13 @@ class RouterHTTP:
             if corpo.get("idempotente"):
                 gia = self._replay_prenotazione(corpo)
                 if gia is not None:
+                    # g7 (30/11, «autorizzato»): la pagina che fase59 ha appena rifatto, se la
+                    # risposta non la da' all'ospite (pagina salvata, nessuna pagina, rifiuto), non
+                    # l'ha nessuno: si chiude, come nel ramo «primo clic a meta'» qui sotto.
+                    # Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento,
+                    # `test_g7_*` e la coda di `test_g6_*`.
+                    if gia[1].get("payment_url") != corpo.get("payment_url"):
+                        self._chiudi_pagina_in_piu(corpo.get("stripe_cs"))
                     return gia
                 # UN PREVENTIVO, UNA PAGINA (24/11, soldi gruppo 1, «autorizzato»). Il blocco dice
                 # «gia' tuo» ma la prenotazione non e' scritta: o il primo clic e' ancora a meta'
@@ -7442,8 +7449,7 @@ class RouterHTTP:
             else:
                 # 24/11 (differential-review R1): senza la pagina salvata (corpo illeggibile) quella
                 # rifatta da fase59 sarebbe la SECONDA pagabile -- per chi paga in struttura, il
-                # totale. Non si da': si chiude, e decide una persona (I9).
-                self._chiudi_pagina_in_piu(fuori.get("stripe_cs"))
+                # totale. Non si da': la chiude `_book` (g7), e decide una persona (I9).
                 logger.error("book | codice: pagina_salvata_assente | riferimento: %s | messaggio: "
                              "doppio clic senza la pagina salvata, niente seconda pagina",
                              _rif_per_registro(ref))

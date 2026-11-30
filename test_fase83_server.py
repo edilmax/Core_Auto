@@ -3339,6 +3339,10 @@ class TestLoSpazzinoChiudeLaPaginaCheLOspiteHaInMano(_BancoDeiSoldiDelServer):
         b1, b2 = self._book(q), self._book(q)
         _deve(b2.get("idempotente") and b2["riferimento"] == b1["riferimento"],
               "PREMESSA: il secondo clic e' un doppio clic", b1, b2)
+        # g7 (30/11): il doppio clic chiude SUBITO la pagina che fase59 ha rifatto e nessuno ha;
+        # da qui si giudica lo spazzino da solo
+        self.assertEqual(self.chiuse, ["cs_totale_2"], "pagine nate: %s" % self.nate)
+        del self.chiuse[:]
         self._spazza()
         self.assertEqual(self.chiuse, self._pagine(b1, b2),
                          "ogni pagina data all'ospite (una scheda per clic) deve chiudersi prima "
@@ -3352,6 +3356,9 @@ class TestLoSpazzinoChiudeLaPaginaCheLOspiteHaInMano(_BancoDeiSoldiDelServer):
               "PREMESSA: il secondo clic e' un doppio clic", b1, b2)
         _deve(all(p.startswith("cs_anticipo") for p in self._pagine(b1, b2)),
               "PREMESSA: solo pagine dell'anticipo all'ospite (VA1)", self.nate, b1, b2)
+        # g7 (30/11): al doppio clic si chiude subito il TOTALE rifatto da fase59, che nessuno ha
+        self.assertEqual(self.chiuse, ["cs_totale_3"], "pagine nate: %s" % self.nate)
+        del self.chiuse[:]
         self._spazza()
         self.assertEqual(self.chiuse, self._pagine(b1, b2),
                          "ogni pagina data all'ospite deve chiudersi prima che la stanza si "
@@ -3415,6 +3422,7 @@ class TestLoSpazzinoChiudeLaPaginaCheLOspiteHaInMano(_BancoDeiSoldiDelServer):
         _deve(b2.get("idempotente"), "PREMESSA: il secondo clic e' un doppio clic", b2)
         ba = self._book(self._preventivo2(), modo_pagamento="in_struttura")
         _deve(ba.get("modo_pagamento") == "in_struttura", "PREMESSA: in struttura", ba)
+        del self.chiuse[:]           # g7: la pagina rifatta al doppio clic e' gia' chiusa, a parte
         vero = self.sis.stripe._fetch
 
         def fetch(url, body, headers):
@@ -14889,7 +14897,7 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                        {"email": "h@b.it", "password": "password1", "accetta_termini": True,
                         "accetta_clausole": True, "accetta_privacy": True,
                         "doc_sha256": doc_sha256(), "versione": CONTRATTO_HOST_VERSIONE})
-        H = {"X-Host-Token": c["token"]}
+        H = self.H = {"X-Host-Token": c["token"]}     # g6: anche un annuncio su richiesta
         self.sis.registro_host.imposta_stripe_account(c["host_id"], "acct_un_preventivo")
         oggi = datetime.date.today()
         self.g("POST", "/api/host/pubblica",
@@ -15048,6 +15056,107 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         s, c = self._book()
         self.assertEqual(201, s, "%r" % (c,))
         self.assertTrue(c.get("payment_url"), "%r" % (c,))
+
+    def test_g6_su_richiesta_due_clic_insieme_una_sola_richiesta_all_host(self):
+        """g6 (30/11), CHIUSO CON LA MISURA (scritta in REGISTRO_INGEGNERIA, voce g6-g7). Su richiesta,
+        dentro la gara il secondo clic riceve 409 «riprova» e non `in_attesa_host`: e' il vero,
+        perche' in quell'istante la richiesta del primo non e' ancora scritta (se il primo
+        fallisse, «richiesta inviata» sarebbe una promessa falsa). Qui si tiene cio' che conta:
+        UNA richiesta all'host, la pagina in piu' chiusa, e al clic dopo la risposta giusta."""
+        oggi = datetime.date.today()
+        self.g("POST", "/api/host/pubblica",
+               {"slug": "casa-rich", "titolo": "CR", "citta": "Roma", "paese": "IT",
+                "cin": "IT012034B4ABC1DEFH", "prezzo_notte_cents": 20000, "capacita": 4,
+                "politica_cancellazione": "flessibile", "modalita_prenotazione": "su_richiesta"},
+               self.H)
+        self.g("POST", "/api/host/disponibilita_range",
+               {"alloggio_id": "casa-rich", "da": oggi.isoformat(),
+                "a": (oggi + datetime.timedelta(days=30)).isoformat(), "unita_totali": 1,
+                "prezzo_netto_cents": 20000}, self.H)
+        _s, q = self.g("POST", "/api/concierge/quote",
+                       {"alloggio_id": "casa-rich", "check_in": self.ci, "check_out": self.co,
+                        "party": 2})
+        self.qt = q.get("quote_token")
+        self.assertTrue(self.qt, "PREMESSA: preventivo sull'annuncio su richiesta (%r)" % (q,))
+        richieste = []
+        vera = self.r._registra_richiesta
+
+        def spia(corpo, dati):
+            richieste.append(corpo.get("riferimento"))
+            return vera(corpo, dati)
+        self.r._registra_richiesta = spia
+        self.lento_il_primo = True
+        barriera = threading.Barrier(2)
+        risposte = [None, None]
+
+        def clic(i):
+            barriera.wait()
+            if i == 1:
+                time.sleep(0.05)
+            risposte[i] = self._book()
+        fili = [threading.Thread(target=clic, args=(i,)) for i in range(2)]
+        for f in fili:
+            f.start()
+        for f in fili:
+            f.join(60)
+        self.assertNotIn(None, risposte, "PREMESSA: un clic non ha risposto entro 60 s")
+        self.assertTrue(getattr(self, "seconda_arrivata", False),
+                        "PREMESSA: il secondo clic non e' arrivato a Stripe mentre il primo "
+                        "aspettava: non c'e' stata la gara")
+        esiti = sorted((s, c.get("stato") or c.get("errore")) for s, c in risposte)
+        self.assertEqual([(201, "in_attesa_host"), (409, "prenotazione_in_corso")], esiti,
+                         "%r" % (risposte,))
+        self.assertEqual([None, None], [c.get("payment_url") for _s, c in risposte],
+                         "UNA PAGINA DI PAGAMENTO PRIMA CHE L'HOST APPROVI (%r)" % (risposte,))
+        rif = next(c["riferimento"] for _s, c in risposte if c.get("riferimento"))
+        self.assertEqual([rif], richieste, "l'host deve ricevere UNA richiesta (%r)" % (richieste,))
+        self.assertEqual(["cs_pagina2"], self.chiuse,
+                         "la pagina rifatta per il clic respinto non e' stata chiusa (%r)"
+                         % (self.chiuse,))
+        self.assertEqual("in_attesa_host", self._pendente(rif)[0]["stato"])
+        s, c = self._book()                  # l'ospite riprova: la sua richiesta c'e'
+        self.assertEqual((201, "in_attesa_host", None, rif),
+                         (s, c.get("stato"), c.get("payment_url"), c.get("riferimento")),
+                         "%r" % (c,))
+        self.assertEqual([rif], richieste, "il clic dopo ha rifatto la richiesta (%r)" % (richieste,))
+        # g7: anche la pagina che fase59 ha rifatto per QUESTO clic non l'ha nessuno
+        self.assertEqual(["cs_pagina2", "cs_pagina3"], self.chiuse,
+                         "PAGINA APERTA CHE NESSUNO HA (create %r, chiuse %r)"
+                         % (self.create, self.chiuse))
+
+    # g7 (30/11): fase59 rifa' una pagina su Stripe a OGNI clic, anche a quello che arriva quando
+    # la prenotazione e' gia' scritta. `_replay_prenotazione` risponde con la pagina salvata (o con
+    # nessuna) e quella nuova restava aperta senza che nessuno l'avesse: rumore per la
+    # riconciliazione, che la vede come una sessione dell'ordine. Misura nel REGISTRO (g6-g7).
+    def test_g7_doppio_clic_in_attesa_di_pagamento_chiude_la_pagina_rifatta(self):
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        s2, c2 = self._book()
+        self.assertEqual((201, c["payment_url"]), (s2, c2.get("payment_url")),
+                         "PREMESSA: il doppio clic ridà la pagina salvata (%r)" % (c2,))
+        self.assertEqual(["cs_pagina1", "cs_pagina2"], self.create, "PREMESSA")
+        self.assertEqual(["cs_pagina2"], self.chiuse,
+                         "PAGINA APERTA CHE NESSUNO HA (chiuse %r)" % (self.chiuse,))
+
+    def test_g7_doppio_clic_a_pagamento_fatto_chiude_la_pagina_rifatta(self):
+        rif = self._secondo_pagamento()
+        s, c = self._book()
+        self.assertEqual((201, "pagata", None, rif),
+                         (s, c.get("stato"), c.get("payment_url"), c.get("riferimento")),
+                         "PREMESSA: il doppio clic dopo il pagamento non da' pagine (%r)" % (c,))
+        self.assertEqual(["cs_pagina1", "cs_pagina2"], self.create, "PREMESSA")
+        self.assertEqual(["cs_pagina2"], self.chiuse,
+                         "PAGINA APERTA CHE NESSUNO HA (chiuse %r)" % (self.chiuse,))
+
+    def test_g7_doppio_clic_su_una_prenotazione_scaduta_chiude_la_pagina_rifatta(self):
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        self.assertTrue(self.sis.pagamenti_pendenti.scadi(c["riferimento"]), "PREMESSA: scaduta")
+        s2, c2 = self._book()
+        self.assertEqual((409, "preventivo_scaduto"), (s2, c2.get("errore")), "PREMESSA %r" % (c2,))
+        self.assertEqual(["cs_pagina1", "cs_pagina2"], self.create, "PREMESSA")
+        self.assertEqual(["cs_pagina2"], self.chiuse,
+                         "PAGINA APERTA CHE NESSUNO HA (chiuse %r)" % (self.chiuse,))
 
     # identificativi lunghi come quelli veri di Stripe (pi_ + 24): il testo dell'ERROR deve stare
     # nei 180 caratteri che il Guardiano manda per email (fase186), dopo i 47 dell'intestazione
