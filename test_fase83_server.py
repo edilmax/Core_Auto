@@ -3923,7 +3923,8 @@ class TestLaCancellazioneDellHostArrivaSempreInFondo(_BancoOffset):
         self.assertEqual([], self._rimborsi(rif2), "blocco aperto: soldi mai entrati, niente riga")
         s, c = self._cancella(rif)
         self.assertEqual(200, s, c)
-        self.assertEqual([mock.call("pi_g11", "annullo:" + rif)], stripe.annulla.call_args_list,
+        self.assertEqual([mock.call("pi_g11", "annullo:%s:pi_g11" % rif)],
+                         stripe.annulla.call_args_list,
                          "la rotta non annulla il blocco sulla carta")
         self.assertEqual([], self._rimborsi(rif), "blocco annullato: niente riga di rimborso")
 
@@ -16036,6 +16037,32 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.assertEqual((200, "annullato"), (s, o.get("stato")), "%r" % (o,))
         self.assertEqual(([(self.PI_SECONDO, "annullo_secondo:" + self.PI_SECONDO)], []),
                          (self.annulli, self.rimborsi))
+
+    def test_g9_dopo_un_blocco_annullato_un_nuovo_blocco_nasce_aperto_e_va_nel_giro(self):
+        # g9 (30/11, differential-review R7 del 24/11): il pagamento tenuto era un blocco sulla
+        # carta finito senza incasso; arriva un secondo pagamento che e' ANCH'ESSO un blocco.
+        # Diventa il pagamento (eccezione `dopo_blocco`), ma `segna_blocco` fondeva i campi e
+        # lasciava il segno «annullato» del blocco vecchio: il nuovo nasceva annullato, il giro
+        # orario non lo incassava mai e l'autorizzazione scadeva (7 giorni) -- soldi mai entrati.
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        rif = self._secondo_pagamento()
+        self.assertTrue(self.sis.pagamenti_pendenti.segna_blocco(
+            rif, blocco_pi=self.PI_PRIMO, blocco_annullato_ts=int(time.time())), "PREMESSA")
+        self.stati_pi[self.PI_SECONDO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_SECONDO}):
+            s, esito = self._paga(rif, "cs_altra_pagina", "", "evt_2")
+        self.assertEqual(200, s, "%r" % (esito,))
+        _rec, dj = self._pendente(rif)
+        self.assertEqual(self.PI_SECONDO, dj.get("stripe_pi"), "PREMESSA: e' il pagamento vero")
+        blocco = blocco_della_carta(dj)
+        self.assertEqual((self.PI_SECONDO, "aperto"), (blocco["pi"], blocco["stato"]),
+                         "IL BLOCCO NUOVO NASCE ANNULLATO: nessuno lo incassera' (%r)" % (dj,))
+        self.assertIn(rif, [r["riferimento"]
+                            for r in self.sis.pagamenti_pendenti.blocchi_aperti()],
+                      "il giro orario che incassa i blocchi non lo vede")
 
 
 if __name__ == "__main__":

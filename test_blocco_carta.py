@@ -543,7 +543,7 @@ class TestAFineFinestraSiIncassa(_Base):
     def test_A_FINE_FINESTRA_SI_INCASSA_E_NASCONO_I_CONTI(self):
         rif, _vt, tot, pi = self._bloccata()
         self.r._incassa_blocchi(ora_ts=int(time.time()) + SECONDI_RIPENSAMENTO + 60)
-        self.assertEqual(self.stripe.incassi, [(pi, "incasso:" + rif)],
+        self.assertEqual(self.stripe.incassi, [(pi, "incasso:%s:%s" % (rif, pi))],
                          "A FINE FINESTRA NON SI INCASSA: dopo 7 giorni l'autorizzazione scade e "
                          "la prenotazione resta senza soldi")
         self.assertEqual([m["importo_cents"] for m in self.movimenti(rif, "incasso")], [tot])
@@ -1183,7 +1183,7 @@ class TestIRamiDelBloccoCheNessunoEseguiva(_Base):
         rif, _vt, _tot, pi = self._bloccata()
         self.assertIs(self.r._chiudi_blocco(rif, self.sis.pagamenti_pendenti.info(rif), 500),
                       False, "incassato per la penale: la parte dovuta si rimborsa come sempre")
-        self.assertEqual(self.stripe.incassi, [(pi, "incasso:" + rif)])
+        self.assertEqual(self.stripe.incassi, [(pi, "incasso:%s:%s" % (rif, pi))])
 
     # ── il giro orario ───────────────────────────────────────────────────────────
     def test_il_giro_senza_elenco_dei_blocchi_non_esplode(self):
@@ -1203,7 +1203,7 @@ class TestIRamiDelBloccoCheNessunoEseguiva(_Base):
         self.assertEqual(self.r._incassa_blocchi(ora_ts=fine - 1)["in_finestra"], 1)
         self.assertEqual(self.r._incassa_blocchi(ora_ts=fine)["incassati"], 1,
                          "alla fine esatta della finestra si incassa")
-        self.assertEqual(self.stripe.incassi, [(pi, "incasso:" + rif)])
+        self.assertEqual(self.stripe.incassi, [(pi, "incasso:%s:%s" % (rif, pi))])
 
     def test_il_giro_dice_cosa_ha_fatto_e_tace_se_non_ha_fatto_niente(self):
         rif, vt, _tot, pi = self._bloccata()
@@ -1262,6 +1262,65 @@ class TestIRamiDelBloccoCheNessunoEseguiva(_Base):
         self.assertEqual(marcata, [rif], "PREMESSA: la strada del pagamento tardivo e' percorsa")
         self.assertEqual([p for p, _k in self.stripe.annulli], [pi])
         self.assertEqual(self.movimenti(rif, "rimborso"), [])
+
+    def test_g9_la_chiave_anti_doppio_e_del_pagamento_non_della_prenotazione(self):
+        """g9 (30/11, code-review): con g9 un blocco NUOVO sulla stessa prenotazione arriva al
+        giro. Con la chiave «incasso:<rif>» Stripe, che tiene una chiave per 24 ore, rifiuta
+        l'incasso del secondo pagamento (stessa chiave, richiesta diversa): soldi fermi un giorno
+        e un ERROR ogni ora. La chiave e' «stabile per quel pagamento» (fase85 `incassa`)."""
+        rif, _vt, _tot = self.prenota("2027-05-10", "2027-05-12")
+        for pi in ("pi_g9_a", "pi_g9_b"):
+            self.stripe.pagamenti[pi] = "requires_capture"
+            self.r._incassa_blocco(rif, pi)
+        for pi in ("pi_g9_c", "pi_g9_d"):
+            self.stripe.pagamenti[pi] = "requires_capture"
+            self.r._annulla_blocco(rif, pi)
+        chiavi_i = [k for _p, k in self.stripe.incassi]
+        chiavi_a = [k for _p, k in self.stripe.annulli]
+        self.assertEqual((2, 2), (len(set(chiavi_i)), len(set(chiavi_a))),
+                         "STESSA CHIAVE PER DUE PAGAMENTI: Stripe rifiuta il secondo (%r %r)"
+                         % (chiavi_i, chiavi_a))
+        self.assertTrue(all(rif in k and pi in k for pi, k in self.stripe.incassi
+                            + self.stripe.annulli), "%r" % (self.stripe.incassi,))
+
+    def test_g9_un_segno_del_blocco_vecchio_non_finisce_sul_nuovo(self):
+        """g9 (30/11, code-review): chi annulla o incassa lavora su una fotografia. Se nel frattempo
+        sulla prenotazione e' arrivato un blocco NUOVO, il segno del vecchio non deve finire sul
+        nuovo: risulterebbe annullato con l'autorizzazione viva, fuori dal giro, soldi fermi."""
+        rif, _vt, tot = self.prenota("2027-05-14", "2027-05-16")
+        _s, _c, pi_a = self.paga_bloccato(rif, tot)
+        pp = self.sis.pagamenti_pendenti
+        self.assertTrue(pp.segna_blocco(rif, blocco_annullato_ts=int(time.time())), "PREMESSA")
+        self.assertTrue(pp.segna_blocco(rif, blocco_pi="pi_g9_nuovo",
+                                        blocco_incassa_dal_ts=int(time.time()) + 3600),
+                        "PREMESSA: il blocco nuovo")
+        self.stripe.pagamenti[pi_a] = "canceled"
+        with _Registro() as reg:
+            self.r._annulla_blocco(rif, pi_a)    # la cancellazione che arriva in ritardo
+            self.r._incassa_blocco(rif, pi_a)    # il giro che aveva letto il vecchio ancora aperto
+        dj = self.corpo(rif)
+        self.assertEqual(("pi_g9_nuovo", None, None),
+                         (dj.get("blocco_pi"), dj.get("blocco_annullato_ts"),
+                          dj.get("blocco_incassato_ts")),
+                         "IL SEGNO DEL BLOCCO VECCHIO E' FINITO SUL NUOVO: %r" % (dj,))
+        self.assertEqual([t for t in reg.testi() if "autorizzazione_scaduta" in t], [],
+                         "falso allarme: il blocco nuovo e' vivo, l'ospite non e' senza pagamento")
+
+    def test_g9_l_incasso_del_vecchio_si_segna_e_il_nuovo_non_si_incassa_due_volte(self):
+        """code-review 30/11: senza `stripe_pi` salvato un blocco nuovo puo' prendere il posto di
+        uno ancora APERTO. Se il giro, che aveva letto il vecchio, lo incassa davvero, il segno
+        d'incasso va scritto lo stesso: rifiutandolo il nuovo resterebbe aperto e il giro dopo
+        lo incasserebbe ancora (l'ospite paga due volte). Resta il difetto di prima g9-v2."""
+        rif, _vt, tot = self.prenota("2027-05-18", "2027-05-20")
+        _s, _c, pi_a = self.paga_bloccato(rif, tot)
+        pp = self.sis.pagamenti_pendenti
+        self.assertTrue(pp.segna_blocco(rif, blocco_pi="pi_g9_b",
+                                        blocco_incassa_dal_ts=int(time.time()) - 60), "PREMESSA")
+        self.stripe.pagamenti["pi_g9_b"] = "requires_capture"
+        self.r._incassa_blocco(rif, pi_a)                 # Stripe incassa il vecchio
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + 10)
+        self.assertEqual([pi_a], [p for p, _k in self.stripe.incassi],
+                         "L'OSPITE PAGA DUE VOLTE: incassato anche il blocco nuovo")
 
 
 class _ConLeSpie(_Base):

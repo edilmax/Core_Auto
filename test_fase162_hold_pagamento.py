@@ -126,6 +126,65 @@ class TestUnTitoloNonNascondeUnBloccoDaIncassare(unittest.TestCase):
         self.assertEqual([], self.p.blocchi_aperti())
 
 
+class TestUnBloccoNuovoNonEreditaIlVecchio(unittest.TestCase):
+    """g9 (30/11): `segna_blocco` fonde i campi. Con un `blocco_pi` NUOVO restavano i segni del
+    blocco vecchio ANNULLATO (con la sua finestra e il rimborso dovuto): il nuovo nasceva finito e
+    il giro orario non lo incassava mai. Dopo un blocco annullato e mai incassato, un blocco nuovo
+    comincia da capo; sopra un blocco incassato, lo stesso blocco ripetuto (ritentativo di Stripe)
+    e un segno scritto senza `blocco_pi` non si cancella niente."""
+
+    def setUp(self):
+        self.p = crea_pagamenti_pendenti(":memory:", orologio=lambda: 1000)
+        self.p.inizializza_schema()
+        self.p.registra("R-g9", alloggio_id="casa", check_in="2027-01-10",
+                        check_out="2027-01-12", idem_key="k-g9", scadenza_ts=2000,
+                        corpo_json=json.dumps({"titolo": "Casa"}))
+        self.assertTrue(self.p.segna_blocco("R-g9", blocco_pi="pi_vecchio",
+                                            blocco_incassa_dal_ts=1100))
+        self.assertTrue(self.p.segna_blocco("R-g9", blocco_annullato_ts=1200,
+                                            blocco_rimborso_dovuto_cents=500))
+
+    def _corpo(self):
+        return json.loads(self.p.info("R-g9")["corpo_json"])
+
+    def test_un_blocco_nuovo_comincia_da_capo(self):
+        self.assertTrue(self.p.segna_blocco("R-g9", blocco_pi="pi_nuovo",
+                                            blocco_incassa_dal_ts=3000))
+        dj = self._corpo()
+        self.assertEqual(("pi_nuovo", 3000, None, None, "Casa"),
+                         (dj.get("blocco_pi"), dj.get("blocco_incassa_dal_ts"),
+                          dj.get("blocco_annullato_ts"), dj.get("blocco_rimborso_dovuto_cents"),
+                          dj.get("titolo")), "%r" % (dj,))
+        self.assertEqual(["R-g9"], [r["riferimento"] for r in self.p.blocchi_aperti()])
+
+    def test_sopra_un_blocco_gia_incassato_l_incasso_non_si_cancella(self):
+        # silent-failure-hunter 30/11: cancellando l'incasso del vecchio il giro incasserebbe
+        # anche il nuovo e l'ospite pagherebbe due volte; resta com'era (g5-v1)
+        self.assertTrue(self.p.segna_blocco("R-g9", blocco_incassato_ts=1300))
+        self.assertTrue(self.p.segna_blocco("R-g9", blocco_pi="pi_nuovo"))
+        dj = self._corpo()
+        self.assertEqual((1300, 1200), (dj.get("blocco_incassato_ts"),
+                                        dj.get("blocco_annullato_ts")), "%r" % (dj,))
+        self.assertEqual([], self.p.blocchi_aperti())
+
+    def test_lo_stesso_blocco_ripetuto_non_cancella_niente(self):
+        # gemello (ferrea 10): Stripe ritenta con lo STESSO pagamento
+        self.assertTrue(self.p.segna_blocco("R-g9", blocco_pi="pi_vecchio",
+                                            blocco_incassa_dal_ts=1100))
+        dj = self._corpo()
+        self.assertEqual((1200, 500, 1100), (dj.get("blocco_annullato_ts"),
+                                             dj.get("blocco_rimborso_dovuto_cents"),
+                                             dj.get("blocco_incassa_dal_ts")), "%r" % (dj,))
+        self.assertEqual([], self.p.blocchi_aperti())
+
+    def test_un_segno_senza_blocco_pi_non_cancella_niente(self):
+        self.assertTrue(self.p.segna_blocco("R-g9", blocco_incassato_ts=1300))
+        dj = self._corpo()
+        self.assertEqual(("pi_vecchio", 1200, 1300), (dj.get("blocco_pi"),
+                                                      dj.get("blocco_annullato_ts"),
+                                                      dj.get("blocco_incassato_ts")), "%r" % (dj,))
+
+
 class TestIlPagamentoSiScriveSoloSeENOraQuelloLetto(unittest.TestCase):
     """g3 (29/11): `salva_stripe_session(..., pi_letto=)` confronta il pagamento letto da chi
     decide DENTRO la sua transazione. Senza, due webhook di pagamenti diversi nello stesso istante

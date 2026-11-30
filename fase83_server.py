@@ -11436,8 +11436,8 @@ class RouterHTTP:
                              _rif_per_registro(_pi_arrivato), _rif_per_registro(rif),
                              _rif_per_registro(_pi_tenuto),
                              ("il tenuto era un blocco mai incassato e anche questo e' un blocco: "
-                              "il giro orario NON lo incassa (resta la data d'annullo del primo), "
-                              "incassarlo o annullarlo a mano" if pi_bloccato else
+                              "diventa il blocco della prenotazione e lo incassa il giro orario "
+                              "(g9), controllare incasso e bonifico" if pi_bloccato else
                               "il tenuto era un blocco mai incassato: questo diventa il pagamento, "
                               "controllare incasso e bonifico") if _dopo_blocco else
                              "l'ospite ha pagato DUE volte: il secondo si toglie a mano da Stripe")
@@ -11983,7 +11983,11 @@ class RouterHTTP:
         pp = getattr(self._sys, "pagamenti_pendenti", None)
         fornitore = getattr(self._sys, "stripe", None)
         incassa = getattr(fornitore, "incassa", None) if fornitore is not None else None
-        esito = incassa(pi, "incasso:" + rif) if incassa is not None \
+        # g9 (30/11, code-review): la chiave e' del PAGAMENTO, non della prenotazione. Stripe la
+        # tiene 24 ore: con «incasso:<rif>» un blocco nuovo sulla stessa prenotazione veniva
+        # rifiutato per un giorno. Il segno d'INCASSO invece si scrive sempre (soldi entrati: un
+        # blocco nuovo rimasto aperto verrebbe incassato una seconda volta, code-review 30/11).
+        esito = incassa(pi, "incasso:%s:%s" % (rif, pi)) if incassa is not None \
             else {"ok": False, "motivo": "fornitore senza incasso"}
         ok = isinstance(esito, dict) and esito.get("ok")
         stato = "succeeded" if ok else self._stato_pi(pi)
@@ -12010,7 +12014,12 @@ class RouterHTTP:
                                "'maturato' | rif %s", _rif_per_registro(rif), exc_info=True)
             return "incassato"
         if stato == "canceled":
-            pp.segna_blocco(rif, blocco_annullato_ts=int(_t.time()))
+            if (pp.segna_blocco(rif, pi_atteso=pi, blocco_annullato_ts=int(_t.time())) is False
+                    and _blocco(pp.info(rif))["pi"] != pi):
+                # g9: il blocco era gia' stato sostituito da uno nuovo, vivo: nessun allarme
+                logger.info("BLOCCO SULLA CARTA | annullato un blocco gia' sostituito | rif %s | "
+                            "pi %s", _rif_per_registro(rif), pi)
+                return "annullato"
             # Si RILEGGE lo stato: il giro orario lavora su una fotografia, e se nel frattempo
             # l'ospite ha cancellato (e annullato) gridare «risulta PAGATA» e' un falso allarme
             # (ferrea 10; trovato dalla revisione di GML 5.5 Flash il 28/9).
@@ -12038,12 +12047,12 @@ class RouterHTTP:
         pp = getattr(self._sys, "pagamenti_pendenti", None)
         fornitore = getattr(self._sys, "stripe", None)
         annulla = getattr(fornitore, "annulla", None) if fornitore is not None else None
-        esito = annulla(pi, "annullo:" + rif) if annulla is not None \
-            else {"ok": False, "motivo": "fornitore senza annullo"}
+        esito = annulla(pi, "annullo:%s:%s" % (rif, pi)) if annulla is not None \
+            else {"ok": False, "motivo": "fornitore senza annullo"}           # g9: come l'incasso
         ok = isinstance(esito, dict) and esito.get("ok")
         stato = "canceled" if ok else self._stato_pi(pi)
         if stato == "canceled":
-            pp.segna_blocco(rif, blocco_annullato_ts=int(_t.time()))
+            pp.segna_blocco(rif, pi_atteso=pi, blocco_annullato_ts=int(_t.time()))
             logger.info("BLOCCO SULLA CARTA | ANNULLATO | rif %s | pi %s: nessun incasso, "
                         "nessun rimborso, nessuna commissione", _rif_per_registro(rif), pi)
             return "annullato"

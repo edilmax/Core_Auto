@@ -362,11 +362,15 @@ class PagamentiPendenti:
         finally:
             con.close()
 
-    def segna_blocco(self, riferimento: Any, **campi: Any) -> bool:
+    def segna_blocco(self, riferimento: Any, *, pi_atteso: Any = None, **campi: Any) -> bool:
         """Scrive i campi del BLOCCO SULLA CARTA nel corpo_json (merge, MAI sovrascrive il
         resto). Solo i nomi di `CAMPI_BLOCCO`: un nome sbagliato e' un errore del chiamante e
         non scrive niente, invece di lasciare un campo che nessuno legge. Idempotente.
-        False se il riferimento non esiste o la scrittura non riesce (ISOLATA)."""
+        g9 (30/11): un `blocco_pi` NUOVO dopo un blocco annullato e mai incassato toglie i segni
+        del vecchio (annullo, rimborso dovuto). `pi_atteso`: il pagamento a cui il segno si
+        riferisce; se nel frattempo sulla prenotazione c'e' un altro blocco non si scrive niente.
+        False se il riferimento non esiste, il blocco non e' quello atteso o la scrittura non
+        riesce (ISOLATA)."""
         if not (isinstance(riferimento, str) and riferimento):
             return False
         nuovi = {k: v for k, v in campi.items() if k in CAMPI_BLOCCO and v not in (None, "")}
@@ -386,6 +390,18 @@ class PagamentiPendenti:
                                         scrive=True)
                 except Exception:
                     return False                      # I9: un corpo rotto non si riscrive
+                if pi_atteso is not None and dj.get("blocco_pi") != pi_atteso:
+                    return False                      # g9: il segno e' di un blocco superato
+                if (dj.get("blocco_annullato_ts") and not dj.get("blocco_incassato_ts")
+                        and dj.get("blocco_pi") != nuovi.get("blocco_pi", dj.get("blocco_pi"))):
+                    # g9 (30/11, «autorizzato»): un blocco NUOVO dopo uno ANNULLATO e mai incassato
+                    # (soldi mai entrati) non eredita i suoi segni. Fondendo, il segno «annullato» del
+                    # vecchio restava sul nuovo e il giro orario non lo incassava mai. Sopra un
+                    # blocco INCASSATO non si tocca niente (silent-failure-hunter 30/11: il giro
+                    # incasserebbe anche il nuovo, l'ospite pagherebbe due volte). Guardia: test_fase83_server `test_g9_*`, test_fase162_hold_pagamento.
+                    # la finestra resta: senza, il nuovo si incasserebbe al primo giro (code-review)
+                    for k in ("blocco_annullato_ts", "blocco_rimborso_dovuto_cents"):
+                        dj.pop(k, None)
                 if all(dj.get(k) == v for k, v in nuovi.items()):
                     return True                       # gia' scritto (ritentativo)
                 dj.update(nuovi)
