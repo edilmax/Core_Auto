@@ -11333,8 +11333,8 @@ class RouterHTTP:
             # rimborsi li fa una persona (decisione del fondatore). 200: ritentare non cambia niente.
             # ⛔ Eccezione: il pagamento tenuto e' un blocco finito SENZA incasso
             # (`_blocco_mai_incassato`): i soldi veri sono questi, si prosegue come prima gridando.
-            # Negli stati chiusi (rimborsato, cancellata...) resta la strada di sempre: li' il
-            # pagamento nuovo e' quello che il pulsante deve restituire. Il testo dell'ERROR sta nei
+            # Vale in OGNI stato (g5, 30/11): anche su una prenotazione chiusa il primo resta e il
+            # nuovo va nei rimborsi dovuti col suo pagamento. Il testo dell'ERROR sta nei
             # 180 caratteri che il Guardiano manda per email (fase186), il secondo pagamento per primo.
             # Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento.
             _pi_arrivato = pi_bloccato or str(obj0.get("payment_intent") or "")
@@ -11373,9 +11373,15 @@ class RouterHTTP:
             _pi_tenuto = ""
             # g3 (29/11, «autorizzato»): quello che questa decisione ha letto, che il salvataggio
             # qui sotto ricontrolla DENTRO la sua transazione (`pi_letto`); None = nessun
-            # confronto, negli stati dove questo controllo non decide (g5 e' un punto suo)
+            # confronto (nessuna prenotazione).
+            # g5 (30/11, «autorizzato»): in OGNI stato, non solo in quelli aperti. Su una prenotazione
+            # chiusa ('rimborsato', 'cancellata_host') un secondo pagamento riscriveva `stripe_pi` e
+            # cadeva nella riga `rimborso_non_confermabile:<rif>`, una sola per prenotazione: il
+            # primo spariva dai rimborsi dovuti. 'in_attesa_host' non ha ancora pagina: niente
+            # tenuto, si prosegue come prima. Guardia: test_fase83_server.
+            # TestUnPreventivoDaUnaSolaPaginaDiPagamento, `test_g5_*`.
             _pi_letto = None
-            if isinstance(_gia, dict) and _gia.get("stato") in ("in_attesa", "scaduto", "pagato"):
+            if isinstance(_gia, dict):
                 try:
                     _pi_tenuto = str(_leggi_corpo(_gia, "secondo_pagamento").get("stripe_pi")
                                      or "")
@@ -11410,7 +11416,13 @@ class RouterHTTP:
                              "motivo": "sessione_senza_pagamento"}
             if (_pi_tenuto.startswith("pi_") and _pi_arrivato.startswith("pi_")
                     and _pi_arrivato != _pi_tenuto):
-                _dopo_blocco = _blocco_mai_incassato(_gia)
+                # g5 (30/11, code-review): l'eccezione `dopo_blocco` solo su una prenotazione APERTA.
+                # Su una CHIUSA il pagamento nuovo non «diventa il pagamento» (l'ERROR lo direbbe al
+                # Guardiano), e la strada di sempre lo inghiottiva: `_chiudi_blocco` vede il blocco
+                # annullato del primo e non scrive nessun rimborso. Va restituito: e' un secondo
+                # pagamento come gli altri. Guardia: `test_g5_chiusa_*`.
+                _dopo_blocco = (_gia.get("stato") in ("in_attesa", "scaduto", "pagato")
+                                and _blocco_mai_incassato(_gia))
                 logger.error("webhook | codice: secondo_pagamento | sottocodice: %s | secondo: %s | "
                              "rif: %s | tenuto: %s | messaggio: %s",
                              "dopo_blocco" if _dopo_blocco else (

@@ -15797,6 +15797,137 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                          "PAGATO MA SENZA IL PAGAMENTO DA RESTITUIRE (%r)" % (esito,))
         self.assertEqual([], [x.getMessage() for x in reg.records if x.levelname == "ERROR"])
 
+    # ── g5 (30/11, «autorizzato» del fondatore in questa finestra): una prenotazione CHIUSA
+    # ('rimborsato', che e' anche il «da rimborsare» di `marca_da_rimborsare`, o 'cancellata_host')
+    # non leggeva il pagamento tenuto: un secondo pagamento riscriveva `stripe_pi` e cadeva nella
+    # riga `rimborso_non_confermabile:<rif>`, una sola per prenotazione. MISURATO prima (sonda
+    # `sonda_g5` nello scratchpad della sessione 49a17fae): cancellata prima di pagare e poi due
+    # pagamenti = UNA riga col SECONDO pagamento, il primo sparito dalla lista dei rimborsi dovuti.
+    def _righe(self, rif):
+        return sorted((r.get("payment_intent"), r.get("dovuto_cents"), r.get("gesto"),
+                       r.get("bottone")) for r in self._lista(rif))
+
+    def _gridati(self, reg):
+        return [x.getMessage() for x in reg.records
+                if x.levelname == "ERROR" and "codice: secondo_pagamento" in x.getMessage()]
+
+    def _chiusa_prima_di_pagare_e_pagata(self):
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        # l'ospite cancella prima di pagare: fase83 marca il pendente perche' «il link morto non
+        # potra' mai piu' confermarla»; il pagamento da quella pagina arriva dopo
+        self.assertTrue(self.sis.pagamenti_pendenti.marca_da_rimborsare(rif), "PREMESSA")
+        self.assertEqual(200, self._paga(rif, cs, self.PI_PRIMO, "evt_1")[0])
+        totale = int(self._pendente(rif)[1].get("totale_cents") or 0)
+        self.assertGreater(totale, 0, "PREMESSA: la prenotazione ha un totale")
+        prima = self._righe(rif)
+        self.assertEqual([(self.PI_PRIMO, totale, None, False)], prima,
+                         "PREMESSA: il primo pagamento su una prenotazione chiusa e' un rimborso "
+                         "dovuto col SUO pagamento")
+        return rif, cs, totale, prima
+
+    def test_g5_cancellata_prima_di_pagare_due_pagamenti_restano_due_rimborsi(self):
+        rif, _cs, totale, prima = self._chiusa_prima_di_pagare_e_pagata()
+        self.stati_pi[self.PI_SECONDO] = "succeeded"      # incassato: senza, il pulsante e' spento
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")
+        rec, dj = self._pendente(rif)
+        self.assertEqual((200, {"ricevuto": True, "tipo": "checkout.session.completed",
+                                "secondo_pagamento": True}, "rimborsato", self.PI_PRIMO),
+                         (s, esito, rec["stato"], dj.get("stripe_pi")),
+                         "IL SECONDO PAGAMENTO HA CANCELLATO IL PRIMO SU UNA PRENOTAZIONE CHIUSA")
+        self.assertEqual(sorted(prima + [(self.PI_SECONDO, totale, "rimborso", True)]),
+                         self._righe(rif),
+                         "L'OSPITE HA PAGATO DUE VOLTE E LA LISTA DEI RIMBORSI DOVUTI NE DICE UNO")
+        gridato = self._gridati(reg)
+        self.assertEqual(1, len(gridato), "SECONDO PAGAMENTO IN SILENZIO: %r"
+                         % ([x.getMessage() for x in reg.records],))
+        self.assertIn("sottocodice: restituire", gridato[0])
+
+    def _secondo_su_chiusa(self, chiudi, stato):
+        rif = self._secondo_pagamento()
+        self.assertTrue(chiudi(rif), "PREMESSA: la prenotazione pagata si chiude (%s)" % stato)
+        self.stati_pi[self.PI_SECONDO] = "succeeded"      # incassato, nessuna contestazione
+        totale = int(self._pendente(rif)[1].get("totale_cents") or 0)
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")
+        rec, dj = self._pendente(rif)
+        self.assertEqual((200, {"ricevuto": True, "tipo": "checkout.session.completed",
+                                "secondo_pagamento": True}, stato, self.PI_PRIMO),
+                         (s, esito, rec["stato"], dj.get("stripe_pi")),
+                         "IL SECONDO PAGAMENTO HA CANCELLATO IL PRIMO SU UNA PRENOTAZIONE CHIUSA")
+        self.assertEqual(1, len(self._gridati(reg)), "%r" % ([x.getMessage() for x in reg.records],))
+        self.assertEqual([(self.PI_SECONDO, totale, "rimborso", True)], self._righe(rif))
+        s, o = self._premi({"riferimento": rif, "payment_intent": self.PI_SECONDO})
+        self.assertEqual((200, "rimborsato", totale), (s, o.get("stato"), o.get("importo_cents")),
+                         "%r" % (o,))
+        self.assertEqual([(self.PI_SECONDO, totale, "rimborso_secondo:" + self.PI_SECONDO)],
+                         self.rimborsi, "IL PULSANTE HA RESO ALTRO DAL SECONDO PAGAMENTO")
+
+    def test_g5_cancellata_dall_host_il_secondo_pagamento_si_rende_e_il_primo_resta(self):
+        self._secondo_su_chiusa(
+            lambda rif: self.sis.pagamenti_pendenti.marca_cancellata_host(rif, 0), "cancellata_host")
+
+    def test_g5_rimborsata_il_secondo_pagamento_si_rende_e_il_primo_resta(self):
+        self._secondo_su_chiusa(self.sis.pagamenti_pendenti.marca_da_rimborsare, "rimborsato")
+
+    def test_g5_lo_stesso_pagamento_rimandato_su_una_prenotazione_chiusa_resta_una_riga(self):
+        # GEMELLO (ferrea 10): lo STESSO pagamento in un evento nuovo (un evento con lo stesso id lo
+        # scarta il registro degli eventi prima di arrivare qui); verde prima e dopo
+        rif, cs, _totale, prima = self._chiusa_prima_di_pagare_e_pagata()
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, _esito = self._paga(rif, cs, self.PI_PRIMO, "evt_1_bis",
+                                   tipo="checkout.session.async_payment_succeeded")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((200, self.PI_PRIMO, prima), (s, dj.get("stripe_pi"), self._righe(rif)))
+        self.assertEqual([], self._gridati(reg))
+
+    def test_g5_chiusa_dopo_un_blocco_mai_incassato_il_pagamento_vero_si_rende(self):
+        # code-review 30/11: su una prenotazione CHIUSA il cui pagamento era un blocco mai incassato
+        # (l'ospite ha cancellato durante il blocco), un pagamento VERO da un'altra pagina non
+        # «diventa il pagamento» (l'ERROR `dopo_blocco` lo diceva al Guardiano) e la strada di
+        # sempre lo inghiottiva: `_chiudi_blocco` vedeva il blocco annullato -> «niente da
+        # rimborsare», nessuna riga, solo un INFO. MISURATO il 30/11. D19: stato costruito a mano.
+        rif = self._secondo_pagamento()
+        self.assertTrue(self.sis.pagamenti_pendenti.segna_blocco(
+            rif, blocco_pi=self.PI_PRIMO, blocco_annullato_ts=int(time.time())))
+        self.assertTrue(self.sis.pagamenti_pendenti.marca_da_rimborsare(rif), "PREMESSA")
+        self.stati_pi[self.PI_SECONDO] = "succeeded"      # soldi veri, incassati
+        totale = int(self._pendente(rif)[1].get("totale_cents") or 0)
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")
+        gridato = self._gridati(reg)
+        self.assertEqual(1, len(gridato), "PAGAMENTO VERO INGHIOTTITO IN SILENZIO: %r"
+                         % ([x.getMessage() for x in reg.records],))
+        self.assertIn("sottocodice: restituire", gridato[0],
+                      "SU UNA PRENOTAZIONE CHIUSA IL GUARDIANO NON DEVE DIRE CHE IL PAGAMENTO NUOVO "
+                      "E' QUELLO DELLA PRENOTAZIONE: e' da restituire")
+        self.assertEqual((200, True), (s, esito.get("secondo_pagamento")), "%r" % (esito,))
+        self.assertEqual([(self.PI_SECONDO, totale, "rimborso", True)], self._righe(rif),
+                         "IL PAGAMENTO VERO NON E' FRA I RIMBORSI DOVUTI")
+
+    def test_g5_chiusa_un_secondo_pagamento_solo_bloccato_va_in_lista_e_il_pulsante_lo_annulla(self):
+        # code-review 30/11: prima di g5 qui il blocco nuovo si annullava da solo ma riscriveva il
+        # pagamento tenuto; ora vale la regola di ogni secondo pagamento (24/11: una persona lo
+        # rende, il pulsante ANNULLA un blocco, Stripe rifiuterebbe un rimborso)
+        rif = self._secondo_pagamento()
+        self.assertTrue(self.sis.pagamenti_pendenti.marca_cancellata_host(rif, 0), "PREMESSA")
+        self.stati_pi[self.PI_SECONDO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_SECONDO}):
+            self.assertEqual(200, self._paga(rif, "cs_altra_pagina", "", "evt_2")[0])
+        _rec, dj = self._pendente(rif)
+        self.assertEqual(self.PI_PRIMO, dj.get("stripe_pi"), "IL BLOCCO NUOVO HA CANCELLATO IL PRIMO")
+        self.assertEqual([(self.PI_SECONDO, "annullo", True)],
+                         [(r[0], r[2], r[3]) for r in self._righe(rif)])
+        s, o = self._premi({"riferimento": rif, "payment_intent": self.PI_SECONDO})
+        self.assertEqual((200, "annullato"), (s, o.get("stato")), "%r" % (o,))
+        self.assertEqual(([(self.PI_SECONDO, "annullo_secondo:" + self.PI_SECONDO)], []),
+                         (self.annulli, self.rimborsi))
+
 
 if __name__ == "__main__":
     unittest.main()
