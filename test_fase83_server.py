@@ -16064,6 +16064,41 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                             for r in self.sis.pagamenti_pendenti.blocchi_aperti()],
                       "il giro orario che incassa i blocchi non lo vede")
 
+    def test_g9_il_giro_sul_blocco_gia_sostituito_non_grida_e_non_tocca_il_nuovo(self):
+        # giudice della CI #366: il ramo «blocco gia' sostituito» di `_incassa_blocco`. Il giro
+        # aveva letto il vecchio aperto; su Stripe e' annullato e la prenotazione (pagata) ha gia'
+        # un blocco nuovo vivo: niente ERROR «autorizzazione_scaduta», il nuovo resta aperto
+        pp = self.sis.pagamenti_pendenti
+        rif = self._secondo_pagamento()
+        self.assertTrue(pp.segna_blocco(rif, blocco_pi=self.PI_PRIMO,
+                                        blocco_annullato_ts=int(time.time())), "PREMESSA")
+        self.assertTrue(pp.segna_blocco(rif, blocco_pi=self.PI_SECONDO,
+                                        blocco_incassa_dal_ts=int(time.time()) + 3600), "PREMESSA")
+        self.stati_pi[self.PI_PRIMO] = "canceled"
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            esito = self.r._incassa_blocco(rif, self.PI_PRIMO)
+        self.assertEqual("annullato", esito)
+        testi = [x.getMessage() for x in reg.records]
+        self.assertEqual([], [t for t in testi if "autorizzazione_scaduta" in t],
+                         "falso allarme su un blocco gia' sostituito")
+        self.assertEqual(1, len([t for t in testi if "annullato un blocco gia' sostituito" in t]),
+                         "%r" % (testi,))
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((self.PI_SECONDO, None), (dj.get("blocco_pi"),
+                                                   dj.get("blocco_annullato_ts")), "%r" % (dj,))
+
+    def test_g9_un_fornitore_che_non_sa_annullare_non_finge_l_annullo(self):
+        # giudice della CI #366: il ripiego `{"ok": False}` di `_annulla_blocco` senza `annulla`
+        pp = self.sis.pagamenti_pendenti
+        rif = self._secondo_pagamento()
+        self.assertTrue(pp.segna_blocco(rif, blocco_pi=self.PI_PRIMO,
+                                        blocco_incassa_dal_ts=int(time.time()) + 3600), "PREMESSA")
+        with mock.patch.object(self.sis, "stripe", types.SimpleNamespace()):
+            esito = self.r._annulla_blocco(rif, self.PI_PRIMO)
+        self.assertEqual("fallito", esito)
+        self.assertIsNone(self._pendente(rif)[1].get("blocco_annullato_ts"),
+                          "SEGNATO ANNULLATO UN BLOCCO CHE NESSUNO HA ANNULLATO")
+
 
 if __name__ == "__main__":
     unittest.main()
