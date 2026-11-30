@@ -439,11 +439,11 @@
  "555972b586e3": {
   "blocco": 2,
   "comando": "python collaudi/esame_feed_due_versi.py --scrivi",
-  "commit": "32890f5",
+  "commit": "6ac8838",
   "condizione": "il feed esterno vale nei due versi: una notte chiusa da un feed si riapre quando sparisce da QUEL feed (e da nessun altro), con lo stato di prima, e solo se l'host non l'ha toccata nel frattempo; i blocchi esterni sono oggetti con origine, non sovrascritture dell'inventario; l'eco del nostro calendario riesportato dall'OTA non chiude le nostre notti; un feed che passa da N eventi a zero non riapre niente e diventa un'anomalia",
   "denominatore": 14,
   "esito": true,
-  "impronta": "7ce5cc555b5c",
+  "impronta": "06824bc2f702",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -453,14 +453,14 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "1b258a64898c",
-   "fase59_concierge": "0e1788253da7",
+   "fase59_concierge": "bc96595fdb21",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "1402326ece2b"
   },
   "motivo": "",
-  "quando": "2026-11-19T22:22:21"
+  "quando": "2026-11-30T21:29:57"
  },
  "5c447a0ee514": {
   "blocco": 5,
@@ -1233,11 +1233,11 @@
  "ec84faaea398": {
   "blocco": 2,
   "comando": "python collaudi/esame_prenotazioni.py --scrivi",
-  "commit": "32890f5",
+  "commit": "6ac8838",
   "condizione": "la macchina a stati copre cancellazioni, modifiche, no-show e sovra-affitto",
   "denominatore": 34,
   "esito": true,
-  "impronta": "7ce5cc555b5c",
+  "impronta": "06824bc2f702",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1247,14 +1247,14 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "1b258a64898c",
-   "fase59_concierge": "0e1788253da7",
+   "fase59_concierge": "bc96595fdb21",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "1402326ece2b"
   },
   "motivo": "",
-  "quando": "2026-11-19T22:22:44"
+  "quando": "2026-11-30T21:30:04"
  },
  "eec63adbaf5b": {
   "blocco": 3,
@@ -1281,11 +1281,11 @@
  "f10f35b6a7b3": {
   "blocco": 2,
   "comando": "python collaudi/esame_ical.py --scrivi",
-  "commit": "32890f5",
+  "commit": "6ac8838",
   "condizione": "iCal ha una difesa dal RITARDO 15 min-2 ore (oggi: zero, e' la finestra delle prenotazioni fantasma)",
   "denominatore": 24,
   "esito": true,
-  "impronta": "7ce5cc555b5c",
+  "impronta": "06824bc2f702",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1295,14 +1295,14 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "1b258a64898c",
-   "fase59_concierge": "0e1788253da7",
+   "fase59_concierge": "bc96595fdb21",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "1402326ece2b"
   },
   "motivo": "",
-  "quando": "2026-11-19T22:22:33"
+  "quando": "2026-11-30T21:29:38"
  },
  "f132bc4f619c": {
   "blocco": 10,
@@ -1318,11 +1318,11 @@
  "f5d22a937896": {
   "blocco": 2,
   "comando": "python collaudi/esame_gare.py --scrivi",
-  "commit": "32890f5",
+  "commit": "6ac8838",
   "condizione": "il blocco atomico regge sotto gara (misurato: 10 giri x 24 agenti, 1 conferma)",
   "denominatore": 51,
   "esito": true,
-  "impronta": "7ce5cc555b5c",
+  "impronta": "06824bc2f702",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1332,14 +1332,14 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "1b258a64898c",
-   "fase59_concierge": "0e1788253da7",
+   "fase59_concierge": "bc96595fdb21",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "1402326ece2b"
   },
   "motivo": "",
-  "quando": "2026-11-19T22:22:31"
+  "quando": "2026-11-30T21:29:57"
  },
  "fb42414c3b6b": {
   "blocco": 3,
