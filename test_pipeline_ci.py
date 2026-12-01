@@ -18085,10 +18085,24 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                 # schema a piu' prove (code-review del 26/11): la prova deve parlare della libreria della falla,
                 # i file che non sono librerie si prendono per nome ESATTO, e il contesto fuori dall'immagine conta
                 self.assertTrue(ecc.get("contesto_nginx"), "%s senza il controllo del contesto di nginx" % (chiave,))
-                libreria = {"expat": "libexpat"}.get(chiave[0], chiave[0])
+                # 1/12/2026, openssl: nginx USA libssl di proposito, quindi la prova non cerca il nome della libreria
+                # ma le PORTE del codice difettoso, scritte QUI dall'avviso di OpenSSL del 17/11 (secadv/20261117) e
+                # non lette dall'esame (S6): una falla nuova di openssl senza le sue porte scritte qui e' rossa.
+                porte_openssl = {
+                    # PEM_X509_INFO_read_bio_ex con una pila passata dal chiamante (anche via _read_bio e _read)
+                    ("openssl", "ALPINE-CVE-2026-107493"): ("PEM_X509_INFO_read",),
+                    # il server QUIC di OpenSSL: si apre solo con OSSL_QUIC_server_method o SSL_new_listener(_from)
+                    ("openssl", "ALPINE-CVE-2026-124709"): ("OSSL_QUIC_server_method", "SSL_new_listener"),
+                }
+                if chiave[0] == "openssl":
+                    self.assertIn(chiave, porte_openssl, "%s: falla di openssl senza le sue porte scritte qui" % (chiave,))
+                    cercati = porte_openssl[chiave]
+                else:
+                    cercati = ({"expat": "libexpat"}.get(chiave[0], chiave[0]),)
                 sul_programma = [p for p in prove if p["file"] == "usr/sbin/nginx"]
-                self.assertTrue(sul_programma and libreria in sul_programma[0]["simboli_assenti"],
-                                "%s: la prova sul programma nginx non cerca %r" % (chiave, libreria))
+                for nome in cercati:
+                    self.assertTrue(sul_programma and nome in sul_programma[0]["simboli_assenti"],
+                                    "%s: la prova sul programma nginx non cerca %r" % (chiave, nome))
                 for p in prove:
                     if not re.search(r"\.so\.?$", p["file"]):
                         self.assertTrue(p.get("esatto"), "%s: %s va preso per nome esatto" % (chiave, p["file"]))
@@ -18111,12 +18125,75 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                 manca = {k: v for k, v in sano.items() if k != nome_del_file(p)}
                 self.assertFalse(esame.eccezione_regge(ecc, manca, prima)[0],
                                  "%s regge senza %s: un file assente non prova niente" % (chiave, p["file"]))
-                # il nome vietato messo IN TESTA al file: prima del segno di fine, dove la prova guarda
-                veleno = dict(sano, **{nome_del_file(p): p["simboli_assenti"][0].encode() + b" " + sano[nome_del_file(p)]})
-                self.assertFalse(esame.eccezione_regge(ecc, veleno, prima)[0],
-                                 "%s regge con %r dentro %s" % (chiave, p["simboli_assenti"][0], p["file"]))
+                # il nome vietato messo IN TESTA al file: prima del segno di fine, dove la prova guarda. OGNI nome,
+                # a turno (code-review del 1/12: con due porte di openssl la seconda non era mai vista cadere)
+                for vietato in p["simboli_assenti"]:
+                    veleno = dict(sano, **{nome_del_file(p): vietato.encode() + b" " + sano[nome_del_file(p)]})
+                    self.assertFalse(esame.eccezione_regge(ecc, veleno, prima)[0],
+                                     "%s regge con %r dentro %s" % (chiave, vietato, p["file"]))
             self.assertFalse(esame.eccezione_regge(ecc, sano, "9999-12-31")[0],
                              "%s regge dopo la scadenza" % (chiave,))
+
+    def test_OPENSSL_DI_NGINX_LE_DUE_FALLE_DEL_1_12_HANNO_LA_PROVA_CHE_NGINX_NON_LE_RAGGIUNGE(self):
+        """1/12/2026: il job `avvisi` del giro 46644565659 era ROSSO per openssl 3.5.9-r1 dentro nginx:1.31.10-alpine
+        (riparazione 3.5.9-r2 in Alpine dalle 10:58 del 1/12; nessuna immagine nginx ufficiale costruita dopo il 25/11).
+        Misurato sull'immagine (aceb952b): nginx e nginx-debug NON nominano PEM_X509_INFO_read*, OSSL_QUIC_server_method
+        ne' SSL_new_listener; nominano SSL_CTX_new, libssl e SSL_set_quic_tls_cbs (il QUIC di nginx e' suo); libssl non
+        nomina PEM_X509_INFO_read. Questa guardia ricorda le due falle: l'eccezione c'e', e' legata alla versione r1 (la
+        r2 non ne ha bisogno), e la prova guarda nginx per nome esatto e, per la falla dei certificati, anche libssl.
+        ⛔ Quando l'impronta di nginx nel compose passera' a un'immagine con openssl 3.5.9-r2 o piu' nuova (voce
+        nginx-r2 di RIPRENDI), le due voci di openssl e QUESTA guardia si tolgono nello stesso lavoro."""
+        esame = self._esame()
+        for cve in ("ALPINE-CVE-2026-107493", "ALPINE-CVE-2026-124709"):
+            ecc = esame.ECCEZIONI.get(("openssl", cve))
+            self.assertIsNotNone(ecc, "openssl %s senza eccezione: il job `avvisi` resta rosso" % cve)
+            self.assertEqual(ecc["versione"], "3.5.9-r1", cve)
+            self.assertTrue(ecc.get("contesto_nginx"), cve)
+            file_guardati = {p["file"]: p for p in ecc["prove"]}
+            self.assertTrue(file_guardati["usr/sbin/nginx"].get("esatto"), cve)
+            self.assertIn("SSL_CTX_new", file_guardati["usr/sbin/nginx"].get("presenti") or (), cve)
+        dei_certificati = {p["file"]: p for p in esame.ECCEZIONI[("openssl", "ALPINE-CVE-2026-107493")]["prove"]}
+        self.assertIn("usr/lib/libssl.so.", dei_certificati, "la falla dei certificati senza la prova su libssl")
+        self.assertIn("PEM_X509_INFO_read", dei_certificati["usr/lib/libssl.so."]["simboli_assenti"])
+
+    def test_L_ECCEZIONE_VALE_PER_LA_VERSIONE_DEL_PACCHETTO_DELLA_FALLA_NON_PER_L_ULTIMO_LETTO(self):
+        """1/12/2026 (caccia agli errori silenziosi sul lavoro di openssl). `misura()` chiede a OSV ogni coppia
+        (origine, versione), ma l'eccezione si confrontava con UNA versione per origine, l'ultima letta dal db
+        di apk: con libcrypto3 3.5.8-r0 e libssl3 3.5.9-r1 (stessa origine openssl) la falla della 3.5.8-r0
+        passava coperta da un'eccezione misurata sulla 3.5.9-r1. Le fonti di rete sono finte; il resto e'
+        l'esame vero. Due direzioni: tutti r1 -> l'eccezione regge; un pacchetto r0 -> rosso."""
+        from unittest import mock
+        esame = self._esame()
+        cve = "ALPINE-CVE-2026-107493"
+        sani = {"usr/sbin/nginx": b"libssl.so.3 SSL_CTX_new", "usr/lib/libssl.so.3": b"SSL_CTX_new",
+                "etc/nginx/nginx.conf": b"worker_processes auto;\nhttp {\n include x;\n}\n"}
+        cfg = {"config": {"Cmd": ["nginx", "-g", "daemon off;"], "Entrypoint": ["/docker-entrypoint.sh"], "Env": []}}
+
+        def gira(pacchetti, falla_su):
+            finti = {
+                "immagini_dal_codice": lambda c, d: [("nginx", "library/nginx", "sha256:" + "0" * 64, "1.31.10")],
+                "_http": lambda *a, **k: b"",
+                "avvisi_nginx": lambda pagina: [{"cve": "X", "titolo": "x"}] * esame.MINIMO_AVVISI_NGINX,
+                "e_vulnerabile": lambda ver, voce: ver == esame.CONTROPROVA_NGINX,
+                "avvisi_python": lambda ver: ["controprova"],
+                "apri_immagine": lambda repo, impronta: ("t", {"layers": []}, cfg),
+                "variabile": lambda c, nome: "1.31.10",
+                "leggi_apk": lambda strati, cerca=(): ("3.24.4", "db", dict(sani)),
+                "osv_query": lambda corpo: ["controprova"],
+                "pacchetti_apk": lambda db: list(pacchetti),
+                "falle_alpine": lambda p, eco: ([("openssl", falla_su, cve)], [], 1, 1),
+            }
+            with mock.patch.multiple(esame, **finti):
+                return esame.misura()
+
+        tutti_r1 = [("libcrypto3", "3.5.9-r1", "openssl"), ("libssl3", "3.5.9-r1", "openssl")]
+        ok, _n, motivo, righe = gira(tutti_r1, "3.5.9-r1")
+        self.assertTrue(ok, "PREMESSA: con tutti i pacchetti r1 e i file sani l'eccezione deve reggere: %s %s"
+                        % (motivo, [r for r in righe if "openssl" in r]))
+        misti = [("libcrypto3", "3.5.8-r0", "openssl"), ("libssl3", "3.5.9-r1", "openssl")]
+        ok, _n, motivo, _righe = gira(misti, "3.5.8-r0")
+        self.assertFalse(ok, "la falla di openssl 3.5.8-r0 e' passata coperta dall'eccezione misurata sulla 3.5.9-r1")
+        self.assertIn("3.5.8-r0 %s" % cve, motivo)
 
     def test_UN_ECCEZIONE_A_PIU_PROVE_REGGE_SOLO_SE_REGGONO_TUTTE(self):
         """26/11/2026, expat e libxml2 nell'immagine di nginx: il codice difettoso C'E' (la libreria e' intera),
