@@ -161,10 +161,12 @@ class TestUnBloccoNuovoNonEreditaIlVecchio(unittest.TestCase):
         # silent-failure-hunter 30/11: cancellando l'incasso del vecchio il giro incasserebbe
         # anche il nuovo e l'ospite pagherebbe due volte; resta com'era (g5-v1)
         self.assertTrue(self.p.segna_blocco("R-g9", blocco_incassato_ts=1300))
-        self.assertTrue(self.p.segna_blocco("R-g9", blocco_pi="pi_nuovo"))
+        # g12 (1/12, chiude g9-v2): sopra un blocco incassato il nuovo non si scrive e lo dice
+        self.assertFalse(self.p.segna_blocco("R-g9", blocco_pi="pi_nuovo"))
         dj = self._corpo()
-        self.assertEqual((1300, 1200), (dj.get("blocco_incassato_ts"),
-                                        dj.get("blocco_annullato_ts")), "%r" % (dj,))
+        self.assertEqual(("pi_vecchio", 1300, 1200),
+                         (dj.get("blocco_pi"), dj.get("blocco_incassato_ts"),
+                          dj.get("blocco_annullato_ts")), "%r" % (dj,))
         self.assertEqual([], self.p.blocchi_aperti())
 
     def test_lo_stesso_blocco_ripetuto_non_cancella_niente(self):
@@ -226,6 +228,63 @@ class TestIlPagamentoSiScriveSoloSeENOraQuelloLetto(unittest.TestCase):
         self.p.salva_stripe_session("R-g3", "cs_a", "pi_A")
         self.assertTrue(self.p.salva_stripe_session("R-g3", "cs_b", "pi_B"))
         self.assertEqual(("cs_b", "pi_B"), self._salvati())
+
+    # g12 (1/12): il pagamento tenuto e' anche il blocco sulla carta segnato senza sessione salvata
+
+    def test_g12_un_blocco_segnato_dopo_la_lettura_ferma_il_salvataggio(self):
+        self.assertTrue(self.p.segna_blocco("R-g3", blocco_pi="pi_BLK", blocco_incassa_dal_ts=5))
+        self.assertFalse(self.p.salva_stripe_session("R-g3", "cs_b", "pi_B", pi_letto=""),
+                         "UN BLOCCO E' STATO SEGNATO DOPO LA LETTURA E QUESTO DICE «SALVATO»: "
+                         "il giro orario incasserebbe anche il blocco")
+        self.assertEqual((None, None), self._salvati())
+
+    def test_g12_chi_ha_letto_il_blocco_scrive(self):
+        self.p.segna_blocco("R-g3", blocco_pi="pi_BLK", blocco_incassa_dal_ts=5)
+        self.assertTrue(self.p.salva_stripe_session("R-g3", "cs_a", "pi_BLK", pi_letto="pi_BLK"),
+                        "il ritentativo di Stripe del blocco stesso non e' una gara")
+        self.assertEqual(("cs_a", "pi_BLK"), self._salvati())
+
+    def test_g12_il_blocco_non_si_segna_sopra_un_altro_pagamento(self):
+        self.p.salva_stripe_session("R-g3", "cs_a", "pi_A", pi_letto="")
+        self.assertFalse(self.p.segna_blocco("R-g3", blocco_pi="pi_BLK", blocco_incassa_dal_ts=5),
+                         "BLOCCO SEGNATO SOPRA UN ALTRO PAGAMENTO: il giro orario lo incasserebbe")
+        self.assertNotIn("blocco_pi", json.loads(self.p.info("R-g3")["corpo_json"]))
+
+    def test_g12_il_blocco_si_segna_sul_suo_pagamento_e_sul_blocco_che_sostituisce(self):
+        self.p.salva_stripe_session("R-g3", "cs_a", "pi_BLK", pi_letto="")
+        self.assertTrue(self.p.segna_blocco("R-g3", blocco_pi="pi_BLK", blocco_incassa_dal_ts=5))
+        # g9: un blocco nuovo dopo quello vecchio, che `stripe_pi` nomina ancora
+        self.assertTrue(self.p.segna_blocco("R-g3", blocco_annullato_ts=7))
+        self.assertTrue(self.p.segna_blocco("R-g3", blocco_pi="pi_NUOVO", blocco_incassa_dal_ts=9))
+        # il blocco aperto e' il pagamento tenuto anche se `stripe_pi` nomina ancora il vecchio
+        self.assertTrue(self.p.salva_stripe_session("R-g3", "cs_b", "pi_NUOVO", pi_letto="pi_NUOVO"))
+        # gli altri segni (senza `blocco_pi`) non guardano `stripe_pi`
+        self.assertTrue(self.p.segna_blocco("R-g3", blocco_incassato_ts=11))
+
+    def test_g12_un_blocco_aperto_non_si_sostituisce(self):
+        self.assertTrue(self.p.segna_blocco("R-g3", blocco_pi="pi_BLK", blocco_incassa_dal_ts=5))
+        self.assertFalse(self.p.segna_blocco("R-g3", blocco_pi="pi_ALTRO", blocco_incassa_dal_ts=5),
+                         "UN BLOCCO APERTO E' STATO SOSTITUITO: nessuno lo incassera' ne' annullera'")
+        self.assertTrue(self.p.segna_blocco("R-g3", blocco_incassato_ts=7))
+        self.assertFalse(self.p.segna_blocco("R-g3", blocco_pi="pi_ALTRO", blocco_incassa_dal_ts=9),
+                         "UN BLOCCO NUOVO SOPRA UNO INCASSATO: il giro lo incasserebbe due volte")
+        self.assertEqual("pi_BLK", json.loads(self.p.info("R-g3")["corpo_json"])["blocco_pi"])
+
+    def test_g12_il_pagamento_tenuto(self):
+        from fase162_pagamenti_pendenti import pagamento_tenuto
+        for corpo, atteso in (({}, ""), ({"stripe_pi": "pi_A"}, "pi_A"),
+                              ({"blocco_pi": "pi_BLK"}, "pi_BLK"),
+                              ({"stripe_pi": "pi_A", "blocco_pi": "pi_BLK"}, "pi_BLK"),
+                              ({"stripe_pi": "pi_A", "blocco_pi": "pi_BLK",
+                                "blocco_annullato_ts": 5}, "pi_A"),
+                              ({"stripe_pi": "pi_A", "blocco_pi": "pi_BLK",
+                                "blocco_incassato_ts": 5}, "pi_A"),
+                              ({"blocco_pi": "pi_BLK", "blocco_annullato_ts": 5}, "pi_BLK"),
+                              ({"stripe_pi": "", "blocco_pi": "pi_BLK"}, "pi_BLK"),
+                              ({"blocco_pi": "non_un_pagamento"}, ""), ({"blocco_pi": 7}, ""),
+                              ('{"blocco_pi": "pi_BLK"}', "pi_BLK"), ("{rotto", ""), (None, ""),
+                              ("[1]", "")):
+            self.assertEqual(atteso, pagamento_tenuto(corpo), "%r" % (corpo,))
 
 
 class TestLHoldDuraAlmenoQuantoLaPaginaDiPagamento(unittest.TestCase):
@@ -1203,7 +1262,8 @@ class TestDueScrittureSulloStessoRecordNonSiCancellanoAVicenda(unittest.TestCase
         scritture = (("salva_stripe_session", lambda: pp.salva_stripe_session(self.RIF, "cs_1",
                                                                              "pi_1")),
                      ("salva_costo_gateway", lambda: pp.salva_costo_gateway(self.RIF, 27)),
-                     ("segna_blocco", lambda: pp.segna_blocco(self.RIF, blocco_pi="pi_B")),
+                     # g12 (1/12): il blocco del pagamento salvato (sopra un ALTRO non si segna)
+                     ("segna_blocco", lambda: pp.segna_blocco(self.RIF, blocco_pi="pi_1")),
                      ("marca_cancellata_host", lambda: pp.marca_cancellata_host(self.RIF, 150)))
         for nome, scrivi in scritture:
             con.execute("BEGIN")
@@ -1211,7 +1271,7 @@ class TestDueScrittureSulloStessoRecordNonSiCancellanoAVicenda(unittest.TestCase
             self.assertIs(True, scrivi(), "%s non scrive dentro una transazione gia' aperta"
                           % nome)
         cj = json.loads(pp.info(self.RIF)["corpo_json"])
-        self.assertEqual(("pi_1", 27, "pi_B", 150),
+        self.assertEqual(("pi_1", 27, "pi_1", 150),
                          (cj.get("stripe_pi"), cj.get("costo_stripe_reale_cents"),
                           cj.get("blocco_pi"), cj.get("penale_host_cents")), "%r" % (cj,))
 

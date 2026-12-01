@@ -16142,6 +16142,205 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.assertIsNone(self._pendente(rif)[1].get("blocco_annullato_ts"),
                           "SEGNATO ANNULLATO UN BLOCCO CHE NESSUNO HA ANNULLATO")
 
+    def test_g12_blocco_segnato_senza_sessione_salvata_un_secondo_pagamento_si_vede(self):
+        # g12 (differential-review R8 del 25/11): il controllo del secondo pagamento legge il
+        # pagamento tenuto solo da `stripe_pi`. Il primo pagamento e' un blocco sulla carta: il
+        # webhook segna il blocco (`blocco_pi`) anche quando il salvataggio della sessione non
+        # riesce, e risponde 503 perche' Stripe ritenti. Se prima del ritentativo arriva un
+        # pagamento VERO da un'altra pagina, non deve diventare «il pagamento» in silenzio
+        # mentre il blocco resta aperto e il giro orario lo incassa: due addebiti, nessun allarme.
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        self.stati_pi[self.PI_PRIMO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}), \
+                mock.patch.object(self.sis.pagamenti_pendenti, "salva_stripe_session",
+                                  return_value=False):
+            s1, e1 = self._paga(rif, cs, "", "evt_1")
+        self.assertEqual(503, s1, "PREMESSA: sessione non salvata, Stripe deve ritentare (%r)" % (e1,))
+        _rec, dj = self._pendente(rif)
+        self.assertEqual(("", self.PI_PRIMO), (dj.get("stripe_pi") or "", blocco_della_carta(dj)["pi"]),
+                         "PREMESSA: blocco segnato, sessione non salvata (%r)" % (dj,))
+        self.stati_pi[self.PI_SECONDO] = "succeeded"
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s2, e2 = self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")
+        _rec, dj = self._pendente(rif)
+        self.assertNotEqual(self.PI_SECONDO, dj.get("stripe_pi"),
+                            "IL SECONDO PAGAMENTO E' DIVENTATO IL PAGAMENTO mentre il blocco %s resta "
+                            "aperto: esito %r, %r" % (self.PI_PRIMO, (s2, e2), dj))
+        # code-review 1/12: niente di quello che c'era si e' mosso
+        self.assertEqual((200, "", self.PI_PRIMO, cs),
+                         (s2, dj.get("stripe_pi") or "", blocco_della_carta(dj)["pi"],
+                          dj.get("stripe_cs")), "%r %r" % (e2, dj))
+        self.assertEqual(1, len(self._gridati(reg)), "SECONDO PAGAMENTO NON GRIDATO: %r"
+                         % ([x.getMessage() for x in reg.records],))
+        self.assertIn(self.PI_SECONDO, [r[0] for r in self._righe(rif)],
+                      "IL SECONDO PAGAMENTO NON E' FRA I RIMBORSI DOVUTI")
+        # il ritentativo di Stripe sul primo evento: ora la sessione si salva e il blocco e' il
+        # pagamento, IN SILENZIO (ferrea 10: l'allarme tace a macchina sana, code-review 1/12)
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}), \
+                self.assertLogs("core_auto.server", level="INFO") as reg3:
+            s3, e3 = self._paga(rif, cs, "", "evt_1")
+        self.assertEqual(200, s3, "IL RITENTATIVO DEL PRIMO PAGAMENTO NON PASSA PIU': %r" % (e3,))
+        self.assertEqual([], [x.getMessage() for x in reg3.records if x.levelname == "ERROR"],
+                         "IL RITENTATIVO DEL PRIMO PAGAMENTO GRIDA")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((self.PI_PRIMO, self.PI_PRIMO),
+                         (dj.get("stripe_pi"), blocco_della_carta(dj)["pi"]), "%r" % (dj,))
+
+    def test_g12_un_blocco_segnato_mentre_un_altro_pagamento_si_salva_non_fa_due_addebiti(self):
+        # g12, gara (code-review e silent-failure-hunter 1/12): il pagamento VERO da un'altra pagina
+        # legge «nessun pagamento tenuto»; PRIMA che salvi, l'altro webhook (il blocco sulla carta,
+        # sessione non salvata) segna il blocco. Il confronto del salvataggio guardava solo
+        # `stripe_pi`, ancora vuoto: il secondo diventava il pagamento con il blocco aperto, e il
+        # giro orario incassava anche quello. Due addebiti, nessun allarme.
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif = c["riferimento"]
+        pp = self.sis.pagamenti_pendenti
+        vero_salva = pp.salva_stripe_session
+        self.stati_pi[self.PI_SECONDO] = "succeeded"
+
+        def il_blocco_arriva_adesso(*a, **k):
+            self.assertTrue(pp.segna_blocco(rif, blocco_pi=self.PI_PRIMO, blocco_incassa_dal_ts=1),
+                            "PREMESSA: il blocco dell'altro webhook non si segna")
+            return vero_salva(*a, **k)
+
+        with mock.patch.object(pp, "salva_stripe_session", side_effect=il_blocco_arriva_adesso):
+            s2, e2 = self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((503, "in_gara", "", self.PI_PRIMO),
+                         (s2, e2.get("sottocodice"), dj.get("stripe_pi") or "",
+                          blocco_della_carta(dj)["pi"]),
+                         "IL SECONDO PAGAMENTO E' PASSATO SOPRA IL BLOCCO: %r %r" % (e2, dj))
+        # il ritentativo di Stripe lo vede come secondo pagamento, col suo rimborso dovuto
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s3, e3 = self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")
+        self.assertEqual((200, 1), (s3, len(self._gridati(reg))), "%r" % (e3,))
+        self.assertIn(self.PI_SECONDO, [r[0] for r in self._righe(rif)],
+                      "IL SECONDO PAGAMENTO NON E' FRA I RIMBORSI DOVUTI")
+
+    def test_g12_un_pagamento_salvato_mentre_il_blocco_si_segna_non_fa_due_addebiti(self):
+        # g12, gara nell'altro ordine (code-review 1/12): il blocco sulla carta non salva la sessione
+        # e, fra la sua rilettura e il segno del blocco, il pagamento VERO da un'altra pagina si
+        # salva. Il blocco si segnava lo stesso sopra un altro pagamento: il giro orario lo avrebbe
+        # incassato.
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        pp = self.sis.pagamenti_pendenti
+        vero_salva, vero_segna = pp.salva_stripe_session, pp.segna_blocco
+        self.stati_pi[self.PI_PRIMO] = "requires_capture"
+
+        def il_pagamento_si_salva_adesso(*a, **k):
+            self.assertTrue(vero_salva(rif, "cs_altra_pagina", self.PI_SECONDO, pi_letto=""),
+                            "PREMESSA: il pagamento dell'altra pagina non si salva")
+            return vero_segna(*a, **k)
+
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}), \
+                mock.patch.object(pp, "salva_stripe_session", return_value=False), \
+                mock.patch.object(pp, "segna_blocco", side_effect=il_pagamento_si_salva_adesso):
+            s1, e1 = self._paga(rif, cs, "", "evt_1")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((503, self.PI_SECONDO, ""),
+                         (s1, dj.get("stripe_pi"), blocco_della_carta(dj)["pi"]),
+                         "IL BLOCCO SI E' SEGNATO SOPRA UN ALTRO PAGAMENTO: %r %r" % (e1, dj))
+        # il ritentativo di Stripe vede il blocco come secondo pagamento, da annullare
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}), \
+                self.assertLogs("core_auto.server", level="INFO") as reg:
+            s2, e2 = self._paga(rif, cs, "", "evt_1")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((200, 1, self.PI_SECONDO, ""),
+                         (s2, len(self._gridati(reg)), dj.get("stripe_pi"),
+                          blocco_della_carta(dj)["pi"]), "%r %r" % (e2, dj))
+
+    def test_g12_un_blocco_nuovo_dopo_uno_annullato_con_la_sessione_non_salvata_resta_il_pagamento(self):
+        # g12 (seconda code-review 1/12): g9 col salvataggio della sessione fallito. Il blocco nuovo
+        # si segna aperto, `stripe_pi` nomina ancora il vecchio annullato. Al ritentativo di Stripe
+        # il controllo leggeva il tenuto da `stripe_pi` (il vecchio) e scriveva il blocco nuovo fra
+        # i secondi pagamenti «da annullare», senza salvarlo mai come il pagamento: una persona lo
+        # avrebbe annullato e l'host non sarebbe stato pagato. Il blocco APERTO e' il pagamento.
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        pp = self.sis.pagamenti_pendenti
+        rif = self._secondo_pagamento()
+        self.assertTrue(pp.segna_blocco(rif, blocco_pi=self.PI_PRIMO,
+                                        blocco_annullato_ts=int(time.time())), "PREMESSA")
+        self.stati_pi[self.PI_SECONDO] = "requires_capture"
+        sessione_del_blocco = (
+            mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"),
+            mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                              return_value={"ok": True, "stato": "requires_capture",
+                                            "pi": self.PI_SECONDO}))
+        with sessione_del_blocco[0], sessione_del_blocco[1], \
+                mock.patch.object(pp, "salva_stripe_session", return_value=False):
+            s1, e1 = self._paga(rif, "cs_altra_pagina", "", "evt_2")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((self.PI_PRIMO, self.PI_SECONDO, "aperto"),
+                         (dj.get("stripe_pi"), blocco_della_carta(dj)["pi"],
+                          blocco_della_carta(dj)["stato"]),
+                         "PREMESSA: blocco nuovo aperto, sessione non salvata (%r %r)" % ((s1, e1), dj))
+        with sessione_del_blocco[0], sessione_del_blocco[1], \
+                self.assertLogs("core_auto.server", level="INFO") as reg:
+            s2, e2 = self._paga(rif, "cs_altra_pagina", "", "evt_2")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((200, [], self.PI_SECONDO, []),
+                         (s2, self._gridati(reg), dj.get("stripe_pi"), self._righe(rif)),
+                         "IL BLOCCO NUOVO E' FINITO FRA I SECONDI PAGAMENTI DA ANNULLARE: %r" % (e2,))
+        with mock.patch.object(self.sis.stripe, "incassa", return_value={"ok": True}) as incassa:
+            self.r._incassa_blocchi(ora_ts=int(time.time()) + 10 ** 7)
+        self.assertEqual([self.PI_SECONDO], [k[0][0] for k in incassa.call_args_list],
+                         "IL GIRO ORARIO NON INCASSA IL BLOCCO CHE E' IL PAGAMENTO")
+
+    def test_g12_lo_stesso_blocco_consegnato_due_volte_insieme_non_grida(self):
+        # g12 (seconda code-review 1/12): Stripe consegna lo stesso evento due volte nello stesso
+        # istante; la prima segna il blocco mentre la seconda decide. Non e' un secondo pagamento:
+        # niente ERROR al Guardiano (ferrea 10), e alla fine il blocco e' il pagamento.
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        pp = self.sis.pagamenti_pendenti
+        vero_salva = pp.salva_stripe_session
+        self.stati_pi[self.PI_PRIMO] = "requires_capture"
+
+        def l_altra_consegna_segna_adesso(*a, **k):
+            self.assertTrue(pp.segna_blocco(rif, blocco_pi=self.PI_PRIMO, blocco_incassa_dal_ts=1),
+                            "PREMESSA: l'altra consegna non segna il blocco")
+            return vero_salva(*a, **k)
+
+        sessione_del_blocco = (
+            mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"),
+            mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                              return_value={"ok": True, "stato": "requires_capture",
+                                            "pi": self.PI_PRIMO}))
+        with sessione_del_blocco[0], sessione_del_blocco[1], \
+                mock.patch.object(pp, "salva_stripe_session",
+                                  side_effect=l_altra_consegna_segna_adesso), \
+                self.assertLogs("core_auto.server", level="INFO") as reg:
+            s1, e1 = self._paga(rif, cs, "", "evt_1")
+        self.assertEqual([], [x.getMessage() for x in reg.records if x.levelname == "ERROR"],
+                         "LO STESSO PAGAMENTO CONSEGNATO DUE VOLTE GRIDA: %r" % ((s1, e1),))
+        with sessione_del_blocco[0], sessione_del_blocco[1]:
+            s2, e2 = self._paga(rif, cs, "", "evt_1")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((200, self.PI_PRIMO, self.PI_PRIMO),
+                         (s2, dj.get("stripe_pi"), blocco_della_carta(dj)["pi"]), "%r %r" % (e2, dj))
+
     # g11 (1/12): il record della prenotazione (il pendente) non si scrive. MISURATO prima di
     # riparare (sonda g11 nello scratchpad della sessione 49a17fae): su richiesta l'ospite leggeva
     # «in_attesa_host», l'host non riceveva niente e i clic dopo avevano «riprova» per tutto il
