@@ -7372,6 +7372,9 @@ class RouterHTTP:
                     return self._niente_prenotazione(dati, corpo)     # g11
                 corpo["stato"] = "in_attesa_host"
                 corpo.pop("payment_url", None)
+                # gruppo A (1/12): la pagina della richiesta non la ha nessuno (si paga quella
+                # fatta all'approvazione): si chiude
+                self._chiudi_pagina_in_piu(corpo.pop("stripe_cs", None))
                 return status, corpo
             # PAGA IN STRUTTURA (FASE 2): solo instant-book. Se l'ospite ha scelto "in struttura"
             # e le condizioni valgono, sostituisce il link col Checkout dell'ANTICIPO. Fail-safe:
@@ -7506,16 +7509,30 @@ class RouterHTTP:
                                   "preventivo."}
 
     def _chiudi_pagina_in_piu(self, cs):
-        """Una pagina rifatta dal concierge per un clic respinto non l'ha avuta nessuno: si chiude su
-        Stripe (24/11, soldi gruppo 1; da g10 fase59 non la rifa' piu', resta la difesa). Isolato: se
-        non si chiude scade da sola."""
+        """Una pagina di pagamento creata e NON data all'ospite si chiude su Stripe: il clic respinto
+        (24/11, soldi gruppo 1), la prenotazione non registrata (g11) e, dal gruppo A (1/12), la pagina
+        del totale sostituita dall'anticipo, quella della richiesta, quella di chi perde la gara
+        dell'approvazione e quella della prenotazione rifiutata per il credito. Guardia:
+        test_fase83_server.TestGruppoANessunaPaginaDiStripeRestaApertaSenzaPadrone. Isolato: se non si
+        chiude scade da sola; l'esito si legge (code-review del gruppo A: prima nessuno lo guardava)."""
         chiudi = getattr(getattr(self._sys, "stripe", None), "chiudi_sessione", None)
         if chiudi is not None and cs:
             try:
-                chiudi(cs)
+                esito = chiudi(cs)
             except Exception:
                 logger.warning("book: pagina in piu' non chiusa su Stripe (ISOLATO)",
                                exc_info=True)
+                return
+            esito = esito if isinstance(esito, dict) else {}
+            if esito.get("stato") == "complete":
+                logger.error("book | codice: pagata_senza_prenotazione | cs: %s | messaggio: una pagina "
+                             "che non doveva arrivare a nessuno risulta pagata: lo vede il webhook, "
+                             "controllare a mano", _rif_per_registro(cs))
+            elif not esito.get("ok") or esito.get("stato") != "expired":
+                # anche ok=True con la pagina ancora «open»: Stripe ha rifiutato la chiusura (429, 403)
+                logger.warning("book | codice: pagina_non_chiusa | cs: %s | motivo: %s | messaggio: "
+                               "scade da sola", _rif_per_registro(cs),
+                               _rif_per_registro(esito.get("motivo") or "esito_illeggibile"))
 
     @staticmethod
     def _pagina_anticipo(stripe, dati):
@@ -7645,21 +7662,28 @@ class RouterHTTP:
                 return False
             r = _ps.calcola(totale, notti, comm,
                             valuta_estera=self._valuta_estera(corpo), **soglie)
+            # gruppo A (1/12, code-review): TUTTO O NIENTE. I valori si leggono PRIMA di creare la
+            # pagina e si scrivono insieme: un calcolo incompleto lasciava il corpo a meta' (pagina
+            # dell'anticipo all'ospite, ramo che diceva ONLINE)
+            valori = {"modo_pagamento": "in_struttura",
+                      "anticipo_online_cents": r["anticipo_online_cents"],
+                      "saldo_in_loco_cents": r["saldo_in_loco_cents"],
+                      "fee_cents": r["fee_cents"]}
             link, numero = self._pagina_anticipo(stripe, {
-                "anticipo_cents": r["anticipo_online_cents"],
-                "saldo_cents": r["saldo_in_loco_cents"],
+                "anticipo_cents": valori["anticipo_online_cents"],
+                "saldo_cents": valori["saldo_in_loco_cents"],
                 "valuta": corpo.get("valuta", "EUR"),
                 "email": (dati or {}).get("email", ""),
                 "riferimento": corpo.get("riferimento", "")})
             if not link:
                 logger.warning("paga-struttura: link anticipo non creato -> resto ONLINE")
                 return False
-            corpo["payment_url"] = link
-            corpo["stripe_cs"] = numero        # 2 minuti, difetto A: si chiude QUESTA pagina
-            corpo["modo_pagamento"] = "in_struttura"
-            corpo["anticipo_online_cents"] = r["anticipo_online_cents"]
-            corpo["saldo_in_loco_cents"] = r["saldo_in_loco_cents"]
-            corpo["fee_cents"] = r["fee_cents"]
+            totale_cs = corpo.get("stripe_cs")
+            # 2 minuti, difetto A: `stripe_cs` e' QUESTA pagina, quella che lo spazzino chiude
+            corpo.update(valori, payment_url=link, stripe_cs=numero)
+            # gruppo A (1/12): la pagina del TOTALE fatta da fase59 non arriva all'ospite: si chiude
+            if totale_cs and totale_cs != numero:
+                self._chiudi_pagina_in_piu(totale_cs)
             return True
         except Exception:
             logger.warning("paga-struttura: ramo fallito (ISOLATO) -> ONLINE", exc_info=True)
@@ -7717,6 +7741,7 @@ class RouterHTTP:
             # all'infinito. In ENTRAMBI siamo PRE-PAGAMENTO (nessun soldo mosso): RIFIUTA e
             # libera la stanza. Rifiutare e' recuperabile, regalare un credito riusabile no.
             self._rilascia_per_credito(dati, allog, ci, co, ref)
+            self._chiudi_pagina_in_piu(corpo.get("stripe_cs"))   # gruppo A: nessuno la paghera'
             _cod = "credito_gia_usato" if _esito_credito == "diverso" else "service_unavailable"
             return {"stato": "rifiutata", "motivo": _cod,
                     "riferimento": ref, "_rifiuta_credito": _cod}
@@ -8078,6 +8103,7 @@ class RouterHTTP:
             # vinto la gara un istante prima, qui si perde e NON si finalizza: mai una
             # conferma (escrow+email "paga") su date gia' liberate da un'altra decisione.
             if not pp.rimuovi_se_stato(ref, "in_attesa_host"):
+                self._chiudi_pagina_in_piu(corpo.get("stripe_cs"))   # gruppo A: gara persa
                 return 404, {"errore": "richiesta_non_trovata"}
             corpo["stato"] = "confermata"
             corpo = self._finalizza_prenotazione(
