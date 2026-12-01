@@ -3329,6 +3329,10 @@ class TestLoSpazzinoChiudeLaPaginaCheLOspiteHaInMano(_BancoDeiSoldiDelServer):
         _deve(b.get("modo_pagamento") == "in_struttura", "PREMESSA: in struttura", b)
         _deve(self._pagine(b)[0].startswith("cs_anticipo"),
               "PREMESSA: l'ospite ha la pagina dell'anticipo", self.nate, b)
+        # gruppo A (1/12): il TOTALE, che l'ospite non ha, e' gia' chiuso al clic; da qui lo spazzino
+        totale = [p for p in self.nate if p.startswith("cs_totale")]
+        _deve(self.chiuse == totale, "PREMESSA: chiuso al clic solo il totale", self.chiuse)
+        del self.chiuse[:]
         self._spazza()
         self.assertEqual(self.chiuse, self._pagine(b),
                          "lo spazzino deve chiudere la pagina dell'ANTICIPO, l'unica che l'ospite "
@@ -3359,11 +3363,13 @@ class TestLoSpazzinoChiudeLaPaginaCheLOspiteHaInMano(_BancoDeiSoldiDelServer):
               "PREMESSA: il secondo clic e' un doppio clic", b1, b2)
         _deve(all(p.startswith("cs_anticipo") for p in self._pagine(b1, b2)),
               "PREMESSA: solo pagine dell'anticipo all'ospite (VA1)", self.nate, b1, b2)
-        # g10 (30/11): al doppio clic non nasce piu' il TOTALE rifatto da fase59 (g7 lo chiudeva)
-        self.assertEqual((nate_al_primo, []), (self.nate, self.chiuse),
+        # g10 (30/11): al doppio clic non nasce piu' il TOTALE rifatto da fase59 (g7 lo chiudeva).
+        # Gruppo A (1/12): il totale del PRIMO clic, che l'ospite non ha, si chiude gia' al primo clic
+        totale = [p for p in nate_al_primo if p.startswith("cs_totale")]
+        self.assertEqual((nate_al_primo, totale), (self.nate, self.chiuse),
                          "DOPPIO CLIC: pagine chieste a Stripe per un clic che non le usa")
         self._spazza()
-        self.assertEqual(self.chiuse, self._pagine(b1, b2),
+        self.assertEqual(self.chiuse, totale + self._pagine(b1, b2),
                          "ogni pagina data all'ospite deve chiudersi prima che la stanza si "
                          "liberi (pagine nate: %s)" % self.nate)
 
@@ -3406,7 +3412,10 @@ class TestLoSpazzinoChiudeLaPaginaCheLOspiteHaInMano(_BancoDeiSoldiDelServer):
         salvato = json.loads(self.sis.pagamenti_pendenti.info(b["riferimento"])["corpo_json"])
         self.assertEqual(salvato.get("stripe_cs"), "", "pagine nate: %s" % self.nate)
         self._spazza()
-        self.assertEqual(self.chiuse, [], "nessuna pagina sbagliata chiusa")
+        # gruppo A (1/12): si chiude solo la pagina del TOTALE, che l'ospite non ha (subito, al clic);
+        # lo spazzino, senza numero, non chiude nient'altro
+        self.assertEqual(self.chiuse, [p for p in self.nate if p.startswith("cs_totale")],
+                         "nessuna pagina sbagliata chiusa")
 
     def test_F13_variante_l_anticipo_senza_un_indirizzo_vero_resta_online(self):
         """F13, variante (11/11, variant-analysis): lo stesso controllo per tipo vale per la
@@ -3515,6 +3524,154 @@ class TestLApprovazioneConfermaSoloConUnaPaginaVera(_BancoDeiSoldiDelServer):
         s, esito = self._approva_con({"url": None, "id": "cs_x"})
         self.assertEqual((s, self.sis.pagamenti_pendenti.info(self.rif)["stato"]),
                          (503, "in_attesa_host"), esito)
+
+
+class TestGruppoANessunaPaginaDiStripeRestaApertaSenzaPadrone(_BancoDeiSoldiDelServer):
+    """GRUPPO A dei soldi (1/12 sera, «autorizzato»; voci g7-v1..v4 e g10-v1, g10-v2 di RIPRENDI).
+    Una pagina di pagamento creata su Stripe e poi NON data all'ospite restava aperta: nessuno la
+    chiudeva. MISURATO prima di riparare (lettura del codice): l'indirizzo di queste pagine non arriva
+    all'ospite (sostituito o tolto dalla risposta, mai in una mail), quindi nessuno la paga e scade da
+    sola (30 minuti; quella dell'approvazione fino a ~24 ore): non si perdono soldi, ma resta una
+    pagina pagabile senza prenotazione. Qui ogni pagina nata e non consegnata si chiude SUBITO."""
+
+    def setUp(self):
+        self._flag = os.environ.get("PAGA_STRUTTURA_ATTIVO")
+        os.environ["PAGA_STRUTTURA_ATTIVO"] = "1"
+        super().setUp()
+        self.nate, self.chiuse = [], []
+
+        def fetch(url, body, headers):
+            if url.endswith("/expire"):
+                cs = url.rsplit("/", 2)[-2]
+                self.chiuse.append(cs)
+                return {"id": cs, "status": "expired"}
+            if not body:
+                return {"id": url.rsplit("/", 1)[-1], "status": "open"}
+            tipo = "anticipo" if b"anticipo_paga_struttura" in body else "totale"
+            cs = "cs_%s_%d" % (tipo, len(self.nate) + 1)
+            self.nate.append(cs)
+            return {"url": "https://checkout.stripe.test/" + cs, "id": cs}
+        self.sis.stripe._fetch = fetch
+
+    def tearDown(self):
+        if self._flag is None:
+            os.environ.pop("PAGA_STRUTTURA_ATTIVO", None)
+        else:
+            os.environ["PAGA_STRUTTURA_ATTIVO"] = self._flag
+        super().tearDown()
+
+    def _book(self, slug, giorni, **altro):
+        s, q = self.g("POST", "/api/concierge/quote",
+                      {"alloggio_id": slug, "check_in": _fra(giorni), "check_out": _fra(giorni + 2),
+                       "party": 2})
+        _deve(s == 200, s, q)
+        return self.g("POST", "/api/concierge/book",
+                      dict({"quote_token": q["quote_token"], "email": "cli@banco.it"}, **altro))
+
+    def test_gA_paga_in_struttura_la_pagina_del_totale_si_chiude(self):
+        """g7-v1 / g10-v2: la pagina del TOTALE fatta da fase59 viene sostituita da quella dell'anticipo."""
+        self.pubblica("casa-ga1")
+        s, b = self._book("casa-ga1", 10, modo_pagamento="in_struttura")
+        _deve(s == 201 and b.get("modo_pagamento") == "in_struttura", "PREMESSA: in struttura", s, b)
+        totale = [p for p in self.nate if p.startswith("cs_totale")]
+        anticipo = b["payment_url"].rsplit("/", 1)[-1]
+        _deve(len(totale) == 1 and anticipo.startswith("cs_anticipo"),
+              "PREMESSA: nate la pagina del totale e quella dell'anticipo", self.nate, b)
+        self.assertEqual(self.chiuse, totale,
+                         "la pagina del totale, che l'ospite non ha, deve chiudersi subito; l'anticipo no")
+
+    def test_gA_su_richiesta_la_pagina_della_richiesta_si_chiude(self):
+        """g7-v2 / g10-v1: su richiesta l'ospite non riceve la pagina (la paghera' dopo l'approvazione)."""
+        self.pubblica("casa-ga2", modalita_prenotazione="su_richiesta")
+        s, b = self._book("casa-ga2", 12)
+        _deve(s == 201 and b.get("stato") == "in_attesa_host" and "payment_url" not in b,
+              "PREMESSA: richiesta senza pagina per l'ospite", s, b)
+        _deve(len(self.nate) == 1, "PREMESSA: fase59 ha creato una pagina", self.nate)
+        self.assertEqual(self.chiuse, self.nate, "la pagina della richiesta deve chiudersi subito")
+        self.assertNotIn("stripe_cs", b, "il numero di una pagina chiusa non va all'ospite")
+
+    def test_gA_in_struttura_se_il_cambio_cade_a_meta_la_pagina_del_totale_resta(self):
+        """code-review del gruppo A: se il passaggio all'anticipo cade dopo aver creato la pagina (qui un
+        calcolo senza `fee_cents`), il ramo dice «resta ONLINE» e l'ospite paga il TOTALE: quella pagina
+        non si deve chiudere."""
+        import fase188_paga_struttura as _ps
+        vero = _ps.calcola
+
+        def senza_fee(*a, **k):
+            r = dict(vero(*a, **k))
+            r.pop("fee_cents", None)
+            return r
+        self.pubblica("casa-ga5")
+        with mock.patch.object(_ps, "calcola", senza_fee):
+            s, b = self._book("casa-ga5", 18, modo_pagamento="in_struttura")
+        _deve(s == 201 and b.get("payment_url"), "PREMESSA: prenotazione con pagina", s, b)
+        pagata = b["payment_url"].rsplit("/", 1)[-1]
+        # tutto o niente: resta ONLINE davvero (pagina del totale, aperta), nessuna pagina dell'anticipo
+        # nata per niente, e il corpo non resta a meta' fra i due modi
+        self.assertEqual((pagata[:10], b.get("modo_pagamento") == "in_struttura"), ("cs_totale_", False), b)
+        self.assertNotIn(pagata, self.chiuse, "chiusa la pagina che l'ospite ha in mano: %r" % self.chiuse)
+        self.assertEqual([p for p in self.nate if p.startswith("cs_anticipo")], [], self.nate)
+
+    def test_gA_in_struttura_lo_stesso_numero_non_si_chiude(self):
+        """Un gateway che rida' per l'anticipo il numero della pagina del totale: chiuderla sarebbe chiudere
+        la pagina che l'ospite deve pagare."""
+        self.pubblica("casa-ga6")
+        fetch = self.sis.stripe._fetch
+
+        def stesso_numero(url, body, headers):
+            r = fetch(url, body, headers)
+            if body and b"anticipo_paga_struttura" in body:
+                r = dict(r, id=self.nate[0], url="https://checkout.stripe.test/" + self.nate[0])
+            return r
+        self.sis.stripe._fetch = stesso_numero
+        s, b = self._book("casa-ga6", 20, modo_pagamento="in_struttura")
+        _deve(s == 201 and b.get("modo_pagamento") == "in_struttura", "PREMESSA: in struttura", s, b)
+        self.assertEqual(self.chiuse, [], "chiusa la pagina che l'ospite deve pagare")
+
+    def test_gA_l_esito_della_chiusura_si_legge(self):
+        """code-review del gruppo A: `chiudi_sessione` dice ok=False senza eccezione (rete, risposta
+        strana) o 'complete' (qualcuno l'ha pagata): prima non lo leggeva nessuno. Due direzioni:
+        chiusa davvero -> silenzio; non chiusa -> WARNING con codice; pagata -> ERROR."""
+        casi = (({"ok": True, "stato": "expired", "motivo": ""}, None, None),
+                ({"ok": False, "stato": "", "motivo": "risposta_inattesa: x"}, "WARNING", "pagina_non_chiusa"),
+                # silent-failure-hunter: la chiusura rifiutata (429, 403) e la rilettura «open» danno ok=True
+                ({"ok": True, "stato": "open", "motivo": "HTTP 429"}, "WARNING", "pagina_non_chiusa"),
+                ({"ok": True, "stato": "complete", "motivo": ""}, "ERROR", "pagata_senza_prenotazione"))
+        for esito, livello, codice in casi:
+            with self.subTest(esito=esito):
+                with mock.patch.object(self.sis.stripe, "chiudi_sessione", return_value=esito):
+                    with self.assertLogs("core_auto.server", level="INFO") as registro:
+                        logger_srv = logging.getLogger("core_auto.server")
+                        logger_srv.info("inizio")
+                        self.r._chiudi_pagina_in_piu("cs_prova_1")
+                righe = [r for r in registro.output if "inizio" not in r]
+                if livello is None:
+                    self.assertEqual([r for r in righe if r.startswith(("WARNING", "ERROR"))], [], righe)
+                else:
+                    self.assertTrue(any(r.startswith(livello) and codice in r for r in righe), righe)
+
+    def test_gA_chi_perde_la_gara_dell_approvazione_chiude_la_sua_pagina(self):
+        """g7-v3: due approvazioni insieme; chi perde il CAS ha gia' creato la sua pagina."""
+        self.pubblica("casa-ga3", modalita_prenotazione="su_richiesta")
+        s, b = self._book("casa-ga3", 14)
+        _deve(s == 201 and b.get("stato") == "in_attesa_host", "PREMESSA: richiesta", s, b)
+        del self.nate[:], self.chiuse[:]
+        with mock.patch.object(self.sis.pagamenti_pendenti, "rimuovi_se_stato", return_value=False):
+            s, esito = self.g("POST", "/api/host/richieste/approva", {"riferimento": b["riferimento"]},
+                              {"X-Host-Token": self.tok})
+        _deve(s == 404 and len(self.nate) == 1, "PREMESSA: gara persa dopo aver creato la pagina",
+              s, esito, self.nate)
+        self.assertEqual(self.chiuse, self.nate, "la pagina di chi ha perso la gara deve chiudersi")
+
+    def test_gA_prenotazione_rifiutata_per_il_credito_chiude_la_sua_pagina(self):
+        """g7-v4: il credito gia' usato rifiuta la prenotazione e libera la stanza; la pagina restava aperta."""
+        self.pubblica("casa-ga4")
+        with mock.patch.object(self.r, "_consuma_credito", return_value="diverso"):
+            s, b = self._book("casa-ga4", 16)
+        _deve(s == 409 and b.get("errore") == "credito_gia_usato" and len(self.nate) == 1,
+              "PREMESSA: rifiutata per il credito dopo la pagina", s, b, self.nate)
+        self.assertNotIn("payment_url", b)
+        self.assertEqual(self.chiuse, self.nate, "la pagina della prenotazione rifiutata deve chiudersi")
 
 
 class TestLaPenaleNonDiventaUnBonificoPieno(_BancoDeiSoldiDelServer):
@@ -15127,8 +15284,9 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                          "%r" % (c,))
         self.assertEqual([rif], richieste, "il clic dopo ha rifatto la richiesta (%r)" % (richieste,))
         # g10 (30/11): i due clic dopo il primo non chiedono pagine a Stripe (prima: crea + chiudi,
-        # due volte). La sola pagina e' quella del primo clic
-        self.assertEqual((1, []), (len(self.create), self.chiuse),
+        # due volte). La sola pagina e' quella del primo clic, e (gruppo A, 1/12) e' la pagina della
+        # RICHIESTA, che l'ospite non ha: si chiude una volta sola, al primo clic
+        self.assertEqual((1, 1), (len(self.create), len(self.chiuse)),
                          "DOPPIO CLIC: pagine chieste a Stripe (create %r, chiuse %r)"
                          % (self.create, self.chiuse))
 
