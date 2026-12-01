@@ -3633,9 +3633,10 @@ class TestGruppoANessunaPaginaDiStripeRestaApertaSenzaPadrone(_BancoDeiSoldiDelS
         strana) o 'complete' (qualcuno l'ha pagata): prima non lo leggeva nessuno. Due direzioni:
         chiusa davvero -> silenzio; non chiusa -> WARNING con codice; pagata -> ERROR."""
         casi = (({"ok": True, "stato": "expired", "motivo": ""}, None, None),
-                ({"ok": False, "stato": "", "motivo": "risposta_inattesa: x"}, "WARNING", "pagina_non_chiusa"),
+                # motivi senza spazi: `_rif_per_registro` li toglie, la prova cerca il motivo cosi' com'e'
+                ({"ok": False, "stato": "", "motivo": "risposta_inattesa:x"}, "WARNING", "pagina_non_chiusa"),
                 # silent-failure-hunter: la chiusura rifiutata (429, 403) e la rilettura «open» danno ok=True
-                ({"ok": True, "stato": "open", "motivo": "HTTP 429"}, "WARNING", "pagina_non_chiusa"),
+                ({"ok": True, "stato": "open", "motivo": "HTTP429"}, "WARNING", "pagina_non_chiusa"),
                 ({"ok": True, "stato": "complete", "motivo": ""}, "ERROR", "pagata_senza_prenotazione"))
         for esito, livello, codice in casi:
             with self.subTest(esito=esito):
@@ -3648,7 +3649,9 @@ class TestGruppoANessunaPaginaDiStripeRestaApertaSenzaPadrone(_BancoDeiSoldiDelS
                 if livello is None:
                     self.assertEqual([r for r in righe if r.startswith(("WARNING", "ERROR"))], [], righe)
                 else:
-                    self.assertTrue(any(r.startswith(livello) and codice in r for r in righe), righe)
+                    # il motivo di Stripe nella riga (giudice della PR #372: `or` -> `and` lo perdeva)
+                    self.assertTrue(any(r.startswith(livello) and codice in r
+                                        and (esito["motivo"] or "cs_prova_1") in r for r in righe), righe)
 
     def test_gA_chi_perde_la_gara_dell_approvazione_chiude_la_sua_pagina(self):
         """g7-v3: due approvazioni insieme; chi perde il CAS ha gia' creato la sua pagina."""

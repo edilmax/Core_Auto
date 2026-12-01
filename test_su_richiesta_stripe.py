@@ -57,10 +57,15 @@ class TestSuRichiestaStripe(unittest.TestCase):
     def setUp(self):
         # Stripe FINTO che registra i body (per leggere expires_at) e conta le sessioni
         self.sessioni = []
+        self.chiuse = []      # gruppo A (1/12): le pagine chiuse NON sono pagine create
 
         def fake_fetch(url, body, headers):
             if not body and "/checkout/sessions/" in url:     # rilettura (casella 10)
                 return {"id": url.rsplit("/", 1)[-1], "payment_status": "paid"}
+            if url.endswith("/expire"):
+                cs = url.rsplit("/", 2)[-2]
+                self.chiuse.append(cs)
+                return {"id": cs, "status": "expired"}
             corpo = body.decode("utf-8") if isinstance(body, (bytes, bytearray)) else str(body)
             self.sessioni.append(corpo)
             return {"url": "https://checkout.stripe.test/cs_%d" % len(self.sessioni),
@@ -148,6 +153,8 @@ class TestSuRichiestaStripe(unittest.TestCase):
         self.assertEqual(len(self.sessioni), 2, "PREMESSA: una pagina alla richiesta, una dopo")
         corpo = json.loads(self.sys.pagamenti_pendenti.info(ref)["corpo_json"] or "{}")
         self.assertEqual(corpo.get("stripe_cs"), "cs_test_2")
+        # gruppo A (1/12): la pagina della RICHIESTA, che l'ospite non ha, e' chiusa; quella nuova no
+        self.assertEqual(self.chiuse, ["cs_test_1"])
 
     def test_approva_con_gateway_che_da_solo_l_indirizzo_non_tiene_il_numero_vecchio(self):
         """Prova mancante 7 e variante dei difetti A e B (11/11): un gateway che crea la pagina
