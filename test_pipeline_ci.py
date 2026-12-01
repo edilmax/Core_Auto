@@ -18088,11 +18088,25 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                 # 1/12/2026, openssl: nginx USA libssl di proposito, quindi la prova non cerca il nome della libreria
                 # ma le PORTE del codice difettoso, scritte QUI dall'avviso di OpenSSL del 17/11 (secadv/20261117) e
                 # non lette dall'esame (S6): una falla nuova di openssl senza le sue porte scritte qui e' rossa.
+                # Il QUIC DI OPENSSL (non quello di nginx, che usa SSL_set_quic_tls_cbs) nasce solo da questi quattro.
+                _PORTE_QUIC_DI_OPENSSL = ("OSSL_QUIC_client_method", "OSSL_QUIC_client_thread_method",
+                                          "OSSL_QUIC_server_method", "SSL_new_listener")
                 porte_openssl = {
                     # PEM_X509_INFO_read_bio_ex con una pila passata dal chiamante (anche via _read_bio e _read)
                     ("openssl", "ALPINE-CVE-2026-107493"): ("PEM_X509_INFO_read",),
                     # il server QUIC di OpenSSL: si apre solo con OSSL_QUIC_server_method o SSL_new_listener(_from)
                     ("openssl", "ALPINE-CVE-2026-124709"): ("OSSL_QUIC_server_method", "SSL_new_listener"),
+                    # 1/12 sera (riparate nella 3.5.10-r0): il QUIC di OpenSSL, client e server (RETIRE_CONNECTION_ID
+                    # senza limite; frammenti di STREAM tenuti senza limite da chi accetta flussi in arrivo)
+                    ("openssl", "ALPINE-CVE-2026-107494"): _PORTE_QUIC_DI_OPENSSL,
+                    ("openssl", "ALPINE-CVE-2026-84785"): _PORTE_QUIC_DI_OPENSSL + ("SSL_accept_stream",),
+                    # verifica di un messaggio CMS/PKCS#7 col controllo CRL acceso: l'avviso nomina CMS_verify e
+                    # PKCS7_verify; anche le altre funzioni pubbliche che verificano un messaggio firmato (code-review)
+                    ("openssl", "ALPINE-CVE-2026-121482"): ("CMS_verify", "PKCS7_verify", "PKCS7_dataVerify",
+                                                            "PKCS7_signatureVerify", "CMS_SignerInfo_verify",
+                                                            "CMS_SignedData_verify", "TS_RESP_verify", "SMIME_read"),
+                    # client TLS col DANE acceso: si accende solo con SSL_dane_enable / SSL_CTX_dane_enable
+                    ("openssl", "ALPINE-CVE-2026-84786"): ("SSL_dane_enable", "SSL_CTX_dane_enable"),
                 }
                 if chiave[0] == "openssl":
                     self.assertIn(chiave, porte_openssl, "%s: falla di openssl senza le sue porte scritte qui" % (chiave,))
@@ -18141,8 +18155,8 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         ne' SSL_new_listener; nominano SSL_CTX_new, libssl e SSL_set_quic_tls_cbs (il QUIC di nginx e' suo); libssl non
         nomina PEM_X509_INFO_read. Questa guardia ricorda le due falle: l'eccezione c'e', e' legata alla versione r1 (la
         r2 non ne ha bisogno), e la prova guarda nginx per nome esatto e, per la falla dei certificati, anche libssl.
-        ⛔ Quando l'impronta di nginx nel compose passera' a un'immagine con openssl 3.5.9-r2 o piu' nuova (voce
-        nginx-r2 di RIPRENDI), le due voci di openssl e QUESTA guardia si tolgono nello stesso lavoro."""
+        La r2 non basta piu': quattro falle della sera sono riparate solo nella 3.5.10-r0 (guardia qui sotto). Cosa fare
+        quando nginx avra' un'immagine piu' nuova lo dice la voce nginx-r2 di RIPRENDI_QUI.md."""
         esame = self._esame()
         for cve in ("ALPINE-CVE-2026-107493", "ALPINE-CVE-2026-124709"):
             ecc = esame.ECCEZIONI.get(("openssl", cve))
@@ -18155,6 +18169,49 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         dei_certificati = {p["file"]: p for p in esame.ECCEZIONI[("openssl", "ALPINE-CVE-2026-107493")]["prove"]}
         self.assertIn("usr/lib/libssl.so.", dei_certificati, "la falla dei certificati senza la prova su libssl")
         self.assertIn("PEM_X509_INFO_read", dei_certificati["usr/lib/libssl.so."]["simboli_assenti"])
+
+    def test_OPENSSL_DI_NGINX_LE_QUATTRO_FALLE_DEL_1_12_SERA_HANNO_LA_PROVA_CHE_NGINX_NON_LE_RAGGIUNGE(self):
+        """1/12/2026 sera: il giro ZAP 46707705001 su 6fd3211 era ROSSO SOLO per il job `avvisi`: quattro falle nuove di
+        openssl 3.5.9-r1 dentro nginx:1.31.10-alpine, riparate in Alpine con la 3.5.10-r0 (OSV aggiornato alle 17:25 UTC
+        del 1/12); Docker Hub letto alle 19:20: nessuna immagine nginx alpine costruita dopo il 25/11. Misurato quel
+        giorno nel contenitore vivo casavip_nginx (stessa impronta aceb952b): nginx e nginx-debug NON nominano
+        OSSL_QUIC_client_method, OSSL_QUIC_client_thread_method, OSSL_QUIC_server_method, SSL_new_listener,
+        SSL_accept_stream, CMS_verify, PKCS7_verify, SSL_dane_enable, SSL_CTX_dane_enable; libssl le prime e le ultime le
+        nomina tutte (la ricerca vede), libcrypto nomina CMS_verify e PKCS7_verify ma libssl no; la conf viva non ha quic,
+        ssl_crl, ssl_verify_client, proxy_ssl ne' load_module. Due direzioni: con le voci tolte questa guardia e' rossa.
+        Le voci valgono solo per openssl 3.5.9-r1: cosa succede quando nginx avra' un'immagine piu' nuova lo dice la
+        voce nginx-r2 di RIPRENDI_QUI.md (REGOLA ZERO 3: i lavori da fare stanno solo li')."""
+        esame = self._esame()
+        quic = ("OSSL_QUIC_client_method", "OSSL_QUIC_client_thread_method", "OSSL_QUIC_server_method",
+                "SSL_new_listener")
+        cms = ("CMS_verify", "PKCS7_verify", "PKCS7_dataVerify", "PKCS7_signatureVerify", "CMS_SignerInfo_verify",
+               "CMS_SignedData_verify", "TS_RESP_verify", "SMIME_read")
+        attese = {
+            "ALPINE-CVE-2026-107494": quic,
+            "ALPINE-CVE-2026-84785": quic + ("SSL_accept_stream",),
+            "ALPINE-CVE-2026-121482": cms,
+            "ALPINE-CVE-2026-84786": ("SSL_dane_enable", "SSL_CTX_dane_enable"),
+        }
+        for cve, porte in attese.items():
+            ecc = esame.ECCEZIONI.get(("openssl", cve))
+            self.assertIsNotNone(ecc, "openssl %s senza eccezione: il job `avvisi` resta rosso" % cve)
+            self.assertEqual(ecc["versione"], "3.5.9-r1", cve)
+            self.assertTrue(ecc.get("contesto_nginx"), cve)
+            file_guardati = {p["file"]: p for p in ecc["prove"]}
+            programma = file_guardati["usr/sbin/nginx"]
+            self.assertTrue(programma.get("esatto"), cve)
+            self.assertIn("SSL_CTX_new", programma.get("presenti") or (), cve)
+            for porta in porte:
+                self.assertIn(porta, programma["simboli_assenti"], "%s: nginx non e' guardato per %s" % (cve, porta))
+            # due prove sullo stesso nginx.conf (moduli; include prima di http): si guardano tutte, non l'ultima del dizionario
+            sulla_conf = [p for p in ecc["prove"] if p["file"] == "etc/nginx/nginx.conf"]
+            for vietato in ("load_module", "modules", "LD_PRELOAD", "include"):
+                self.assertTrue(any(vietato in p["simboli_assenti"] for p in sulla_conf),
+                                "%s: nginx.conf non e' guardato per %r" % (cve, vietato))
+        prove_cms = {p["file"]: p for p in esame.ECCEZIONI[("openssl", "ALPINE-CVE-2026-121482")]["prove"]}
+        self.assertIn("usr/lib/libssl.so.", prove_cms, "la falla CMS senza la prova che libssl non la chiama")
+        for porta in cms:
+            self.assertIn(porta, prove_cms["usr/lib/libssl.so."]["simboli_assenti"])
 
     def test_L_ECCEZIONE_VALE_PER_LA_VERSIONE_DEL_PACCHETTO_DELLA_FALLA_NON_PER_L_ULTIMO_LETTO(self):
         """1/12/2026 (caccia agli errori silenziosi sul lavoro di openssl). `misura()` chiede a OSV ogni coppia
@@ -18279,6 +18336,40 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         # l'altra direzione: un `command:` dell'APP non riguarda nginx
         self.assertTrue(esame.contesto_nginx(compose.replace("\n  app:\n", "\n  app:\n    command: python x.py\n", 1),
                                              cfg)[0])
+
+    def test_IL_CONTESTO_DI_NGINX_NON_PORTA_UN_ALTRA_OPENSSL_DA_FUORI(self):
+        """1/12/2026 sera (caccia agli errori silenziosi sul lavoro delle quattro falle di openssl). Le sei eccezioni di
+        openssl leggono usr/sbin/nginx e libssl DELL'IMMAGINE; il contesto rifiutava LD_PRELOAD e i montaggi di
+        /etc/nginx, ma non un compose che porta a nginx un'altra libreria o un'altra configurazione di OpenSSL: un
+        montaggio su /usr/lib, /lib, /usr/sbin o /etc/ssl (openssl.cnf carica provider e motori), LD_LIBRARY_PATH,
+        OPENSSL_CONF, OPENSSL_MODULES, OPENSSL_ENGINES, o un `env_file:` che nessuno legge. Misurato quella sera: il
+        compose di oggi non ha niente di questo e nel contenitore vivo `env` non nomina LD_ ne' OPENSSL."""
+        esame = self._esame()
+        with io.open(os.path.join(QUI, "docker-compose.casavip.yml"), encoding="utf-8") as f:
+            compose = f.read()
+        cfg = {"config": {"Cmd": ["nginx", "-g", "daemon off;"], "Entrypoint": ["/docker-entrypoint.sh"],
+                          "Env": ["PATH=/usr/local/sbin:/usr/bin", "NGINX_VERSION=1.31.10"]}}
+        self.assertTrue(esame.contesto_nginx(compose, cfg)[0], "PREMESSA: il compose di oggi deve reggere")
+        nel_blocco = lambda riga: compose.replace("\n  nginx:\n", "\n  nginx:\n" + riga, 1)  # noqa: E731
+        casi = (("libssl montata", nel_blocco("    volumes:\n      - ./libssl.so.3:/usr/lib/libssl.so.3:ro\n"), cfg),
+                ("cartella /lib montata", nel_blocco("    volumes:\n      - ./l:/lib:ro\n"), cfg),
+                ("programma nginx montato", nel_blocco("    volumes:\n      - ./n:/usr/sbin/nginx:ro\n"), cfg),
+                ("configurazione di OpenSSL montata", nel_blocco("    volumes:\n      - ./o:/etc/ssl:ro\n"), cfg),
+                ("LD_LIBRARY_PATH nel compose", nel_blocco("    environment:\n      - LD_LIBRARY_PATH=/x\n"), cfg),
+                ("OPENSSL_CONF nel compose", nel_blocco("    environment:\n      OPENSSL_CONF: /x/openssl.cnf\n"), cfg),
+                ("env_file nel compose", nel_blocco("    env_file: ./nginx.env\n"), cfg),
+                ("chiavi ereditate da un'ancora YAML", nel_blocco("    <<: *comune\n"), cfg),
+                ("OPENSSL_MODULES nell'ambiente dell'immagine", compose,
+                 {"config": dict(cfg["config"], Env=cfg["config"]["Env"] + ["OPENSSL_MODULES=/x"])}),
+                ("OPENSSL_ENGINES nell'ambiente dell'immagine", compose,
+                 {"config": dict(cfg["config"], Env=cfg["config"]["Env"] + ["OPENSSL_ENGINES=/x"])}),
+                ("LD_LIBRARY_PATH nell'ambiente dell'immagine", compose,
+                 {"config": dict(cfg["config"], Env=cfg["config"]["Env"] + ["LD_LIBRARY_PATH=/x"])}))
+        for nome, testo, c in casi:
+            with self.subTest(caso=nome):
+                self.assertFalse(esame.contesto_nginx(testo, c)[0], nome)
+        # l'altra direzione: i montaggi che il compose ha davvero (certificati, certbot, video) non fanno cadere niente
+        self.assertTrue(esame.contesto_nginx(nel_blocco("    volumes:\n      - ./v:/var/www/video:ro\n"), cfg)[0])
 
     def test_UN_COLLEGAMENTO_IN_UNO_STRATO_SOPRA_TOGLIE_IL_FILE_DI_SOTTO(self):
         """leggi_apk teneva solo i file normali: se uno strato piu' in alto sostituiva un file con un collegamento

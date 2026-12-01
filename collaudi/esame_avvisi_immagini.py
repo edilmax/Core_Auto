@@ -187,6 +187,51 @@ ECCEZIONI.update({
          + _NGINX_CONF_SENZA_MODULI),
     )})
 
+# 1/12/2026 sera. Altre quattro falle di openssl 3.5.9-r1, riparate in Alpine 3.24 con la 3.5.10-r0 (OSV aggiornato alle
+# 17:25 UTC del 1/12; il giro 46707705001 su 6fd3211 era rosso solo per loro); Docker Hub letto alle 19:20: ancora nessuna
+# immagine nginx alpine costruita dopo il 25/11. Stessa prova delle due qui sopra, «nginx non apre le porte del codice
+# difettoso», con le porte scritte negli avvisi (testo intero letto da OSV quel giorno). Misurato nel contenitore vivo
+# (impronta aceb952b): nginx e nginx-debug non nominano nessuna di queste porte; libssl nomina le porte QUIC e DANE (la
+# ricerca vede), le funzioni che verificano CMS/PKCS#7 stanno in libcrypto e non in libssl. CVE-2026-107494 e
+# CVE-2026-84785: memoria senza limite nel QUIC DI OPENSSL (client e server), che nasce solo dai metodi OSSL_QUIC_* o da
+# SSL_new_listener(_from); la seconda chiede in piu' di accettare flussi in arrivo (SSL_accept_stream). CVE-2026-121482:
+# CPU per minuti verificando un messaggio CMS/PKCS#7 col controllo CRL acceso (l'avviso nomina CMS_verify e
+# PKCS7_verify; in TLS le CRL vengono dallo store locale e chi si collega sceglie solo quanti punti di distribuzione).
+# CVE-2026-84786: un client TLS col DANE acceso si ferma: il DANE si accende solo con SSL_dane_enable o
+# SSL_CTX_dane_enable. Misurato a mano quella sera, NON dalla prova: la conf.d viva non ha quic, ssl_crl,
+# ssl_verify_client, proxy_ssl ne' load_module (vedi NON_GUARDA).
+_PORTE_QUIC_DI_OPENSSL = ("OSSL_QUIC_client_method", "OSSL_QUIC_client_thread_method", "OSSL_QUIC_server_method",
+                          "SSL_new_listener")
+# L'avviso nomina CMS_verify e PKCS7_verify; la code-review del 1/12 sera ha chiesto anche le altre funzioni pubbliche
+# che verificano un messaggio firmato (firma del singolo firmatario, marche temporali, lettura S/MIME): misurate quella
+# sera assenti in nginx, nginx-debug e libssl, presenti in libcrypto.
+_PORTE_CMS_PKCS7 = ("CMS_verify", "PKCS7_verify", "PKCS7_dataVerify", "PKCS7_signatureVerify", "CMS_SignerInfo_verify",
+                    "CMS_SignedData_verify", "TS_RESP_verify", "SMIME_read")
+ECCEZIONI.update({
+    ("openssl", cve): {"motivo": motivo, "versione": "3.5.9-r1", "prove": prove, "contesto_nginx": True,
+                       "dal": "2026-12-01", "scadenza": "2026-12-15"}
+    for cve, motivo, prove in (
+        ("ALPINE-CVE-2026-107494",
+         "la falla e' nel QUIC di OpenSSL (client e server): nginx non lo apre (il suo QUIC e' suo, con "
+         "SSL_set_quic_tls_cbs)",
+         (dict(_NGINX_PROGRAMMA_OPENSSL, simboli_assenti=_PORTE_QUIC_DI_OPENSSL),) + _NGINX_CONF_SENZA_MODULI),
+        ("ALPINE-CVE-2026-84785",
+         "la falla e' nei flussi accettati dal QUIC di OpenSSL: nginx non lo apre (il suo QUIC e' suo, con "
+         "SSL_set_quic_tls_cbs)",
+         (dict(_NGINX_PROGRAMMA_OPENSSL, simboli_assenti=_PORTE_QUIC_DI_OPENSSL + ("SSL_accept_stream",)),)
+         + _NGINX_CONF_SENZA_MODULI),
+        ("ALPINE-CVE-2026-121482",
+         "la falla e' nella verifica dei messaggi CMS/PKCS#7: nginx e libssl non chiamano nessuna funzione che li "
+         "verifica",
+         (dict(_NGINX_PROGRAMMA_OPENSSL, simboli_assenti=_PORTE_CMS_PKCS7),
+          {"file": "usr/lib/libssl.so.", "presenti": ("SSL_CTX_new",), "simboli_assenti": _PORTE_CMS_PKCS7})
+         + _NGINX_CONF_SENZA_MODULI),
+        ("ALPINE-CVE-2026-84786",
+         "la falla e' nel DANE di un client TLS: nginx non accende il DANE (SSL_dane_enable, SSL_CTX_dane_enable)",
+         (dict(_NGINX_PROGRAMMA_OPENSSL, simboli_assenti=("SSL_dane_enable", "SSL_CTX_dane_enable")),)
+         + _NGINX_CONF_SENZA_MODULI),
+    )})
+
 NON_GUARDA = (
     "i pacchetti Debian e pip dell'immagine dell'app: il Dockerfile fa `apt-get upgrade` alla "
     "costruzione, quindi la base ufficiale non e' cio' che gira. Li guarda Trivy nel job "
@@ -207,7 +252,11 @@ NON_GUARDA = (
     "la prova di openssl (dal 1/12, «nginx non apre le porte del codice difettoso») cerca i NOMI delle porte nel "
     "programma e in libssl: non segue le chiamate dentro libcrypto. Per la falla dei certificati si appoggia "
     "all'avviso di OpenSSL («OpenSSL itself does not do this»: nessuna funzione di OpenSSL passa una pila piena), "
-    "non a una misura nostra su libcrypto, che la funzione la contiene per forza. E guarda solo il programma "
+    "non a una misura nostra su libcrypto, che la funzione la contiene per forza; lo stesso per le falle della sera "
+    "(CMS/PKCS#7: le funzioni che verificano un messaggio firmato; QUIC e DANE: dai metodi e dalle accensioni scritti "
+    "nell'avviso). Non legge la conf.d montata dal compose (`listen ... quic`, `ssl_crl`, `proxy_ssl`): per QUIC e "
+    "DANE non conta (il QUIC di nginx e' suo e nginx non ha direttive che accendano il DANE), per la falla CMS "
+    "l'avviso dice che in TLS le CRL vengono dallo store locale. E guarda solo il programma "
     "nginx: gli altri programmi dell'immagine che usano libssl/libcrypto (apk) non si leggono, perche' nel "
     "contenitore non girano (misurato il 1/12 con `docker top casavip_nginx`: solo nginx master e worker), ma "
     "l'esame non lo rimisura",
@@ -448,7 +497,9 @@ def contesto_nginx(compose, cfg):
     """(regge, perche'). Le prove «nginx non le carica» leggono i file DELL'IMMAGINE: un modulo o una libreria
     possono entrare anche da fuori. Regge solo se il servizio nginx del compose NON ha `command:`/`entrypoint:`,
     NON monta nginx.conf, /etc/nginx intera o la cartella dei moduli, NON nomina LD_PRELOAD; e se Cmd, Entrypoint
-    ed Env dell'immagine non nominano load_module ne' LD_PRELOAD (code-review del 26/11)."""
+    ed Env dell'immagine non nominano load_module ne' LD_PRELOAD (code-review del 26/11). Dal 1/12 sera, per le
+    eccezioni di openssl: nemmeno librerie, programmi o /etc/ssl montati, LD_LIBRARY_PATH, OPENSSL_CONF,
+    OPENSSL_MODULES, OPENSSL_ENGINES ne' `env_file:`."""
     m = re.search(r"(?ms)^  nginx:\n(.*?)(?=^  [^ #\n][^:\n]*:\s*$|^[^ #\n]|\Z)", compose)
     if not m:
         return False, "il servizio nginx non si trova nel compose: il contesto non si guarda"
@@ -458,12 +509,22 @@ def contesto_nginx(compose, cfg):
                             (r"LD_PRELOAD", "il servizio nginx nomina LD_PRELOAD"),
                             (r":/etc/nginx/nginx\.conf\b", "il compose monta un nginx.conf"),
                             (r":/etc/nginx/modules\b", "il compose monta la cartella dei moduli"),
-                            (r":/etc/nginx/?(:|\s|$)", "il compose monta /etc/nginx intera")):
+                            (r":/etc/nginx/?(:|\s|$)", "il compose monta /etc/nginx intera"),
+                            # 1/12 sera (caccia agli errori silenziosi): le eccezioni di openssl leggono nginx e libssl
+                            # DELL'IMMAGINE; un'altra libreria, un altro programma o un'altra openssl.cnf da fuori no
+                            (r":/(usr/)?lib(64)?\b", "il compose monta una libreria o una cartella di librerie"),
+                            (r":/usr/(local/)?s?bin\b", "il compose monta un programma"),
+                            (r":/etc/ssl\b", "il compose monta la configurazione di OpenSSL"),
+                            (r"LD_LIBRARY_PATH|OPENSSL_(CONF|MODULES|ENGINES)",
+                             "il servizio nginx porta un'altra libreria o configurazione di OpenSSL"),
+                            (r"(?m)^\s+env_file:", "il servizio nginx ha `env_file:`, che qui non si legge"),
+                            (r"(?m)^\s+<<\s*:", "il servizio nginx eredita chiavi da un'ancora YAML, che qui non si legge")):
         if re.search(vietato, blocco):
             return False, perche
     c = cfg.get("config") or {}
     avvio = " ".join(str(x) for chiave in ("Cmd", "Entrypoint", "Env") for x in (c.get(chiave) or []))
-    for vietato in ("load_module", "LD_PRELOAD"):
+    for vietato in ("load_module", "LD_PRELOAD", "LD_LIBRARY_PATH", "OPENSSL_CONF", "OPENSSL_MODULES",
+                    "OPENSSL_ENGINES"):
         if vietato in avvio:
             return False, "l'avvio dell'immagine (Cmd/Entrypoint/Env) nomina %s" % vietato
     return True, "compose e avvio dell'immagine non portano moduli ne' librerie in piu' a nginx"
