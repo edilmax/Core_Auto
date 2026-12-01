@@ -2125,6 +2125,11 @@ def pagina_azione_html(esito: Dict[str, Any]) -> str:
             p1 = ("Non siamo riusciti a preparare il pagamento per il cliente (servizio "
                   "momentaneamente non disponibile). La richiesta è ancora lì: riapri il "
                   "link e riprova tra poco.")
+        elif motivo == "prenotazione_non_registrata":
+            # g11 (1/12): l'approvazione non si e' scritta; la richiesta e' chiusa (`_decidi_richiesta`)
+            h1 = "Approvazione non registrata"
+            p1 = ("Per un nostro problema tecnico non siamo riusciti a registrarla: la richiesta "
+                  "è chiusa, le date sono libere e il cliente è stato avvisato (nessun addebito).")
         elif motivo == "richiesta_non_trovata":
             h1, p1 = "Richiesta già gestita", "Questa richiesta è già stata approvata, rifiutata o è scaduta."
         elif motivo == "non_tua":
@@ -7363,7 +7368,8 @@ class RouterHTTP:
             if self._modalita_alloggio(allog) == "su_richiesta":
                 # SU RICHIESTA: la stanza e' tenuta, l'host deve APPROVARE. Niente voucher/
                 # escrow/pagamento/email finche' non approva -> cliente e host rispettati.
-                self._registra_richiesta(corpo, dati)
+                if not self._registra_richiesta(corpo, dati):
+                    return self._niente_prenotazione(dati, corpo)     # g11
                 corpo["stato"] = "in_attesa_host"
                 corpo.pop("payment_url", None)
                 return status, corpo
@@ -7372,6 +7378,8 @@ class RouterHTTP:
             # se qualcosa non va, resta il flusso ONLINE (nessuna prenotazione persa).
             self._forse_paga_struttura(corpo, dati)
             corpo = self._finalizza_prenotazione(corpo, dati)
+            if corpo.get("_non_registrata"):
+                return 503, corpo["_non_registrata"]                   # g11
             if corpo.get("_rifiuta_credito"):
                 return 409, {"stato": "rifiutata", "errore": corpo["_rifiuta_credito"],
                              "messaggio": "Il credito non e' stato applicato: "
@@ -7462,6 +7470,40 @@ class RouterHTTP:
                 return 503, {"errore": "pagamento_non_disponibile", "riprova": True}
             fuori["stato"] = "in_attesa_pagamento"
         return 201, fuori
+
+    def _niente_prenotazione(self, dati, corpo):
+        """g11 (1/12, «autorizzato»): il record della prenotazione (il pendente) non si e' scritto,
+        quindi la prenotazione non c'e'. MISURATO prima (sonda g11): l'ospite riceveva «confermata»
+        o «in_attesa_host», pagava una pagina senza record, e la pulizia degli orfani liberava
+        un'ora dopo la stanza gia' pagata; su richiesta l'host non sapeva niente e i clic dopo
+        avevano «riprova» per tutto il preventivo. Si libera la stanza (il clic dopo esce subito:
+        preventivo da rifare) e si chiude la pagina, che nessuno deve poter pagare. Ritorna
+        (503, corpo) per l'ospite o per l'host che approva.
+        Guardia: test_fase83_server.TestUnPreventivoDaUnaSolaPaginaDiPagamento, `test_g11_*`."""
+        ref = str(corpo.get("riferimento") or "")
+        qt = str(dati.get("quote_token") or "") if isinstance(dati, dict) else ""
+        idem = qt.rsplit(".", 1)[-1]
+        # `rilascia` dice «non fatto» anche senza eccezione (ok=False): l'una e l'altro si dicono
+        try:
+            esito = self._sys.inventario.rilascia(corpo.get("alloggio_id", ""),
+                                                  corpo.get("check_in", ""),
+                                                  corpo.get("check_out", ""),
+                                                  idem_key=(idem or ("hold_" + ref)))
+            guasto = None if getattr(esito, "ok", False) else getattr(esito, "motivo", "") or "ok_falso"
+        except Exception as exc:
+            esito, guasto = exc, type(exc).__name__
+        if guasto is not None:
+            logger.error("book | codice: prenotazione_non_registrata | sottocodice: stanza_non_liberata "
+                         "| riferimento: %s | motivo: %s | messaggio: la libera la pulizia degli "
+                         "orfani", _rif_per_registro(ref), _rif_per_registro(guasto),
+                         exc_info=esito if isinstance(esito, Exception) else None)
+        # la pagina chiusa non si ricontrolla: in g11 il suo indirizzo non esce mai dal server
+        # (ne' email, ne' avviso, ne' risposta), quindi nessuno puo' pagarla, e scade da sola
+        self._chiudi_pagina_in_piu(corpo.get("stripe_cs"))
+        return 503, {"errore": "prenotazione_non_registrata", "riferimento": ref,
+                     "messaggio": "Non siamo riusciti a registrare la prenotazione e non e' stato "
+                                  "addebitato niente: le date sono di nuovo libere, rifai il "
+                                  "preventivo."}
 
     def _chiudi_pagina_in_piu(self, cs):
         """Una pagina rifatta dal concierge per un clic respinto non l'ha avuta nessuno: si chiude su
@@ -7755,6 +7797,16 @@ class RouterHTTP:
         if isinstance(email, str):
             email = email.strip().lower()
             dati["email"] = email
+        # g11 (1/12, «autorizzato»): il record della prenotazione si scrive PRIMA di dirla a
+        # qualcuno (email all'ospite, avviso all'host, garanzia, payout): stava in fondo, e senza
+        # record l'ospite pagava lo stesso. Non scritto = niente prenotazione (`_niente_prenotazione`)
+        # e il credito bruciato qui sopra torna all'ospite.
+        if not self._registra_hold(corpo, allog, ref, ci, co, dati.get("quote_token", ""),
+                                   dati.get("email", ""), hold_sec=hold_sec):
+            self._libera_credito({"riferimento": ref,
+                                  "corpo_json": json.dumps({"credito_id": corpo.get("credito_id")})})
+            return {"stato": "rifiutata", "riferimento": ref,
+                    "_non_registrata": self._niente_prenotazione(dati, corpo)[1]}
         if getattr(self._sys, "email_provider", None) is not None \
                 and isinstance(email, str) and "@" in email:
             try:
@@ -7808,17 +7860,17 @@ class RouterHTTP:
         if corpo.get("modo_pagamento") != "in_struttura":
             self._apri_garanzia(ref, corpo, allog, ci)
             self._registra_payout(ref, allog, corpo)
-        self._registra_hold(corpo, allog, ref, ci, co, dati.get("quote_token", ""),
-                            dati.get("email", ""), hold_sec=hold_sec)
         return corpo
 
     def _registra_richiesta(self, corpo, dati):
         """Su-richiesta: registra la prenotazione 'in_attesa_host' (stanza tenuta) col corpo
-        completo, cosi' l'approvazione puo' finalizzarla. Best-effort isolato."""
+        completo, cosi' l'approvazione puo' finalizzarla. Isolato. g11 (1/12): False = la
+        richiesta NON e' scritta e il chiamante non la fa (prima: WARNING, l'ospite leggeva
+        «in_attesa_host» e l'host non riceveva niente); True anche senza archivio."""
         try:
             pp = getattr(self._sys, "pagamenti_pendenti", None)
             if pp is None:
-                return
+                return True
             import json as _j
             import time as _t
             allog = corpo.get("alloggio_id", "")
@@ -7832,21 +7884,27 @@ class RouterHTTP:
                 pass
             qt = dati.get("quote_token", "")
             idem = qt.split(".")[-1] if isinstance(qt, str) and qt else ""
-            pp.registra(ref, alloggio_id=allog, check_in=corpo.get("check_in", ""),
-                        check_out=corpo.get("check_out", ""), idem_key=idem,
-                        tassa_cents=corpo.get("tassa_soggiorno_cents", 0), comune=comune,
-                        host_id=host, email=str(dati.get("email", "")), quote_token=qt,
-                        # F11 (11/11): non il numero della pagina della RICHIESTA, che l'ospite
-                        # non ha: a richiesta scaduta lo spazzino non deve chiudere niente
-                        corpo_json=_j.dumps({k: v for k, v in corpo.items()
-                                             if k != "stripe_cs"}),
-                        stato="in_attesa_host",
-                        scadenza_ts=int(_t.time()) + 86400)   # 24h per approvare
-            # avvisa l'host SUBITO col link Approva/Rifiuta (un tocco, da qualsiasi messaggio)
-            self._avvisa_host_richiesta(allog, ref, corpo.get("check_in", ""),
-                                        corpo.get("check_out", ""), host)
+            if not pp.registra(ref, alloggio_id=allog, check_in=corpo.get("check_in", ""),
+                               check_out=corpo.get("check_out", ""), idem_key=idem,
+                               tassa_cents=corpo.get("tassa_soggiorno_cents", 0), comune=comune,
+                               host_id=host, email=str(dati.get("email", "")), quote_token=qt,
+                               # F11 (11/11): non il numero della pagina della RICHIESTA, che
+                               # l'ospite non ha: a richiesta scaduta lo spazzino non chiude niente
+                               corpo_json=_j.dumps({k: v for k, v in corpo.items()
+                                                    if k != "stripe_cs"}),
+                               stato="in_attesa_host",
+                               scadenza_ts=int(_t.time()) + 86400):   # 24h per approvare
+                raise ValueError("l'archivio dei pendenti ha rifiutato la richiesta")
         except Exception:
-            logger.warning("registra richiesta su-richiesta fallita (ignorata)", exc_info=True)
+            logger.error("book | codice: prenotazione_non_registrata | sottocodice: su_richiesta | "
+                         "riferimento: %s | messaggio: la richiesta non si scrive: niente richiesta "
+                         "all'host, stanza liberata e pagina chiusa",
+                         _rif_per_registro(corpo.get("riferimento", "")), exc_info=True)
+            return False
+        # avvisa l'host SUBITO col link Approva/Rifiuta (un tocco, da qualsiasi messaggio)
+        self._avvisa_host_richiesta(allog, ref, corpo.get("check_in", ""),
+                                    corpo.get("check_out", ""), host)
+        return True
 
     def _avvisa_host_richiesta(self, allog, ref, ci, co, host_id):
         """Avvisa l'host di una richiesta DA APPROVARE con i link Approva/Rifiuta (il link e
@@ -8025,6 +8083,14 @@ class RouterHTTP:
             corpo = self._finalizza_prenotazione(
                 corpo, {"email": rec.get("email", ""), "quote_token": rec.get("quote_token", "")},
                 hold_sec=hold_sec)
+            if corpo.get("_non_registrata"):
+                # g11: la richiesta e' gia' tolta (`rimuovi_se_stato`): l'ospite lo sa subito,
+                # o aspetterebbe un host che ha gia' deciso
+                self._email_esito_richiesta(rec, "non_registrata")
+                return 503, {"errore": "prenotazione_non_registrata", "riferimento": ref,
+                             "messaggio": "Non siamo riusciti a registrare l'approvazione: la "
+                                          "richiesta e' chiusa, le date sono libere e l'ospite "
+                                          "e' stato avvisato (nessun addebito)."}
             if corpo.get("_rifiuta_credito"):
                 return 409, {"errore": corpo["_rifiuta_credito"],
                              "messaggio": "Il credito non e' stato applicato."}
@@ -8046,13 +8112,15 @@ class RouterHTTP:
 
     def _registra_hold(self, corpo, allog, ref, ci, co, qt, email="", hold_sec=None):
         """`hold_sec`: durata custom dell'hold (es. su-richiesta approvata = ~24h, il cliente
-        paga dall'email); None = default fase162 (2 min, instant-book col cliente sul checkout)."""
+        paga dall'email); None = default fase162 (2 min, instant-book col cliente sul checkout).
+        g11: False = il record NON e' scritto, e il chiamante non fa la prenotazione; True anche
+        quando non c'e' niente da scrivere (nessuna pagina, nessun archivio)."""
         if not corpo.get("payment_url"):
-            return
+            return True
         try:
             pp = getattr(self._sys, "pagamenti_pendenti", None)
             if pp is None or not ref:
-                return
+                return True
             comune = ""
             try:
                 d = self._sys.catalogo.dettaglio(allog)
@@ -8102,29 +8170,22 @@ class RouterHTTP:
             import time as _t83
             scad = (int(_t83.time()) + hold_sec) if isinstance(hold_sec, int) \
                 and not isinstance(hold_sec, bool) and hold_sec > 0 else None
-            pp.registra(ref, alloggio_id=allog, check_in=ci, check_out=co, idem_key=idem,
-                        tassa_cents=corpo.get("tassa_soggiorno_cents", 0), comune=comune,
-                        host_id=host_id, email=str(email or ""), corpo_json=corpo_min,
-                        scadenza_ts=scad)
+            if not pp.registra(ref, alloggio_id=allog, check_in=ci, check_out=co, idem_key=idem,
+                               tassa_cents=corpo.get("tassa_soggiorno_cents", 0), comune=comune,
+                               host_id=host_id, email=str(email or ""), corpo_json=corpo_min,
+                               scadenza_ts=scad):
+                raise ValueError("l'archivio dei pendenti ha rifiutato il record")
             corpo["stato"] = "in_attesa_pagamento"   # confermata SOLO dopo il webhook di pagamento
         except Exception:
-            # ⛔ ERROR, NON WARNING (2026-08-08, trovato dalla PROVA GENERALE).
-            #    Se questa scrittura fallisce, la prenotazione prosegue e l'ospite paga,
-            #    ma il record del pendente NON ESISTE. Conseguenza misurata sul banco:
-            #    alla cancellazione, `_pp`/`_rec` sono vuoti (fase83:6117) e la marcatura
-            #    «da rimborsare» non avviene -> le date si liberano, l'ospite riceve
-            #    un'email che gli promette il rimborso, e da NESSUNA PARTE resta scritto
-            #    che quei soldi vanno restituiti.
-            #    Era un warning, e `fase186:263` dichiara di leggere SOLO gli ERROR:
-            #    invisibile per costruzione, esattamente come i due gemelli chiusi il
-            #    2026-08-07 (`fase81._comm_alloggio` e `fase88.giorni_da_registrazione`).
-            #    Il riferimento nel messaggio non e' decorazione: senza, non si sa QUALE
-            #    prenotazione andare a riparare a mano.
-            logger.error("HOLD PAGAMENTO NON REGISTRATO per %s: la prenotazione prosegue "
-                         "ma senza il record dei pendenti, quindi un'eventuale "
-                         "cancellazione NON lascera' traccia del rimborso dovuto -> "
-                         "verificare a mano questa prenotazione",
-                         _rif_per_registro(ref), exc_info=True)
+            # ⛔ ERROR, NON WARNING (2026-08-08, PROVA GENERALE): `fase186:263` legge SOLO gli ERROR,
+            # e il riferimento dice QUALE prenotazione guardare. Fino a g11 (1/12) la prenotazione
+            # proseguiva SENZA il record: l'ospite pagava e nessuna strada dei soldi la vedeva
+            # (rimborso, webhook, pulizia degli orfani che libera la stanza pagata). Ora non si fa.
+            logger.error("book | codice: prenotazione_non_registrata | riferimento: %s | messaggio: "
+                         "il record della prenotazione non si scrive: niente prenotazione, stanza "
+                         "liberata e pagina chiusa", _rif_per_registro(ref), exc_info=True)
+            return False
+        return True
 
     @staticmethod
     def _da_versare_host(corpo):
@@ -15271,6 +15332,10 @@ class RouterHTTP:
             if esito == "rifiutata":
                 ogg = "BookinVIP - L'host non ha potuto accettare la tua richiesta"
                 riga = "l'host non ha potuto accettare la tua richiesta"
+            elif esito == "non_registrata":
+                # g11 (1/12): l'host aveva accettato, il guasto e' nostro: non si da' la colpa a lui
+                ogg = "BookinVIP - Non siamo riusciti a confermare la tua richiesta"
+                riga = "per un nostro problema tecnico non siamo riusciti a confermare la tua richiesta"
             else:
                 ogg = "BookinVIP - L'host non ha risposto alla tua richiesta"
                 riga = "l'host non ha risposto entro 24 ore alla tua richiesta"
