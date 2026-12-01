@@ -16142,6 +16142,246 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.assertIsNone(self._pendente(rif)[1].get("blocco_annullato_ts"),
                           "SEGNATO ANNULLATO UN BLOCCO CHE NESSUNO HA ANNULLATO")
 
+    # g11 (1/12): il record della prenotazione (il pendente) non si scrive. MISURATO prima di
+    # riparare (sonda g11 nello scratchpad della sessione 49a17fae): su richiesta l'ospite leggeva
+    # «in_attesa_host», l'host non riceveva niente e i clic dopo avevano «riprova» per tutto il
+    # preventivo; immediata, l'ospite riceveva «confermata» e la pagina, pagava, il webhook
+    # rispondeva 503 a ogni ritentativo e la pulizia degli orfani liberava un'ora dopo la stanza
+    # gia' pagata. Ora: niente prenotazione, stanza liberata, pagina chiusa, 503 onesto.
+    def _g11_guasto_alla_prossima_scrittura(self):
+        pp = self.sis.pagamenti_pendenti
+        vera = pp.registra
+        self.scritture = []
+
+        def rotta(*a, **k):
+            self.scritture.append(a[0] if a else k.get("riferimento"))
+            if len(self.scritture) == 1:
+                raise sqlite3.OperationalError("disk I/O error")
+            return vera(*a, **k)
+        p = mock.patch.object(pp, "registra", side_effect=rotta)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _g11_spie(self):
+        self.effetti = []
+        for nome in ("_avvisa_host_prenotazione", "_avvisa_host_richiesta", "_apri_garanzia",
+                     "_registra_payout"):
+            p = mock.patch.object(self.r, nome,
+                                  side_effect=lambda *a, _n=nome, **k: self.effetti.append(_n))
+            p.start()
+            self.addCleanup(p.stop)
+        for nome in ("_spedisci_email", "_email_provider_spento"):
+            p = mock.patch.object(fase83_server, nome,
+                                  side_effect=lambda *a, _n=nome, **k: self.effetti.append(_n))
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _g11_su_richiesta(self):
+        oggi = datetime.date.today()
+        self.g("POST", "/api/host/pubblica",
+               {"slug": "casa-rich", "titolo": "CR", "citta": "Roma", "paese": "IT",
+                "cin": "IT012034B4ABC1DEFH", "prezzo_notte_cents": 20000, "capacita": 4,
+                "politica_cancellazione": "flessibile", "modalita_prenotazione": "su_richiesta"},
+               self.H)
+        self.g("POST", "/api/host/disponibilita_range",
+               {"alloggio_id": "casa-rich", "da": oggi.isoformat(),
+                "a": (oggi + datetime.timedelta(days=30)).isoformat(), "unita_totali": 1,
+                "prezzo_netto_cents": 20000}, self.H)
+        _s, q = self.g("POST", "/api/concierge/quote",
+                       {"alloggio_id": "casa-rich", "check_in": self.ci, "check_out": self.co,
+                        "party": 2})
+        self.qt = q.get("quote_token")
+        self.assertTrue(self.qt, "PREMESSA: preventivo sull'annuncio su richiesta (%r)" % (q,))
+
+    def _g11_registro_rosso(self, reg):
+        righe = [x for x in reg.records
+                 if x.levelno >= logging.ERROR and "prenotazione_non_registrata" in x.getMessage()]
+        self.assertEqual(1, len(righe), "%r" % ([x.getMessage() for x in reg.records],))
+        self.assertIn(self.qt.split(".")[-1][:24], righe[0].getMessage(),
+                      "la riga rossa senza il riferimento: non si sa quale prenotazione guardare")
+        self.assertIs(sqlite3.OperationalError, (righe[0].exc_info or (None,))[0],
+                      "il guasto dell'archivio senza la sua traccia")
+
+    def test_g11_immediata_senza_il_record_non_c_e_prenotazione_ne_pagina(self):
+        self._g11_guasto_alla_prossima_scrittura()
+        self._g11_spie()
+        idem = self.qt.split(".")[-1]
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, c = self._book()
+        self.assertEqual((503, "prenotazione_non_registrata", None),
+                         (s, c.get("errore"), c.get("payment_url")),
+                         "SENZA IL RECORD l'ospite riceve una prenotazione da pagare (%r)" % (c,))
+        self.assertEqual("rilasciato", self.sis.inventario.stato_blocco(idem),
+                         "la stanza resta tenuta da una prenotazione che non esiste")
+        self.assertEqual(self.create, self.chiuse,
+                         "la pagina di Stripe resta pagabile: soldi senza prenotazione")
+        self.assertEqual([], self.effetti,
+                         "ospite o host avvisati, o garanzia e payout aperti, di una prenotazione "
+                         "che non esiste")
+        self._g11_registro_rosso(reg)
+        s, c = self._book()                  # l'ospite riprova: esce subito, niente «riprova»
+        self.assertEqual((409, "preventivo_scaduto"), (s, c.get("errore")), "%r" % (c,))
+        self.assertEqual(1, len(self.create), "%r" % (self.create,))
+
+    def test_g11_su_richiesta_senza_il_record_l_ospite_non_aspetta_un_host_che_non_sa(self):
+        self._g11_su_richiesta()
+        self._g11_guasto_alla_prossima_scrittura()
+        self._g11_spie()
+        idem = self.qt.split(".")[-1]
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, c = self._book()
+        self.assertEqual((503, "prenotazione_non_registrata"), (s, c.get("errore")),
+                         "SENZA IL RECORD l'ospite legge «richiesta inviata» (%r)" % (c,))
+        self.assertNotEqual("in_attesa_host", c.get("stato"), "%r" % (c,))
+        self.assertEqual("rilasciato", self.sis.inventario.stato_blocco(idem),
+                         "la stanza resta tenuta da una richiesta che nessuno vedra'")
+        self.assertEqual(self.create, self.chiuse, "la pagina del primo clic resta aperta")
+        self.assertEqual([], self.effetti, "%r" % (self.effetti,))
+        self._g11_registro_rosso(reg)
+        s, c = self._book()
+        self.assertEqual((409, "preventivo_scaduto"), (s, c.get("errore")), "%r" % (c,))
+
+    def test_g11_approvazione_senza_il_record_niente_pagina_all_ospite(self):
+        self._g11_su_richiesta()
+        s, c = self._book()
+        rif = c.get("riferimento")
+        self.assertEqual((201, "in_attesa_host"), (s, c.get("stato")), "PREMESSA %r" % (c,))
+        idem = self.qt.split(".")[-1]
+        self._g11_guasto_alla_prossima_scrittura()
+        self._g11_spie()
+        esiti_all_ospite = []
+        p = mock.patch.object(self.r, "_email_esito_richiesta",
+                              side_effect=lambda rec, e: esiti_all_ospite.append(
+                                  (rec.get("riferimento"), e)))
+        p.start()
+        self.addCleanup(p.stop)
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            s, esito = self.r._decidi_richiesta(rif, None, True)
+        self.assertEqual((503, "prenotazione_non_registrata"), (s, esito.get("errore")),
+                         "SENZA IL RECORD l'host approva e l'ospite riceve la pagina (%r)" % (esito,))
+        self.assertEqual("rilasciato", self.sis.inventario.stato_blocco(idem))
+        self.assertIn(self.create[-1], self.chiuse,
+                      "la pagina dell'approvazione resta pagabile (create %r, chiuse %r)"
+                      % (self.create, self.chiuse))
+        self.assertEqual([], self.effetti, "%r" % (self.effetti,))
+        self._g11_registro_rosso(reg)
+        # silent-failure-hunter (1/12): la richiesta e' gia' tolta, quindi l'ospite va avvisato
+        # (aspetterebbe un host che ha gia' deciso) e l'host legge un messaggio per lui
+        self.assertEqual([(rif, "non_registrata")], esiti_all_ospite,
+                         "l'ospite non sa che la sua richiesta e' finita")
+        self.assertIn("l'ospite", esito.get("messaggio", ""), "%r" % (esito,))
+        self.assertNotIn("rifai il preventivo", esito.get("messaggio", ""),
+                         "all'host un messaggio scritto per l'ospite (%r)" % (esito,))
+
+    def test_g11_niente_da_scrivere_non_e_un_guasto(self):
+        # giudice della mutazione (1/12, previsto dal PC): senza pagina, senza archivio o senza
+        # riferimento non c'e' record da scrivere, e la prenotazione va avanti come prima
+        corpo = {"riferimento": "R-g11", "alloggio_id": "casa1", "check_in": self.ci,
+                 "check_out": self.co}
+        self.assertIs(True, self.r._registra_hold(dict(corpo), "casa1", "R-g11", self.ci,
+                                                  self.co, self.qt))          # nessuna pagina
+        con_pagina = dict(corpo, payment_url="https://checkout.stripe.test/cs_x")
+        self.assertIs(True, self.r._registra_hold(dict(con_pagina), "casa1", "", self.ci,
+                                                  self.co, self.qt))          # nessun riferimento
+        with mock.patch.object(self.sis, "pagamenti_pendenti", None):
+            self.assertIs(True, self.r._registra_hold(dict(con_pagina), "casa1", "R-g11",
+                                                      self.ci, self.co, self.qt))
+            self.assertIs(True, self.r._registra_richiesta(dict(corpo), {"quote_token": self.qt}))
+
+    def test_g11_il_link_dell_host_dice_cosa_e_successo(self):
+        # code-review (1/12): dal link firmato il motivo nuovo finiva in «Link non valido»
+        pagina = fase83_server.pagina_azione_html(
+            {"ok": False, "azione": "approva", "motivo": "prenotazione_non_registrata"})
+        self.assertNotIn("Link non valido", pagina)
+        self.assertIn("Approvazione non registrata", pagina)
+        self.assertIn("avvisato", pagina)
+
+    def test_g11_la_mail_all_ospite_dice_il_vero(self):
+        spedite = []
+        rec = {"email": "o@prova.it", "alloggio_id": "casa1", "riferimento": "R-g11",
+               "check_in": self.ci, "check_out": self.co}
+        with mock.patch.object(self.sis, "email_provider", object()), \
+                mock.patch.object(fase83_server, "_spedisci_email",
+                                  side_effect=lambda *a: spedite.append(a)):
+            self.r._email_esito_richiesta(rec, "non_registrata")
+        self.assertEqual(1, len(spedite), "%r" % (spedite,))
+        _ep, a, oggetto, corpo, modello, rif = spedite[0]
+        self.assertEqual(("o@prova.it", "esito_richiesta", "R-g11"), (a, modello, rif))
+        self.assertNotIn("host non", oggetto + corpo,
+                         "la colpa all'host, che aveva accettato (%r)" % (oggetto,))
+        self.assertIn("Nessun addebito", corpo)
+
+    def test_g11_la_stanza_non_liberata_si_dice(self):
+        # silent-failure-hunter (1/12): `rilascia` risponde ok=False SENZA eccezione
+        corpo = {"riferimento": "R-g11", "alloggio_id": "casa1", "check_in": self.ci,
+                 "check_out": self.co}
+        for guasto, motivo in (
+                (dict(return_value=types.SimpleNamespace(ok=False, motivo="blocco_inesistente")),
+                 "blocco_inesistente"),
+                (dict(return_value=None), "ok_falso"),          # nessun esito leggibile
+                (dict(side_effect=sqlite3.OperationalError("database is locked")),
+                 "OperationalError")):
+            with mock.patch.object(self.sis.inventario, "rilascia", **guasto), \
+                    self.assertLogs("core_auto.server", level="INFO") as reg:
+                s, c = self.r._niente_prenotazione({"quote_token": self.qt}, corpo)
+            self.assertEqual((503, "prenotazione_non_registrata"), (s, c.get("errore")))
+            righe = [x for x in reg.records if x.levelno >= logging.ERROR
+                     and "stanza_non_liberata" in x.getMessage() and "R-g11" in x.getMessage()
+                     and "motivo: " + motivo in x.getMessage()]
+            self.assertEqual(1, len(righe), "%r %r" % (guasto, [x.getMessage() for x in reg.records]))
+        with mock.patch.object(self.sis.inventario, "rilascia",
+                               return_value=types.SimpleNamespace(ok=True)), \
+                self.assertLogs("core_auto.server", level="INFO") as reg:
+            logging.getLogger("core_auto.server").info("g11: rilascio riuscito")
+            self.r._niente_prenotazione({"quote_token": self.qt}, corpo)
+        self.assertEqual([], [x.getMessage() for x in reg.records
+                              if "stanza_non_liberata" in x.getMessage()], "falso allarme")
+
+    def test_g11_senza_il_record_il_credito_torna_all_ospite(self):
+        self._g11_guasto_alla_prossima_scrittura()
+        liberati = []
+        negozio = types.SimpleNamespace(consuma=lambda cid, rif: "nuovo",
+                                        libera=lambda cid, rif: liberati.append((cid, rif)))
+        vera = self.sis.concierge.prenota
+
+        def con_credito(dati):
+            r = vera(dati)
+            r.corpo.update({"credito_id": "CR-g11", "sconto_credito_cents": 100})
+            return r
+        with mock.patch.object(self.sis, "credito_usati", negozio), \
+                mock.patch.object(self.sis.concierge, "prenota", side_effect=con_credito):
+            s, c = self._book()
+        self.assertEqual((503, "prenotazione_non_registrata"), (s, c.get("errore")), "%r" % (c,))
+        self.assertEqual([("CR-g11", self.qt.split(".")[-1][:24])], liberati,
+                         "il credito resta bruciato su una prenotazione che non esiste")
+
+    def test_g11_un_archivio_che_rifiuta_il_record_vale_come_non_scritto(self):
+        # `registra` risponde False senza eccezione: il record non c'e' lo stesso
+        with mock.patch.object(self.sis.pagamenti_pendenti, "registra", return_value=False):
+            s, c = self._book()
+        self.assertEqual((503, "prenotazione_non_registrata"), (s, c.get("errore")), "%r" % (c,))
+        self.assertEqual("rilasciato", self.sis.inventario.stato_blocco(self.qt.split(".")[-1]))
+        self._g11_su_richiesta()
+        with mock.patch.object(self.sis.pagamenti_pendenti, "registra", return_value=False):
+            s, c = self._book()
+        self.assertEqual((503, "prenotazione_non_registrata"), (s, c.get("errore")), "%r" % (c,))
+
+    def test_g11_col_record_scritto_tutto_come_prima(self):
+        # ferrea 10: la strada sana non cambia -- pagina data, niente chiuso, niente riga rossa
+        self._g11_spie()
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            logging.getLogger("core_auto.server").info("g11: strada sana")  # assertLogs vuole una riga
+            s, c = self._book()
+        self.assertEqual((201, "in_attesa_pagamento"), (s, c.get("stato")), "%r" % (c,))
+        self.assertTrue(c.get("payment_url"), "%r" % (c,))
+        self.assertEqual([], self.chiuse)
+        self.assertEqual(("in_attesa", "o@prova.it"),
+                         tuple(self._pendente(c["riferimento"])[0][k] for k in ("stato", "email")))
+        self.assertEqual([], [x.getMessage() for x in reg.records
+                              if "prenotazione_non_registrata" in x.getMessage()])
+        for atteso in ("_avvisa_host_prenotazione", "_apri_garanzia", "_registra_payout"):
+            self.assertIn(atteso, self.effetti, "%r" % (self.effetti,))
+
 
 if __name__ == "__main__":
     unittest.main()
