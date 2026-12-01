@@ -124,6 +124,29 @@ def blocco_della_carta(corpo: Any, riferimento: Any = "-") -> Dict[str, Any]:
     return {"pi": pi, "stato": stato, "incassa_dal_ts": fine}
 
 
+def pagamento_tenuto(corpo: Any, riferimento: Any = "-") -> str:
+    """g12 (1/12, «autorizzato»): il pagamento che la prenotazione TIENE gia'. Un blocco sulla carta
+    APERTO e' il pagamento (e' quello che il giro orario incassera'): il webhook lo segna anche
+    quando il salvataggio della sessione non riesce (503, Stripe ritenta), e allora `stripe_pi` e'
+    vuoto o nomina ancora il blocco annullato che ha sostituito (g9). Se no e' `stripe_pi`, e
+    senza `stripe_pi` il blocco finito (annullato o incassato). "" = nessuno. Lo leggono con la
+    STESSA regola il controllo del secondo pagamento (fase83), il confronto `pi_letto` di
+    `salva_stripe_session` e la rilettura del webhook: con due regole diverse un pagamento vero da
+    un'altra pagina passava fra la lettura e il salvataggio e il giro orario incassava anche il
+    blocco (due addebiti). Guardie: test_fase83_server `test_g12_*`, test_fase162_hold_pagamento."""
+    if isinstance(corpo, str):
+        try:
+            corpo = _corpo_salvato(corpo, "pagamento_tenuto", riferimento)
+        except (TypeError, ValueError):
+            corpo = {}
+    if not isinstance(corpo, dict):
+        corpo = {}
+    blocco = blocco_della_carta(corpo)
+    if blocco["stato"] == "aperto":
+        return blocco["pi"]
+    return str(corpo.get("stripe_pi") or "") or blocco["pi"]
+
+
 class _ConnCondivisa:
     def __init__(self, con: sqlite3.Connection) -> None:
         object.__setattr__(self, "_con", con)
@@ -300,8 +323,8 @@ class PagamentiPendenti:
                     return False                      # I9: un corpo rotto non si riscrive
                 if dj.get("stripe_cs") == cs_id and (pi is None or dj.get("stripe_pi") == pi):
                     return True                       # gia' salvato (retry webhook)
-                if pi_letto is not None and str(dj.get("stripe_pi") or "") != pi_letto:
-                    return False                      # g3: un altro ha scritto dopo la lettura
+                if pi_letto is not None and pagamento_tenuto(dj) != pi_letto:
+                    return False                      # g3/g12: un altro ha scritto dopo la lettura
                 dj["stripe_cs"] = cs_id
                 if pi is not None:
                     dj["stripe_pi"] = pi
@@ -392,6 +415,17 @@ class PagamentiPendenti:
                     return False                      # I9: un corpo rotto non si riscrive
                 if pi_atteso is not None and dj.get("blocco_pi") != pi_atteso:
                     return False                      # g9: il segno e' di un blocco superato
+                if "blocco_pi" in nuovi:
+                    # g12 (1/12, «autorizzato»): la prenotazione tiene gia' un ALTRO pagamento (salvato
+                    # da un altro webhook mentre questo decideva, o un blocco ancora aperto). Segnato,
+                    # il blocco lo incasserebbe il giro orario: l'ospite pagherebbe due volte. Non si
+                    # scrive: il webhook risponde 503 e al ritentativo lo vede come secondo pagamento.
+                    # Si scrive se non tiene niente, se tiene questo, o se tiene il blocco ANNULLATO
+                    # che il nuovo sostituisce (g9).
+                    _tenuto, _vecchio = pagamento_tenuto(dj), blocco_della_carta(dj)
+                    if not (_tenuto in ("", nuovi["blocco_pi"])
+                            or (_vecchio["stato"] == "annullato" and _tenuto == _vecchio["pi"])):
+                        return False
                 if (dj.get("blocco_annullato_ts") and not dj.get("blocco_incassato_ts")
                         and dj.get("blocco_pi") != nuovi.get("blocco_pi", dj.get("blocco_pi"))):
                     # g9 (30/11, «autorizzato»): un blocco NUOVO dopo uno ANNULLATO e mai incassato

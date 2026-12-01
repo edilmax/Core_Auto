@@ -11457,9 +11457,16 @@ class RouterHTTP:
             _pi_letto = None
             if isinstance(_gia, dict):
                 try:
-                    _pi_tenuto = str(_leggi_corpo(_gia, "secondo_pagamento").get("stripe_pi")
-                                     or "")
-                    _pi_letto = _pi_tenuto
+                    # g12 (1/12, «autorizzato»): il blocco sulla carta si segna anche quando la
+                    # sessione non si salva (503, Stripe ritenta): senza `stripe_pi` il pagamento
+                    # tenuto e' il blocco, se no un pagamento vero da un'altra pagina diventava
+                    # «il pagamento» mentre il giro orario incassava anche il blocco. La STESSA
+                    # regola la usa il confronto del salvataggio (`pi_letto`) e la rilettura (c):
+                    # con due regole un pagamento passava fra la lettura e il salvataggio.
+                    # Guardia: test_fase83_server, `test_g12_*`.
+                    from fase162_pagamenti_pendenti import pagamento_tenuto
+                    _pi_letto = pagamento_tenuto(_leggi_corpo(_gia, "secondo_pagamento"))
+                    _pi_tenuto = _pi_letto
                 except Exception:
                     # corpo rotto: lo dice col suo nome la strada di sempre (I9, `corpo_illeggibile`,
                     # 503) e `salva_stripe_session` non riscrive un corpo rotto (niente confronto:
@@ -11591,9 +11598,9 @@ class RouterHTTP:
                             if _pi_letto is not None:
                                 try:
                                     _rec_ora = pp_.info(rif)
-                                    _pi_ora = (str(_leggi_corpo(_rec_ora,
-                                                                "secondo_pagamento_riletto")
-                                                   .get("stripe_pi") or "")
+                                    from fase162_pagamenti_pendenti import pagamento_tenuto
+                                    _pi_ora = (pagamento_tenuto(_leggi_corpo(
+                                                   _rec_ora, "secondo_pagamento_riletto"))
                                                if isinstance(_rec_ora, dict) else _pi_letto)
                                 except Exception:
                                     logger.error("webhook | codice: esito_non_applicato | "
@@ -11604,6 +11611,19 @@ class RouterHTTP:
                                                  _rif_per_registro(rif), exc_info=True)
                                     return 503, {"errore": "esito_non_applicato",
                                                  "sottocodice": "lettura_pendente_fallita"}
+                                if (_pi_ora != _pi_letto and _pi_arrivato.startswith("pi_")
+                                        and _pi_ora == _pi_arrivato):
+                                    # g12 (code-review 1/12): e' lo STESSO pagamento, salvato o
+                                    # bloccato da un'altra consegna dello stesso evento nello stesso
+                                    # istante. Non e' un secondo pagamento: niente ERROR (ferrea 10),
+                                    # 503 e al ritentativo il salvataggio lo trova suo.
+                                    logger.warning("webhook | codice: evento_ignorato | sottocodice: "
+                                                   "stesso_pagamento_in_gara | rif: %s | messaggio: "
+                                                   "un'altra consegna dello stesso pagamento l'ha "
+                                                   "scritto mentre questa decideva, rispondo 503 "
+                                                   "perche' Stripe ritenti", _rif_per_registro(rif))
+                                    return 503, {"errore": "esito_non_applicato",
+                                                 "sottocodice": "stesso_pagamento_in_gara"}
                                 if _pi_ora != _pi_letto:
                                     # registro e risposta con la stessa coppia, corta: il secondo
                                     # pagamento e la prenotazione stanno nei 180 caratteri del

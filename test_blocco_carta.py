@@ -1310,12 +1310,15 @@ class TestIRamiDelBloccoCheNessunoEseguiva(_Base):
         """code-review 30/11: senza `stripe_pi` salvato un blocco nuovo puo' prendere il posto di
         uno ancora APERTO. Se il giro, che aveva letto il vecchio, lo incassa davvero, il segno
         d'incasso va scritto lo stesso: rifiutandolo il nuovo resterebbe aperto e il giro dopo
-        lo incasserebbe ancora (l'ospite paga due volte). Resta il difetto di prima g9-v2."""
+        lo incasserebbe ancora (l'ospite paga due volte). g12 (1/12) ha chiuso il difetto di prima
+        g9-v2: il blocco nuovo non prende piu' il posto di uno aperto."""
         rif, _vt, tot = self.prenota("2027-05-18", "2027-05-20")
         _s, _c, pi_a = self.paga_bloccato(rif, tot)
         pp = self.sis.pagamenti_pendenti
-        self.assertTrue(pp.segna_blocco(rif, blocco_pi="pi_g9_b",
-                                        blocco_incassa_dal_ts=int(time.time()) - 60), "PREMESSA")
+        # g12 (1/12, chiude g9-v2): un blocco APERTO non si sostituisce piu'
+        self.assertFalse(pp.segna_blocco(rif, blocco_pi="pi_g9_b",
+                                         blocco_incassa_dal_ts=int(time.time()) - 60),
+                         "UN BLOCCO APERTO E' STATO SOSTITUITO DA UN ALTRO")
         self.stripe.pagamenti["pi_g9_b"] = "requires_capture"
         self.r._incassa_blocco(rif, pi_a)                 # Stripe incassa il vecchio
         self.r._incassa_blocchi(ora_ts=int(time.time()) + 10)
