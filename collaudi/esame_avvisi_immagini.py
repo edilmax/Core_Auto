@@ -130,16 +130,19 @@ ECCEZIONI = {
 # porterebbe file dove load_module e' ammesso). E il contesto fuori dall'immagine: `contesto_nginx` (compose e
 # avvio dell'immagine), voluto da ogni voce con "contesto_nginx".
 _NOMI_VIETATI = ("libexpat", "libxml2", "libxslt", "libexslt", "libgd", "libfontconfig")
+# nginx.conf dell'immagine senza moduli caricati: vale per expat/libxml2 e per openssl (un modulo potrebbe usarle)
+_NGINX_CONF_SENZA_MODULI = (
+    {"file": "etc/nginx/nginx.conf", "esatto": True, "presenti": ("worker_processes",),
+     "simboli_assenti": ("load_module", "modules", "LD_PRELOAD")},
+    {"file": "etc/nginx/nginx.conf", "esatto": True, "fino_a": "\nhttp {", "simboli_assenti": ("include",)},
+)
 _NGINX_NON_LE_CARICA = (
     {"file": "usr/sbin/nginx", "esatto": True, "presenti": ("libssl",), "simboli_assenti": _NOMI_VIETATI},
     {"file": "usr/lib/libssl.so.", "simboli_assenti": _NOMI_VIETATI},
     {"file": "usr/lib/libcrypto.so.", "simboli_assenti": _NOMI_VIETATI},
     {"file": "usr/lib/libpcre2-8.so.", "simboli_assenti": _NOMI_VIETATI},
     {"file": "usr/lib/libz.so.", "simboli_assenti": _NOMI_VIETATI},
-    {"file": "etc/nginx/nginx.conf", "esatto": True, "presenti": ("worker_processes",),
-     "simboli_assenti": ("load_module", "modules", "LD_PRELOAD")},
-    {"file": "etc/nginx/nginx.conf", "esatto": True, "fino_a": "\nhttp {", "simboli_assenti": ("include",)},
-)
+) + _NGINX_CONF_SENZA_MODULI
 ECCEZIONI.update({
     (origine, cve): {"motivo": motivo, "versione": versione, "prove": _NGINX_NON_LE_CARICA,
                      "contesto_nginx": True, "dal": "2026-11-26", "scadenza": "2026-12-26"}
@@ -153,6 +156,36 @@ ECCEZIONI.update({
           "ALPINE-CVE-2026-1757", "ALPINE-CVE-2026-86137", "ALPINE-CVE-2026-86138", "ALPINE-CVE-2026-86139",
           "ALPINE-CVE-2026-86140", "ALPINE-CVE-2026-86141", "ALPINE-CVE-2026-86142", "ALPINE-CVE-2026-86143")))
     for cve in falle})
+
+# 1/12/2026. openssl 3.5.9-r1: due falle (avviso di OpenSSL del 17/11, openssl-library.org/news/secadv/20261117.txt)
+# riparate in Alpine 3.24 con la 3.5.9-r2, pubblicata la mattina del 1/12 (APKINDEX di v3.24/main letto quel giorno);
+# nessuna immagine nginx ufficiale costruita dopo il 25/11 (Docker Hub letto quel giorno: 1.31.10-alpine,
+# mainline-alpine, stable-alpine). Qui libssl e libcrypto nginx le USA: la prova non e' «non le carica» ma «non apre
+# le porte del codice difettoso». CVE-2026-107493: PEM_X509_INFO_read_bio_ex usa memoria liberata SOLO se chi chiama
+# le passa una pila gia' piena, e l'avviso dice che OpenSSL stesso non lo fa (X509_load_cert_crl_file le passa NULL):
+# misurato che nginx, nginx-debug e libssl non nominano PEM_X509_INFO_read* (le tre varianti finiscono tutte li').
+# CVE-2026-124709: memoria che cresce senza limite nel server QUIC DI OPENSSL, che si apre solo con
+# OSSL_QUIC_server_method o SSL_new_listener(_from): nginx non li nomina (il suo QUIC e' suo, con
+# SSL_set_quic_tls_cbs; e la nostra conf.d non ha `listen ... quic`). In tutti e due i casi un modulo dinamico
+# potrebbe aprirle (il modulo acme nomina X509_LOOKUP_file, che passa NULL): per questo anche nginx.conf senza moduli
+# e il contesto fuori dall'immagine. Scadenza corta, apposta: la riparazione c'e' gia' in Alpine, la si aspetta
+# nell'immagine ufficiale di nginx in giorni, non in settimane (OWASP Docker Top 10, D02: immagini nuove, non contenitori
+# rattoppati); arrivata quella, l'impronta si cambia con la fase `nginx` di D17 e queste voci cadono da sole (versione).
+_NGINX_PROGRAMMA_OPENSSL = {"file": "usr/sbin/nginx", "esatto": True, "presenti": ("libssl", "SSL_CTX_new")}
+ECCEZIONI.update({
+    ("openssl", cve): {"motivo": motivo, "versione": "3.5.9-r1", "prove": prove, "contesto_nginx": True,
+                       "dal": "2026-12-01", "scadenza": "2026-12-15"}
+    for cve, motivo, prove in (
+        ("ALPINE-CVE-2026-107493",
+         "PEM_X509_INFO_read_bio_ex sbaglia solo con una pila passata dal chiamante: nginx e libssl non la chiamano",
+         (dict(_NGINX_PROGRAMMA_OPENSSL, simboli_assenti=("PEM_X509_INFO_read",)),
+          {"file": "usr/lib/libssl.so.", "presenti": ("SSL_CTX_new",), "simboli_assenti": ("PEM_X509_INFO_read",)})
+         + _NGINX_CONF_SENZA_MODULI),
+        ("ALPINE-CVE-2026-124709",
+         "la falla e' nel server QUIC di OpenSSL: nginx non lo apre (il suo QUIC e' suo, con SSL_set_quic_tls_cbs)",
+         (dict(_NGINX_PROGRAMMA_OPENSSL, simboli_assenti=("OSSL_QUIC_server_method", "SSL_new_listener")),)
+         + _NGINX_CONF_SENZA_MODULI),
+    )})
 
 NON_GUARDA = (
     "i pacchetti Debian e pip dell'immagine dell'app: il Dockerfile fa `apt-get upgrade` alla "
@@ -171,6 +204,13 @@ NON_GUARDA = (
     "librerie chiedono): un nginx compilato con expat o libxml2 DENTRO non porterebbe quei nomi (le immagini "
     "ufficiali Alpine sono a librerie dinamiche: il programma nomina libz.so e libssl.so); e gli script di "
     "/docker-entrypoint.d/ dell'immagine, che all'avvio possono riscrivere nginx.conf, qui non si leggono",
+    "la prova di openssl (dal 1/12, «nginx non apre le porte del codice difettoso») cerca i NOMI delle porte nel "
+    "programma e in libssl: non segue le chiamate dentro libcrypto. Per la falla dei certificati si appoggia "
+    "all'avviso di OpenSSL («OpenSSL itself does not do this»: nessuna funzione di OpenSSL passa una pila piena), "
+    "non a una misura nostra su libcrypto, che la funzione la contiene per forza. E guarda solo il programma "
+    "nginx: gli altri programmi dell'immagine che usano libssl/libcrypto (apk) non si leggono, perche' nel "
+    "contenitore non girano (misurato il 1/12 con `docker top casavip_nginx`: solo nginx master e worker), ma "
+    "l'esame non lo rimisura",
     "la gravita' non si pesa: qualunque falla con la riparazione pronta e' rossa",
     "le immagini si leggono dal compose e dal Dockerfile di MASTER, non da cio' che gira sul "
     "VPS: se il server restasse indietro rispetto a master, questo esame non lo vede (lo vede "
@@ -903,7 +943,6 @@ def misura():
             righe.append("%s dentro nginx: %d pacchetti d'origine chiesti a OSV (%d riconosciuti "
                          "anche da secdb), %d falle con riparazione, %d senza"
                          % (eco, chiesti, riconosciuti, len(rip), len(senza)))
-            versioni = {o: ve2 for _n, ve2, o in pacchetti}
             righe += ["   senza riparazione (non fa rosso): %s %s %s" % x for x in senza]
             oggi = time.strftime("%Y-%m-%d", time.gmtime())
             for o, ve, i in rip:
@@ -912,9 +951,11 @@ def misura():
                 if regge and ecc.get("contesto_nginx"):
                     regge, perche_c = contesto_nginx(compose, cfg)
                     perche = perche if regge else perche_c
-                if regge and ecc.get("versione") != versioni.get(o):
-                    regge, perche = False, ("vale per %s %s, nell'immagine c'e' %s"
-                                            % (o, ecc.get("versione"), versioni.get(o)))
+                # la versione del pacchetto DELLA FALLA (`ve`), non una per origine: due pacchetti della stessa
+                # origine possono avere versioni diverse, e l'eccezione e' misurata su una sola (1/12/2026)
+                if regge and ecc.get("versione") != ve:
+                    regge, perche = False, ("vale per %s %s, la falla e' sulla %s"
+                                            % (o, ecc.get("versione"), ve))
                 if regge:
                     righe.append("   ECCEZIONE con prova (non fa rosso): %s %s %s -- %s; %s"
                                  % (o, ve, i, ecc["motivo"], perche))
