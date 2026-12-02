@@ -28,7 +28,7 @@ import unittest
 import fase85_pagamenti_stripe as _stripe
 from fase59_concierge import codice_prenotazione
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
-from fase83_server import crea_router, pagina_ricevuta_html, pagina_voucher_html
+from fase83_server import crea_router, pagina_ricevuta_html, pagina_voucher_html, riga_pin_voucher
 from fase86_email import (corpo_cancellazione_html, corpo_esito_controversia_html,
                           corpo_invito_recensione_html,
                           corpo_pagamento_confermato_html, corpo_payout_host_html)
@@ -233,7 +233,10 @@ class TestEmailCiclo(unittest.TestCase):
         _pin = self.sis.firma.pin_checkin(self.rif)
         _v_pre = pagina_voucher_html(self.sis, self.vt, "it")
         self.assertNotIn("/ricevuta/", _v_pre)
-        self.assertNotIn(_pin, _v_pre)                     # PIN reale bloccato pre-pagamento
+        # Il PIN si cerca nella SUA riga (riga_pin_voucher), mai come quattro cifre nude: il 2/12/2026 la CI e'
+        # caduta con un PIN 2029, che stava nel colore #842029 della pagina (giro 46884136862, job copertura).
+        self.assertIn(_pin, riga_pin_voucher(_pin))        # premessa: la forma cercata contiene il PIN
+        self.assertNotIn(riga_pin_voucher(_pin), _v_pre)   # PIN reale bloccato pre-pagamento
         self.assertNotIn("/api/garanzia/", _v_pre)         # nessun tasto controversia pre-pagamento
         self.assertIn("Completa il pagamento", _v_pre)
         self._webhook(self.rif)
@@ -247,7 +250,7 @@ class TestEmailCiclo(unittest.TestCase):
         # ora il voucher offre la ricevuta E sblocca PIN reale + tasti controversia (post-pagamento)
         _v_post = pagina_voucher_html(self.sis, self.vt, "it")
         self.assertIn("/ricevuta/", _v_post)
-        self.assertIn(_pin, _v_post)                       # PIN reale ora presente
+        self.assertIn(riga_pin_voucher(_pin), _v_post)     # PIN reale ora presente, nella sua riga
         self.assertIn("/api/garanzia/", _v_post)           # controversia/segnalazione sbloccata
         # token manomesso/estraneo -> nessuna pagina (mai dati altrui)
         self.assertIsNone(pagina_ricevuta_html(self.sis, "token-farlocco"))
@@ -288,7 +291,7 @@ class TestEmailCiclo(unittest.TestCase):
                                  "il voucher di una cancellata dice ancora «confermata»")
                 self.assertNotIn(ETICHETTE_UI["v_completa_prima"][lg], h,
                                  "il voucher di una cancellata invita a PAGARE")
-                self.assertNotIn(self.sis.firma.pin_checkin(self.rif), h)
+                self.assertNotIn(riga_pin_voucher(self.sis.firma.pin_checkin(self.rif)), h)  # la riga, non le cifre
                 self.assertNotIn("/api/garanzia/", h)
         self.assertIn("Prenotazione cancellata", pagina_voucher_html(self.sis, self.vt, "it"))
 
