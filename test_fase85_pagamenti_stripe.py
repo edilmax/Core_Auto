@@ -1260,5 +1260,225 @@ class TestUnNumeroStortoNonEntraNellIndirizzoDiStripe(unittest.TestCase):
                         "polynomial-redos: " + _NUMERO_DI_STRIPE.pattern)
 
 
+class _StripeCheRisponde:
+    """Ogni chiamata prende la prossima voce del copione: un'eccezione si solleva, un dict si
+    ritorna. Segna indirizzo, corpo e intestazioni di ogni chiamata."""
+
+    def __init__(self, *copione):
+        self.chiamate = []
+        self._copione = list(copione)
+
+    def __call__(self, url, body, headers):
+        self.chiamate.append((url, body, dict(headers)))
+        voce = self._copione.pop(0)
+        if isinstance(voce, BaseException):
+            raise voce
+        return voce
+
+
+class TestG10v6LaPaginaNasceConLaChiaveEUnRitentativo(unittest.TestCase):
+    """g10-v6 (1/12, «autorizzato»): la creazione della pagina di pagamento (POST
+    /v1/checkout/sessions) partiva SENZA `Idempotency-Key` e con un tentativo solo. Dopo un
+    timeout la pagina poteva essere gia' nata su Stripe senza che l'ospite ne avesse
+    l'indirizzo (resta aperta 30 minuti) e l'ospite riceveva un errore. Riparazione come la
+    libreria ufficiale di Stripe (stripe-python `_should_retry`: rete, 409 e 5xx; prima pausa
+    0,5 s) e la pagina delle richieste idempotenti («Retries with the same key return the saved
+    response»; «V4 UUIDs»; mai dati personali nella chiave): una chiave nuova per ogni pagina e
+    UN ritentativo con la stessa chiave e lo stesso corpo, solo se l'esito e' sconosciuto."""
+
+    PAGINA = {"url": "https://checkout.stripe.com/c/pay/cs_test_g10v6", "id": "cs_test_g10v6"}
+
+    def setUp(self):
+        from unittest import mock
+        self.pause = []
+        # solo l'orologio di fase85 (code-review: un `time.sleep` di tutto il processo prendeva
+        # anche le pause degli altri fili)
+        orologio = mock.Mock(sleep=mock.Mock(side_effect=self.pause.append))
+        attesa = mock.patch.object(_f85, "time", orologio, create=True)
+        attesa.start()
+        self.addCleanup(attesa.stop)
+
+    def _crea(self, quale, fetch):
+        p = ProviderStripe("sk_test_x", "o", "k", fetch=fetch)
+        return p.crea_sessione(DATI) if quale == "totale" else p.crea_sessione_anticipo(ANT)
+
+    def test_ogni_pagina_nasce_con_la_sua_chiave_senza_dati_dell_ospite(self):
+        for quale in ("totale", "anticipo"):
+            with self.subTest(pagina=quale):
+                f = _StripeCheRisponde(dict(self.PAGINA), dict(self.PAGINA))
+                self._crea(quale, f)
+                self._crea(quale, f)
+                chiavi = [h.get("Idempotency-Key") for _u, _b, h in f.chiamate]
+                self.assertTrue(all(isinstance(k, str) and len(k) >= 32 for k in chiavi),
+                                "pagina creata senza chiave anti-doppione: %r" % chiavi)
+                self.assertLessEqual(max(len(k) for k in chiavi), 255)
+                self.assertNotEqual(chiavi[0], chiavi[1],
+                                    "due pagine diverse con la STESSA chiave: Stripe ridarebbe "
+                                    "la prima anche al secondo ospite")
+                for k in chiavi:
+                    for personale in ("g@x.it", "ABC123", "PS777"):
+                        self.assertNotIn(personale, k)
+
+    def test_dopo_un_esito_sconosciuto_si_ritenta_una_volta_con_la_stessa_chiave(self):
+        for quale in ("totale", "anticipo"):
+            for guasto in (TimeoutError("timed out"), ConnectionError("reset"),
+                           _ErroreHttp(500), _ErroreHttp(503), _ErroreHttp(409),
+                           json.JSONDecodeError("risposta troncata", "", 0)):
+                with self.subTest(pagina=quale, guasto=guasto):
+                    self.pause.clear()
+                    f = _StripeCheRisponde(guasto, dict(self.PAGINA))
+                    with self.assertLogs("core_auto.pagamenti_stripe", level="WARNING") as reg:
+                        esito = self._crea(quale, f)
+                    self.assertEqual(esito, self.PAGINA,
+                                     "%r: la pagina gia' nata non arriva all'ospite" % guasto)
+                    self.assertEqual(len(f.chiamate), 2)
+                    (u1, b1, h1), (u2, b2, h2) = f.chiamate
+                    self.assertEqual((u1, b1, h1), (u2, b2, h2),
+                                     "il ritentativo deve essere IDENTICO: stessa chiave, stesso "
+                                     "corpo (scadenza compresa), o Stripe lo rifiuta o ne fa due")
+                    self.assertEqual(self.pause, [0.5])
+                    self.assertIn("pagina_ritentata", reg.output[0])
+                    # code-review: se anche il ritentativo si perde, la pagina forse nata si
+                    # ritrova su Stripe solo dalla chiave (registro delle richieste)
+                    self.assertIn(h1["Idempotency-Key"], reg.output[0])
+
+    def test_quando_stripe_dice_di_non_ritentare_non_si_ritenta(self):
+        """code-review (1/12): Stripe salva anche un 500 se l'esecuzione e' cominciata, e la stessa
+        chiave ridarebbe lo stesso 500; in quel caso lo dice con `Stripe-Should-Retry: false`, e la
+        libreria ufficiale (`_should_retry`) segue l'intestazione prima del codice. Con `true` si
+        ritenta anche un codice che da solo non si ritenterebbe."""
+        class _ConIntestazione(_ErroreHttp):
+            def __init__(self, code, valore):
+                super().__init__(code)
+                import email.message
+                self.headers = email.message.Message()
+                self.headers["stripe-should-retry"] = valore     # minuscole: come arriva
+        for quale in ("totale", "anticipo"):
+            with self.subTest(pagina=quale, intestazione="false"):
+                self.pause.clear()
+                f = _StripeCheRisponde(_ConIntestazione(500, "false"), dict(self.PAGINA))
+                with self.assertLogs("core_auto.pagamenti_stripe", level="WARNING"):
+                    self.assertIsNone(self._crea(quale, f))
+                self.assertEqual((len(f.chiamate), self.pause), (1, []))
+            with self.subTest(pagina=quale, intestazione="true"):
+                self.pause.clear()
+                f = _StripeCheRisponde(_ConIntestazione(400, "true"), dict(self.PAGINA))
+                with self.assertLogs("core_auto.pagamenti_stripe", level="WARNING"):
+                    self.assertEqual(self._crea(quale, f), self.PAGINA)
+                self.assertEqual((len(f.chiamate), self.pause), (2, [0.5]))
+
+    def test_un_rifiuto_certo_non_si_ritenta(self):
+        for quale in ("totale", "anticipo"):
+            for codice in (400, 401, 402, 403, 404, 429):
+                with self.subTest(pagina=quale, codice=codice):
+                    self.pause.clear()
+                    f = _StripeCheRisponde(_ErroreHttp(codice), dict(self.PAGINA))
+                    with self.assertLogs("core_auto.pagamenti_stripe", level="WARNING"):
+                        self.assertIsNone(self._crea(quale, f))
+                    self.assertEqual((len(f.chiamate), self.pause), (1, []))
+
+    def test_una_risposta_senza_pagina_non_si_ritenta(self):
+        for quale in ("totale", "anticipo"):
+            with self.subTest(pagina=quale):
+                f = _StripeCheRisponde({"error": {"code": "x"}}, dict(self.PAGINA))
+                self.assertIsNone(self._crea(quale, f))
+                self.assertEqual((len(f.chiamate), self.pause), (1, []))
+
+    def test_si_ritenta_una_volta_sola(self):
+        for quale in ("totale", "anticipo"):
+            with self.subTest(pagina=quale):
+                self.pause.clear()
+                f = _StripeCheRisponde(TimeoutError("1"), TimeoutError("2"), dict(self.PAGINA))
+                with self.assertLogs("core_auto.pagamenti_stripe", level="WARNING") as reg:
+                    self.assertIsNone(self._crea(quale, f))
+                self.assertEqual((len(f.chiamate), self.pause), (2, [0.5]))
+                self.assertEqual([r.levelname for r in reg.records], ["WARNING", "WARNING"],
+                                 reg.output)
+                self.assertIsInstance(reg.records[-1].exc_info[1], TimeoutError)
+                self.assertEqual(str(reg.records[-1].exc_info[1]), "2",
+                                 "nel registro deve finire il guasto del RITENTATIVO")
+
+    def test_i_due_tentativi_stanno_dentro_l_attesa_di_nginx(self):
+        """silent-failure-hunter (1/12): con l'attesa di sempre (15 s) due tentativi fanno fino a
+        30,5 s, oltre i 30 di `proxy_read_timeout`: nginx dava l'errore all'ospite mentre il server
+        poteva ancora creare la pagina e tenere la stanza. Il conto vero della richiesta: la
+        rilettura del calendario prima della conferma (fase203, un feed) + due tentativi + la
+        pausa. Il valore di ogni tentativo e' una DECISIONE (10 s, Stripe crea una pagina in
+        pochi decimi): cambiarlo deve passare di qui."""
+        import os
+        import re
+        from fase203_ical_orologio import TIMEOUT_CONFERMA_SEC
+        attese = []
+        for nome in ("nginx.casavip.conf", "nginx.casavip.ssl.conf"):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy", nome),
+                      encoding="utf-8") as f:
+                attese += [int(s) for s in re.findall(r"proxy_read_timeout\s+(\d+)s;", f.read())]
+        self.assertTrue(attese, "nessun proxy_read_timeout letto: la misura non vale")
+        self.assertEqual(_f85.ATTESA_PAGINA_SECONDI, 10)
+        conto = (TIMEOUT_CONFERMA_SEC + 2 * _f85.ATTESA_PAGINA_SECONDI
+                 + _f85._PAUSA_PRIMA_DEL_RITENTATIVO)
+        self.assertLess(conto, min(attese))
+
+    def test_la_pagina_vera_aspetta_il_suo_tempo_le_altre_chiamate_il_solito(self):
+        """La chiamata VERA a Stripe: solo la creazione della pagina (POST all'indirizzo esatto
+        delle pagine) aspetta ATTESA_PAGINA_SECONDI; chiudere, rileggere e ogni altra chiamata
+        restano a 15 s."""
+        from unittest import mock
+        attese = []
+
+        class _Risposta:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def urlopen(req, timeout):
+            attese.append((req.full_url, req.get_method(), timeout))
+            return _Risposta()
+
+        # Una copia FRESCA del modulo, letta dal file: 15 file di prove lasciano un finto al
+        # posto di `ProviderStripe._fetch_reale` (2/12, giro delle prove vicine: qui arrivava il
+        # finto e la lista restava vuota), e questa prova deve guardare quello vero.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_f85_copia_fresca", _f85.__file__)
+        copia = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(copia)
+        vero = copia.ProviderStripe._fetch_reale
+        url = _f85.STRIPE_URL
+        with mock.patch("urllib.request.urlopen", urlopen):
+            vero(url, b"a=1", {})
+            vero(url + "/cs_1/expire", b"a=1", {})
+            vero(url + "/cs_1", None, {})
+            vero(url, None, {})
+            vero("https://api.stripe.com/v1/refunds", b"a=1", {})
+        self.assertEqual(attese, [
+            (url, "POST", _f85.ATTESA_PAGINA_SECONDI),
+            (url + "/cs_1/expire", "POST", 15),
+            (url + "/cs_1", "GET", 15),
+            (url, "GET", 15),
+            ("https://api.stripe.com/v1/refunds", "POST", 15)])
+
+    def test_un_finto_stripe_a_tre_argomenti_continua_a_funzionare(self):
+        """2/12, giro delle prove vicine: la prima versione della riparazione passava `attesa=`
+        a `_fetch_reale`, e le prove di altri file che lo sostituiscono con un finto a TRE
+        argomenti (url, corpo, intestazioni) diventavano rosse a centinaia («unexpected keyword
+        argument 'attesa'»): la pagina non nasceva e la prenotazione era rifiutata. La firma di
+        `_fetch_reale` resta quella di sempre."""
+        from unittest import mock
+        for quale in ("totale", "anticipo"):
+            with self.subTest(pagina=quale):
+                finto = _StripeCheRisponde(dict(self.PAGINA))
+                with mock.patch.object(ProviderStripe, "_fetch_reale", staticmethod(finto)):
+                    p = ProviderStripe("sk_test_x", "o", "k")
+                    esito = (p.crea_sessione(DATI) if quale == "totale"
+                             else p.crea_sessione_anticipo(ANT))
+                self.assertEqual(esito, self.PAGINA)
+                self.assertEqual(len(finto.chiamate), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

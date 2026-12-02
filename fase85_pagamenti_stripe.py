@@ -29,9 +29,20 @@ import datetime
 import json
 import logging
 import re
+import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("core_auto.pagamenti_stripe")
+
+# g10-v6: la pausa prima dell'UNICO ritentativo della creazione di una pagina, la stessa della
+# libreria ufficiale di Stripe (stripe-python, `HTTPClient.INITIAL_DELAY`).
+_PAUSA_PRIMA_DEL_RITENTATIVO = 0.5
+# g10-v6: quanto aspetta OGNI tentativo di creare una pagina (le altre chiamate: 15 s). Il conto:
+# rilettura del calendario prima della conferma (fase203, 5 s) + due tentativi + la pausa = 25,5 s,
+# sotto i 30 s di `proxy_read_timeout` di nginx. Lo tiene la prova
+# `test_i_due_tentativi_stanno_dentro_l_attesa_di_nginx`.
+ATTESA_PAGINA_SECONDI = 10
 
 # ⛔ IL BLOCCO SULLA CARTA (consegne 19, 2026-09-28, «autorizzato» del fondatore). Il link chiede
 # a Stripe di AUTORIZZARE la carta senza incassare quando le 48 ore di ripensamento possono
@@ -245,10 +256,7 @@ class ProviderStripe:
             if isinstance(email, str) and "@" in email:
                 params.append(("customer_email", email))
             from urllib.parse import urlencode
-            body = urlencode(params).encode("utf-8")
-            headers = {"Authorization": "Bearer " + self._key,
-                       "Content-Type": "application/x-www-form-urlencoded"}
-            resp = self._fetch(STRIPE_URL, body, headers)
+            resp = self._crea_pagina(urlencode(params).encode("utf-8"))
             url = resp.get("url") if isinstance(resp, dict) else None
             if not (isinstance(url, str) and url):
                 return None
@@ -258,6 +266,45 @@ class ProviderStripe:
             logger.warning("Stripe: creazione link fallita (ISOLATA -> None)",
                            exc_info=True)
             return None
+
+    def _crea_pagina(self, body: bytes) -> Any:
+        """g10-v6 (1/12): crea la pagina di pagamento con una CHIAVE ANTI-DOPPIONE nuova
+        (`Idempotency-Key`, uuid4 senza dati dell'ospite) e, se l'esito e' SCONOSCIUTO (rete,
+        risposta illeggibile, 409, 5xx: `_esito_sconosciuto`), la richiede UNA volta con la stessa
+        chiave e lo stesso corpo: se la prima era nata, Stripe ridà QUELLA (docs.stripe.com/api/
+        idempotent_requests: «Retries with the same key return the saved response»), e l'ospite
+        riceve la pagina invece di un errore. Prima, con un tentativo solo e senza chiave, la pagina
+        nata durante un timeout restava aperta senza che nessuno ne avesse l'indirizzo. Un rifiuto
+        certo (4xx tranne 409) non si ritenta: ripetuto, sarebbe rifiutato uguale. Prima del codice
+        decide l'intestazione `Stripe-Should-Retry` di Stripe, se c'e' (un 500 salvato con la
+        chiave torna uguale: Stripe lo dice con `false`). Il guasto del ritentativo sale a chi
+        chiama, che lo scrive e ritorna None come prima; la chiave sta nel WARNING, perche' una
+        pagina forse nata si ritrova su Stripe solo da quella. Le regole sono quelle della
+        libreria ufficiale (stripe-python `_should_retry`), con la sua prima pausa. Ogni tentativo
+        aspetta al massimo ATTESA_PAGINA_SECONDI (vedi il conto la' sopra). Misurato su Stripe di
+        prova il 1/12: la stessa chiave col corpo identico ridà la stessa pagina
+        (`Idempotent-Replayed: true`), un corpo diverso e' rifiutato (`idempotency_error`), e una
+        scadenza fino a 60 s sotto i 30 minuti e' accettata (120 s no): il corpo del ritentativo,
+        con la scadenza calcolata prima del primo tentativo, resta valido."""
+        chiave = "pagina-" + uuid.uuid4().hex
+        headers = {"Authorization": "Bearer " + self._key,
+                   "Content-Type": "application/x-www-form-urlencoded",
+                   "Idempotency-Key": chiave}
+        try:
+            return self._fetch(STRIPE_URL, body, headers)
+        except Exception as exc:
+            try:
+                consiglio = str(exc.headers.get("Stripe-Should-Retry") or "")  # type: ignore[attr-defined]
+            except Exception:
+                consiglio = ""
+            if consiglio == "false" or (consiglio != "true" and not _esito_sconosciuto(exc)):
+                raise
+            logger.warning("Stripe | codice: pagina_ritentata | chiave: %s | messaggio: creazione "
+                           "della pagina di pagamento senza esito, la richiedo UNA volta con la "
+                           "stessa chiave -> %s", chiave,
+                           _motivo_errore(exc).replace("\r", "\\r").replace("\n", "\\n"))
+        time.sleep(_PAUSA_PRIMA_DEL_RITENTATIVO)
+        return self._fetch(STRIPE_URL, body, headers)
 
     def chiudi_sessione(self, sessione: Any) -> Dict[str, Any]:
         """PIANO DEI 2 MINUTI, pezzo 3 (11/11): chiude la pagina di pagamento (POST .../expire)
@@ -788,10 +835,7 @@ class ProviderStripe:
             if isinstance(email, str) and "@" in email:
                 params.append(("customer_email", email))
             from urllib.parse import urlencode
-            body = urlencode(params).encode("utf-8")
-            headers = {"Authorization": "Bearer " + self._key,
-                       "Content-Type": "application/x-www-form-urlencoded"}
-            resp = self._fetch(STRIPE_URL, body, headers)
+            resp = self._crea_pagina(urlencode(params).encode("utf-8"))
             url = resp.get("url") if isinstance(resp, dict) else None
             if not (isinstance(url, str) and url):
                 return None
@@ -806,12 +850,16 @@ class ProviderStripe:
     def _fetch_reale(url: str, body: Optional[bytes],
                      headers: Dict[str, str]) -> Dict[str, Any]:  # pragma: no cover
         import urllib.request
+        # g10-v6: la creazione di una pagina (POST all'indirizzo esatto delle pagine) aspetta
+        # ATTESA_PAGINA_SECONDI, tutto il resto 15 s. Si sceglie QUI dall'indirizzo e non con un
+        # argomento in piu': le prove sostituiscono `_fetch_reale` con finti a tre argomenti.
+        attesa = ATTESA_PAGINA_SECONDI if (body and url == STRIPE_URL) else 15
         # Il metodo lo decide il CORPO, non il chiamante: con un corpo si scrive (POST), senza
         # si legge (GET). Serve a `rimborsi_di`, che INTERROGA Stripe invece di muovere denaro.
         # Cablarlo a POST manderebbe una scrittura vuota all'elenco dei rimborsi.
         req = urllib.request.Request(url, data=body, headers=headers,
                                      method=("POST" if body else "GET"))
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=attesa) as r:
             return json.loads(r.read())
 
 
