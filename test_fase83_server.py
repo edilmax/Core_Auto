@@ -9407,10 +9407,12 @@ class TestF1LHostCheCancellaDecideSullaPrenotazioneDiAdesso(_BancoDeiSoldiDelSer
     """Pacco 4, parte B, F1 (revisione differenziale del pacco 3, 29/10): `_host_cancella` legge
     la prenotazione FUORI da `_BONIFICI_LOCK`, e `_host_cancella_sotto_chiave` decide con quella
     lettura (pagata o no, la penale, il CAS) dopo l'attesa del lucchetto, che il pacco 3 tiene
-    anche durante le chiamate a Stripe. Il pagamento dell'ospite (`conferma` nel webhook) non
-    prende il lucchetto: se arriva nel mezzo, la prenotazione diventa 'cancellata_host' come se
-    l'ospite non avesse pagato. Niente riga di rimborso, niente penale, nessun ERROR: l'ospite
-    perde quello che ha pagato. Le prove fanno arrivare il pagamento nel punto della gara (D19)."""
+    anche durante le chiamate a Stripe. Il pagamento dell'ospite (`conferma` nel webhook) allora
+    non prendeva il lucchetto: se arrivava nel mezzo, la prenotazione diventava 'cancellata_host'
+    come se l'ospite non avesse pagato. Niente riga di rimborso, niente penale, nessun ERROR:
+    l'ospite perdeva quello che aveva pagato. Dal g3-v2 (2/12) il webhook lo prende; la
+    rilettura sotto il lucchetto resta come seconda rete, e queste prove la sorvegliano facendo
+    arrivare il pagamento nel punto della gara senza passare dal webhook (D19)."""
 
     def _da_pagare(self, slug):
         self.pubblica(slug)

@@ -9124,7 +9124,8 @@ class RouterHTTP:
         `_BONIFICI_LOCK`."""
         # F1 (pacco 4, parte B, 29/10): la prenotazione si RILEGGE qui, sotto il lucchetto. Quella
         # di `_host_cancella` e' vecchia di tutta l'attesa del lucchetto (tenuto anche durante le
-        # chiamate a Stripe), e il pagamento dell'ospite (`conferma`) il lucchetto non lo prende:
+        # chiamate a Stripe), e il pagamento dell'ospite (`conferma`) allora il lucchetto non lo
+        # prendeva (dal g3-v2, 2/12, il webhook lo prende: questa rilettura resta seconda rete):
         # con la lettura vecchia una prenotazione appena pagata si cancellava come non pagata,
         # senza rimborso e senza penale. Guardia: `TestF1LHostCheCancellaDecideSullaPrenotazioneDiAdesso`.
         rec = pp.info(ref)
@@ -11699,7 +11700,12 @@ class RouterHTTP:
             #    (archivio bloccato, disco pieno) e i conti sono rimasti vuoti. Prima si
             #    rispondeva 200 lo stesso, cioe' «gestito, non rimandarlo»: il cliente aveva
             #    pagato e Stripe non l'avrebbe MAI piu' riproposto (2026-09-14).
-            if self._conferma_pagamento(rif) is False:
+            # g3-v2 (2/12): sotto `_BONIFICI_LOCK`, come la cancellazione dell'host e il rimborso
+            # dell'admin. Fuori, chiudevano fra il CAS e incasso/commissione: lo storno trovava il
+            # libro vuoto e la commissione restava nostra. Guardia: `TestG3v2IlPagamentoNonFinisce...`
+            with _BONIFICI_LOCK:
+                _confermato = self._conferma_pagamento(rif)
+            if _confermato is False:
                 esito_perso = "conferma_pagamento_fallita"
         elif tipo == "charge.dispute.created":
             esito_perso = self._contestazione_carta((dati or {}).get("object", {}) or {})

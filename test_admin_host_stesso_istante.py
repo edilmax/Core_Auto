@@ -327,5 +327,129 @@ class TestAdminHostStessoIstante(unittest.TestCase):
         self._controlli_soldi_zero("scenario C")
 
 
+class TestG3v2IlPagamentoNonFiniscePrimaDellaCancellazione(unittest.TestCase):
+    """g3-v2 (2/12): il webhook del pagamento contro la cancellazione dell'host e il rimborso
+    dell'admin. Il CAS di fase162 mette in fila gli STATI, ma i passi del webhook DOPO il CAS
+    (incasso e commissione nel libro, email) giravano senza `_BONIFICI_LOCK`, che le altre due
+    strade tengono. Misurato sul codice di 375365b: se l'host o l'admin chiudevano nell'attimo
+    fra il CAS e quei passi, lo storno trovava il libro vuoto e non stornava niente, poi il
+    webhook scriveva incasso e commissione: il libro teneva come nostra la commissione di una
+    prenotazione rimborsata per intero (niente `storno_commissione`, niente `debito_all_ospite`).
+    """
+    # gli attrezzi della classe sopra, senza rieseguirne le prove
+    _sistema = TestAdminHostStessoIstante._sistema
+    tearDown = TestAdminHostStessoIstante.tearDown
+    g = TestAdminHostStessoIstante.g
+    _book = TestAdminHostStessoIstante._book
+    _paga = TestAdminHostStessoIstante._paga
+    _corpo = TestAdminHostStessoIstante._corpo
+    _libere_contate_a_mano = TestAdminHostStessoIstante._libere_contate_a_mano
+    _controlli_soldi_zero = TestAdminHostStessoIstante._controlli_soldi_zero
+
+    def _altra(self, chi, rif):
+        if chi == "host":
+            return self.g("POST", "/api/host/cancella",
+                          {"riferimento": rif, "host_id": "demo"}, HK)[0]
+        idem = (self.sis.pagamenti_pendenti.info(rif) or {}).get("idem_key") or ""
+        return self.g("POST", "/api/admin/rimborso",
+                      {"alloggio_id": "hotel", "check_in": CHECK_IN,
+                       "check_out": CHECK_OUT, "idem_key": idem}, AK)[0]
+
+    def _libro_chiuso(self, rif, chi):
+        """Una prenotazione PAGATA e poi chiusa del tutto: la commissione scritta e' stornata
+        per intero e il dovuto all'host passa all'ospite, come quando i due gesti vanno in fila."""
+        stato, _ = self._corpo(rif)
+        self.assertEqual(stato, "cancellata_host" if chi == "host" else "rimborsato", rif)
+        somma = {}
+        for m in self.sis.finanza.movimenti(rif):
+            somma[m.get("tipo")] = somma.get(m.get("tipo"), 0) + int(m.get("importo_cents") or 0)
+        self.assertGreater(somma.get("incasso", 0), 0, f"{rif}: pagamento mai scritto {somma}")
+        self.assertEqual(somma.get("rimborso", 0), somma.get("incasso", 0),
+                         f"{rif}: l'ospite riprende tutto {somma}")
+        self.assertEqual(somma.get("storno_commissione", 0), somma.get("commissione", 0),
+                         f"{rif}: commissione tenuta su una prenotazione rimborsata {somma}")
+        self.assertEqual(somma.get("debito_all_ospite", 0),
+                         somma.get("incasso", 0) - somma.get("commissione", 0),
+                         f"{rif}: il dovuto all'host non e' passato all'ospite {somma}")
+
+    def _trappola(self, chi):
+        """L'altra mano parte ESATTAMENTE dopo il CAS 'pagato' del webhook."""
+        self._sistema(unita=3)
+        rif = self._book()
+        pp = self.sis.pagamenti_pendenti
+        vera, esiti, fili = pp.conferma, {}, []
+
+        def conferma_con_trappola(r):
+            rec = vera(r)
+            if r == rif and not fili:
+                t = threading.Thread(target=lambda: esiti.__setitem__(chi, self._altra(chi, rif)))
+                fili.append(t)
+                t.start()
+                # senza lucchetto l'altra mano finisce qui dentro (misurato: ~0,1 s); col
+                # lucchetto aspetta il webhook, e questa attesa scade a vuoto
+                t.join(5.0)
+            return rec
+        pp.conferma = conferma_con_trappola
+        try:
+            self.assertEqual(self._paga(rif), 200)
+        finally:
+            pp.conferma = vera
+        self.assertEqual(len(fili), 1, "premessa: la trappola dopo il CAS non e' scattata")
+        fili[0].join(30)
+        self.assertEqual(esiti.get(chi), 200, f"{chi}: {esiti}")
+        self._libro_chiuso(rif, chi)
+        self._controlli_soldi_zero("g3-v2 trappola " + chi)
+
+    def test_host_cancella_fra_il_cas_e_i_passi_del_pagamento(self):
+        self._trappola("host")
+
+    def test_admin_rimborsa_fra_il_cas_e_i_passi_del_pagamento(self):
+        self._trappola("admin")
+
+    def test_barriera_pagamento_contro_host_e_admin(self):
+        N = 24
+        self._sistema(unita=N)
+        rifs = [self._book() for _ in range(N)]
+        self.assertNotIn(None, rifs)
+        via = threading.Barrier(2 * N)
+        errori = []
+
+        def paga(rif):
+            try:
+                via.wait()
+                self.assertLess(self._paga(rif), 500)
+            except Exception as e:
+                errori.append(repr(e))
+
+        def altra(chi, rif):
+            try:
+                via.wait()
+                self.assertLess(self._altra(chi, rif), 500)
+            except Exception as e:
+                errori.append(repr(e))
+        chi_di = {rif: ("host" if i % 2 else "admin") for i, rif in enumerate(rifs)}
+        ths = [threading.Thread(target=paga, args=(r,)) for r in rifs]
+        ths += [threading.Thread(target=altra, args=(chi_di[r], r)) for r in rifs]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join(timeout=180)
+        self.assertFalse(any(t.is_alive() for t in ths), "un filo e' rimasto appeso")
+        self.assertEqual(errori, [])
+        for rif in rifs:
+            # chi ha chiuso PRIMA del pagamento non ha incasso: il pagamento arrivato dopo non si
+            # conferma e nessuna commissione nasce
+            tipi = [m.get("tipo") for m in self.sis.finanza.movimenti(rif)]
+            if "incasso" in tipi:
+                self._libro_chiuso(rif, chi_di[rif])
+            else:
+                self.assertIn(self._corpo(rif)[0], ("cancellata_host", "rimborsato"), rif)
+                self.assertNotIn("commissione", tipi, f"{rif}: commissione senza incasso {tipi}")
+                self.assertIn("rimborso", tipi, f"{rif}: pagato dopo la chiusura, rimborso "
+                                                f"dovuto non scritto {tipi}")
+        self.assertEqual(self._libere_contate_a_mano(N + 3), N)
+        self._controlli_soldi_zero("g3-v2 barriera")
+
+
 if __name__ == "__main__":
     unittest.main()
