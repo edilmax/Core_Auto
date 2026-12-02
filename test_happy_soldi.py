@@ -61,7 +61,7 @@ import unittest
 
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
-from fase83_server import crea_router, pagina_voucher_html
+from fase83_server import crea_router, pagina_voucher_html, riga_pin_voucher
 from fase87_stripe_webhook import firma_di_test
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
 from test_fase160_escrow_garanzia import nella_finestra
@@ -388,10 +388,11 @@ class TestCamminoSoldi(_BaseSoldi):
         pin = self.sis.firma.pin_checkin(rif)
         self.assertTrue(pin)
         prima = pagina_voucher_html(self.sis, vt, "it") or ""
-        self.assertNotIn(pin, prima, "PIN visibile PRIMA del pagamento")
+        # il PIN si cerca nella sua riga, non come quattro cifre nude (un colore della pagina puo' contenerle)
+        self.assertNotIn(riga_pin_voucher(pin), prima, "PIN visibile PRIMA del pagamento")
         self.assertEqual(self.paga(rif)[0], 200)
         dopo = pagina_voucher_html(self.sis, vt, "it") or ""
-        self.assertIn(pin, dopo, "PIN assente DOPO il pagamento")
+        self.assertIn(riga_pin_voucher(pin), dopo, "PIN assente DOPO il pagamento")
 
     def test_checkin_bloccato_prima_del_pagamento(self):
         """POST /api/checkin/pre_registra -> 409 finche' il pagamento non e' confermato."""

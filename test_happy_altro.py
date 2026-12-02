@@ -802,7 +802,8 @@ class TestHappyAltroHTTP(unittest.TestCase):
         self.assertIn("Prenotazione confermata", b)
         self.assertIn(codice_prenotazione(self.rif_pagato), b)
         # VALORE VERO: pagata -> il PIN di check-in e' sbloccato sulla pagina
-        self.assertIn(self.sis.firma.pin_checkin(self.rif_pagato), b)
+        # nella SUA riga: quattro cifre nude potrebbero stare in un colore o in una data e passare per caso
+        self.assertIn(fase83_server.riga_pin_voucher(self.sis.firma.pin_checkin(self.rif_pagato)), b)
         self.assertIn("/ricevuta/", b)          # e il link alla ricevuta compare solo se pagata
 
     def test_pagina_ricevuta(self):
@@ -823,7 +824,8 @@ class TestHappyAltroHTTP(unittest.TestCase):
         # il voucher pre-pagamento invece esiste, ma senza PIN (non si entra senza pagare)
         s, _hd, bv = self.req("GET", "/voucher/" + quote(self.voucher_non_pagato) + "?lang=it")
         self.assertEqual(s, 200)
-        self.assertNotIn(self.sis.firma.pin_checkin(self.rif_non_pagato), bv)
+        # il PIN si cerca nella sua riga, non come quattro cifre nude (un colore della pagina puo' contenerle)
+        self.assertNotIn(fase83_server.riga_pin_voucher(self.sis.firma.pin_checkin(self.rif_non_pagato)), bv)
 
     def test_pagina_recensione_prima_del_soggiorno(self):
         """Soggiorno non ancora concluso: la pagina esiste (200) e dice la verita' —
