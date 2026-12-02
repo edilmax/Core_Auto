@@ -232,6 +232,34 @@ ECCEZIONI.update({
          + _NGINX_CONF_SENZA_MODULI),
     )})
 
+# 2/12/2026 (nginx-r3). Il giro 46884584282 su 3e26b10 era rosso solo per due falle nuove, riparate in Alpine 3.24 con
+# busybox 1.37.0-r32 e openssl 3.5.10-r0 (APKINDEX di v3.24/main letto quel giorno); Docker Hub letto quel giorno: la
+# 1.31.10-alpine ripubblicata il 25/11 e' la stessa immagine amd64 della nostra (54845972, creata il 23/11), nessuna
+# immagine nginx alpine piu' nuova. Testo intero degli avvisi letto da OSV quel giorno, misure sugli strati della
+# nostra impronta (aceb952b, amd64):
+# CVE-2026-140044: il servizio httpd di BusyBox avviato da openrc (pacchetto busybox-extras-openrc) serve file come
+# root. Nell'immagine non ci sono busybox-extras, busybox-extras-openrc ne' openrc (il db di apk ha 72 pacchetti, di
+# busybox solo busybox e busybox-binsh), e il programma busybox non contiene l'applet httpd.
+# CVE-2026-120666: AES-SIV ignora i dati autenticati passati dopo il testo. AES-SIV non e' un cifrario di TLS: nginx,
+# nginx-debug e libssl non nominano «SIV» (lo nomina solo libcrypto, che lo contiene per forza).
+ECCEZIONI.update({
+    ("busybox", "ALPINE-CVE-2026-140044"): {
+        "motivo": "la falla e' nel servizio httpd di BusyBox avviato da openrc (busybox-extras-openrc): nell'immagine "
+                  "non ci sono ne' quei pacchetti ne' l'applet httpd",
+        "versione": "1.37.0-r31",
+        "prove": ({"file": "lib/apk/db/installed", "esatto": True, "presenti": ("P:busybox\n", "P:nginx\n"),
+                   "simboli_assenti": ("P:busybox-extras", "P:openrc")},
+                  {"file": "bin/busybox", "esatto": True, "presenti": ("BusyBox",), "simboli_assenti": ("httpd",)}),
+        "contesto_nginx": True, "dal": "2026-12-02", "scadenza": "2026-12-15"},
+    ("openssl", "ALPINE-CVE-2026-120666"): {
+        "motivo": "la falla e' in AES-SIV, che non e' un cifrario di TLS: nginx e libssl non lo nominano",
+        "versione": "3.5.9-r1",
+        "prove": (dict(_NGINX_PROGRAMMA_OPENSSL, simboli_assenti=("SIV",)),
+                  {"file": "usr/lib/libssl.so.", "presenti": ("SSL_CTX_new",), "simboli_assenti": ("SIV",)})
+        + _NGINX_CONF_SENZA_MODULI,
+        "contesto_nginx": True, "dal": "2026-12-02", "scadenza": "2026-12-15"},
+})
+
 NON_GUARDA = (
     "i pacchetti Debian e pip dell'immagine dell'app: il Dockerfile fa `apt-get upgrade` alla "
     "costruzione, quindi la base ufficiale non e' cio' che gira. Li guarda Trivy nel job "
@@ -260,6 +288,9 @@ NON_GUARDA = (
     "nginx: gli altri programmi dell'immagine che usano libssl/libcrypto (apk) non si leggono, perche' nel "
     "contenitore non girano (misurato il 1/12 con `docker top casavip_nginx`: solo nginx master e worker), ma "
     "l'esame non lo rimisura",
+    "le eccezioni del 2/12 (nginx-r3): per busybox si leggono il db di apk e il programma busybox, non i file sciolti "
+    "che uno script potrebbe portare (un httpd copiato a mano non sarebbe nel db); per AES-SIV si cerca il nome "
+    "«SIV» in nginx e libssl, non si seguono le chiamate dentro libcrypto",
     "la gravita' non si pesa: qualunque falla con la riparazione pronta e' rossa",
     "le immagini si leggono dal compose e dal Dockerfile di MASTER, non da cio' che gira sul "
     "VPS: se il server restasse indietro rispetto a master, questo esame non lo vede (lo vede "
