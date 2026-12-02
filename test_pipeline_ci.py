@@ -18107,10 +18107,27 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                                                             "CMS_SignedData_verify", "TS_RESP_verify", "SMIME_read"),
                     # client TLS col DANE acceso: si accende solo con SSL_dane_enable / SSL_CTX_dane_enable
                     ("openssl", "ALPINE-CVE-2026-84786"): ("SSL_dane_enable", "SSL_CTX_dane_enable"),
+                    # 2/12 (nginx-r3, riparata nella 3.5.10-r0): AES-SIV ignora i dati autenticati dopo il testo; TLS non
+                    # usa AES-SIV, e il suo nome («AES-128-SIV» ...) non sta in nginx ne' in libssl
+                    ("openssl", "ALPINE-CVE-2026-120666"): ("SIV",),
                 }
                 if chiave[0] == "openssl":
                     self.assertIn(chiave, porte_openssl, "%s: falla di openssl senza le sue porte scritte qui" % (chiave,))
                     cercati = porte_openssl[chiave]
+                elif chiave[0] == "busybox":
+                    # 2/12 (nginx-r3): busybox non e' una libreria che nginx carica ma un programma dell'immagine. La
+                    # falla ALPINE-CVE-2026-140044 e' il servizio httpd di BusyBox avviato da openrc
+                    # (busybox-extras-openrc): la prova guarda il db di apk e il programma busybox, coi nomi scritti
+                    # QUI e non letti dall'esame (S6). Una falla nuova di busybox senza i suoi nomi scritti qui e' rossa.
+                    nomi_busybox = {("busybox", "ALPINE-CVE-2026-140044"): {
+                        "lib/apk/db/installed": ("P:busybox-extras", "P:openrc"), "bin/busybox": ("httpd",)}}
+                    self.assertIn(chiave, nomi_busybox, "%s: falla di busybox senza i suoi nomi scritti qui" % (chiave,))
+                    for f, nomi in nomi_busybox[chiave].items():
+                        su_f = [p for p in prove if p["file"] == f]
+                        for nome in nomi:
+                            self.assertTrue(su_f and nome in su_f[0]["simboli_assenti"],
+                                            "%s: la prova su %s non cerca %r" % (chiave, f, nome))
+                    cercati = ()
                 else:
                     cercati = ({"expat": "libexpat"}.get(chiave[0], chiave[0]),)
                 sul_programma = [p for p in prove if p["file"] == "usr/sbin/nginx"]
