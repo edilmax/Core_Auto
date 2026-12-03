@@ -79,6 +79,10 @@ _EMAIL_KO = {"totale": 0, "per_template": {}}
 # chiave le due strade non si sovrappongono mai: chi arriva dopo trova lo stato gia' scritto.
 # Rientrante: il pulsante la tiene e chiama `_trasferisci_all_host`, che la riprende.
 _BONIFICI_LOCK = threading.RLock()
+# g10v6-v1 (3/12): «collega Stripe» legge «nessun conto», lo crea su Stripe e lo salva. Due clic
+# insieme creavano due conti Express (misurato: 20 clic, 20 conti) e i bonifici potevano andare a
+# quello mai completato. Lettura, creazione e salvataggio sotto questa chiave (un processo solo).
+_CONTO_STRIPE_LOCK = threading.Lock()
 
 
 def _riga_registro(valore: Any, massimo: int = 80) -> str:
@@ -7443,7 +7447,7 @@ class RouterHTTP:
         try:
             salvato = _leggi_corpo(rec, "replay_prenotazione")
         except Exception:
-            salvato = {}
+            salvato = None              # gA-v1: illeggibile, non «vuoto» (vedi sotto)
         if isinstance(salvato, dict):
             # gli STESSI valori della prima volta: soprattutto il voucher_token (uno solo per
             # prenotazione, con l'istante d'acquisto ORIGINALE).
@@ -7468,7 +7472,10 @@ class RouterHTTP:
             if isinstance(pagina, str) and pagina:
                 fuori["payment_url"] = pagina
                 fuori["stripe_cs"] = salvato.get("stripe_cs", "")
-            elif fuori.get("modo_pagamento") == "in_struttura":
+            elif fuori.get("modo_pagamento") == "in_struttura" and salvato is not None:
+                # gA-v1 (3/12): col corpo illeggibile non si sa se l'anticipo ha gia' la sua
+                # pagina aperta: rifarla darebbe DUE anticipi pagabili -> la strada qui sotto.
+                # Guardia: `test_gA1_col_corpo_illeggibile_niente_seconda_pagina_dell_anticipo`.
                 if not self._rifai_link_anticipo(fuori, rec):
                     return 503, {"errore": "pagamento_non_disponibile", "riprova": True}
             else:
@@ -9086,13 +9093,14 @@ class RouterHTTP:
         reg = getattr(self._sys, "registro_host", None)
         if connect is None or reg is None:
             return 503, {"errore": "pagamenti_automatici_non_attivi"}
-        info = reg.info_host(hid) or {}
-        acct = info.get("stripe_account_id", "")
-        if not acct:
-            acct = connect.crea_account(info.get("email", ""))
+        with _CONTO_STRIPE_LOCK:      # g10v6-v1: un conto solo, anche con due clic insieme
+            info = reg.info_host(hid) or {}
+            acct = info.get("stripe_account_id", "")
             if not acct:
-                return 503, {"errore": "stripe_non_disponibile"}
-            reg.imposta_stripe_account(hid, acct)
+                acct = connect.crea_account(info.get("email", ""))
+                if not acct:
+                    return 503, {"errore": "stripe_non_disponibile"}
+                reg.imposta_stripe_account(hid, acct)
         ritorno = (self._base_url or "https://bookinvip.com") + "/host.html"
         link = connect.link_onboarding(acct, ritorno)
         stato = connect.stato_account(acct)

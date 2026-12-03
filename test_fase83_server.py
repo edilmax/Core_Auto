@@ -10161,6 +10161,40 @@ class _ConnectDelloStato:
         return dict(self.risposta)
 
 
+class TestG10v6v1DueClicSuCollegaStripeUnSoloConto(_BancoDeiSoldiDelServer):
+    """g10v6-v1 (3/12): «collega Stripe» leggeva «nessun conto», lo creava su Stripe e lo salvava,
+    senza niente fra la lettura e la scrittura. Due clic insieme (due schede, un doppio clic)
+    creavano DUE conti Express: l'ultimo salvato vinceva, e l'host poteva completare quello che
+    non ricordiamo -- i bonifici sarebbero andati a un conto mai pronto. Gara a barriera."""
+
+    def test_venti_clic_nello_stesso_istante_creano_un_conto_solo(self):
+        self.sis.registro_host.imposta_stripe_account(self.hid, "")
+        creati, lk = [], threading.Lock()
+
+        class _ConnectLento(_ConnectDelloStato):
+            def crea_account(self_c, email=""):
+                time.sleep(0.05)                    # Stripe risponde in qualche decimo
+                with lk:
+                    creati.append(email)
+                    return "acct_%d" % len(creati)
+
+        self.sis.connect = _ConnectLento({"pronto": False})
+        via, esiti = threading.Barrier(20), []
+
+        def clic():
+            via.wait()
+            s, d = self.g("GET", "/api/host/stripe_link", None, {"X-Host-Token": self.tok})
+            with lk:
+                esiti.append((s, d.get("account_id")))
+        fili = [threading.Thread(target=clic) for _ in range(20)]
+        [f.start() for f in fili]
+        [f.join(60) for f in fili]
+        salvato = (self.sis.registro_host.info_host(self.hid) or {}).get("stripe_account_id")
+        self.assertEqual((1, [(200, salvato)] * 20), (len(creati), esiti),
+                         "DUE CONTI STRIPE PER LO STESSO HOST: creati %d, risposte %r, salvato %r"
+                         % (len(creati), sorted(set(esiti)), salvato))
+
+
 class TestIlPannelloSaSeStripeETelegramSonoGiaCollegati(_BancoDeiSoldiDelServer):
     """Giro dell'host vero, 30/10. Il fondatore: «ogni volta che apro la pagina host, stripe e'
     da ricollegare. Telegram e' da ricollegare». Riprodotto col browser sulla copia locale:
@@ -10977,6 +11011,26 @@ class TestPR312PezzoUnoLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
         self.assertEqual((503, "pagamento_non_disponibile"), (s, b.get("errore")), b)
         self.assertNotIn("payment_url", b, b)
         self.assertEqual(chieste, [])
+
+    def test_gA1_col_corpo_illeggibile_niente_seconda_pagina_dell_anticipo(self):
+        # gA-v1 (3/12): col corpo salvato ILLEGGIBILE non si sa se la pagina dell'anticipo
+        # esiste gia' (aperta nella scheda dell'ospite): rifarla dava DUE anticipi pagabili. Come
+        # l'online dal 24/11 (R1): 503 e decide una persona (I9).
+        r = crea_router(_sistema())
+        r._sys.pagamenti_pendenti = _PendenteFinto(
+            {"riferimento": "R-VA1", "stato": "in_attesa", "email": "o@x.it",
+             "corpo_json": "{rotto"})
+        chieste = []
+        r._sys.stripe = types.SimpleNamespace(crea_link_anticipo=lambda d: chieste.append(d)
+                                              or "https://anticipo-due")
+        with self.assertLogs("core_auto.server", level="ERROR") as reg:
+            s, b = r._replay_prenotazione({"riferimento": "R-VA1", "modo_pagamento": "in_struttura",
+                                           "anticipo_online_cents": 4500,
+                                           "saldo_in_loco_cents": 19500})
+        self.assertEqual(([], 503, "pagamento_non_disponibile"), (chieste, s, b.get("errore")),
+                         "SECONDA PAGINA DELL'ANTICIPO: %r" % (b,))
+        self.assertNotIn("payment_url", b)
+        self.assertTrue(any("pagina_salvata_assente" in x for x in reg.output), reg.output)
 
     def test_VA1_senza_link_dell_anticipo_si_risponde_riprova_mai_il_totale(self):
         (s, b), _ = self._replay("in_struttura", None)
@@ -16094,6 +16148,42 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.assertEqual(200, s, "%r" % (c,))
         self.assertEqual([(self.PI_C, totale)], [(p, imp) for p, imp, _k in self.rimborsi],
                          "RIMBORSO DELL'ADMIN SENZA SOLDI RESTITUITI: libro %r" % (self._libro(rif),))
+
+    def test_g5v1_chiusa_mentre_il_pagamento_vero_decide_l_ospite_riceve_i_soldi(self):
+        # g5-v1 (3/12, misura `misura_g5v1`, strada 2): il webhook del pagamento vero legge la
+        # prenotazione APERTA col blocco scaduto (eccezione `dopo_blocco`); SUBITO DOPO l'ospite
+        # cancella. Il pagamento arriva al ramo «non confermabile», dove `_chiudi_blocco` vedeva il
+        # blocco annullato e diceva «soldi mai entrati»: nessuna riga, i soldi restavano a noi.
+        # Misurato rosso sul codice di d3d6553; lo chiude il segno `blocco_sostituito_ts` (g3-v4a).
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        self.stati_pi[self.PI_PRIMO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}):
+            self.assertEqual(200, self._paga(rif, cs, "", "evt_1")[0], "PREMESSA: il blocco")
+        self.stati_pi[self.PI_PRIMO] = "canceled"
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + 10 * 24 * 3600)
+        self.stati_pi[self.PI_C] = "succeeded"
+        totale = int(self._pendente(rif)[1].get("totale_cents") or 0)
+        vero, chiusa = fase83_server._blocco_mai_incassato, []
+
+        def l_ospite_cancella_adesso(rec):
+            esito = vero(rec)
+            if not chiusa:
+                chiusa.append(self.g("POST", "/api/concierge/cancella",
+                                     {"voucher_token": self._pendente(rif)[1].get("voucher_token")}))
+            return esito
+        with mock.patch.object(fase83_server, "_blocco_mai_incassato",
+                               side_effect=l_ospite_cancella_adesso):
+            s2, e2 = self._paga(rif, "cs_terza_pagina", self.PI_C, "evt_C")
+        self.assertEqual((200, 200, "rimborsato"),
+                         (s2, chiusa[0][0], self._pendente(rif)[0]["stato"]), "PREMESSA %r %r" % (e2, chiusa))
+        self.assertIn((self.PI_C, totale), [(r[0], r[1]) for r in self._righe(rif)],
+                      "PAGAMENTO VERO SU UNA PRENOTAZIONE CHIUSA NELL'ISTANTE: SOLDI TENUTI. "
+                      "righe %r libro %r" % (self._righe(rif), self._libro(rif)))
 
     def test_g3v4a_un_blocco_nuovo_salvato_ma_non_segnato_non_e_un_pagamento_vero(self):
         # GEMELLA (ferrea 10): dopo il blocco scaduto arriva un ALTRO blocco; la sessione si salva
