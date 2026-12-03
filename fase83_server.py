@@ -831,6 +831,15 @@ def _blocco_mai_incassato(rec: Any) -> bool:
     return pi in ("", b["pi"])
 
 
+def _blocco_sostituito(rec: Any) -> bool:
+    """g3-v4a: la prenotazione ha un blocco sulla carta annullato e SOSTITUITO da un pagamento
+    vero (il segno lo scrive `salva_stripe_session`). Corpo illeggibile = no."""
+    try:
+        return bool(_leggi_corpo(rec, "blocco_sostituito").get("blocco_sostituito_ts"))
+    except Exception:
+        return False
+
+
 def _entro_ripensamento(voucher: Dict[str, Any]) -> bool:
     """Vero se dalla prenotazione sono passati meno di 172.800 secondi.
 
@@ -11592,7 +11601,9 @@ class RouterHTTP:
                     # ⛔ IL RITORNO SI GUARDA. E' dichiarato `-> bool` e dice False anche
                     # quando non ha salvato niente: ignorarlo rendeva «non salvato»
                     # indistinguibile da «salvato». Due casi, con rimedi OPPOSTI.
-                    if not pp_.salva_stripe_session(rif, cs_id, pi_id, pi_letto=_pi_letto):
+                    # g3-v4a: `paid` = soldi entrati (un blocco e' `unpaid`)
+                    if not pp_.salva_stripe_session(rif, cs_id, pi_id, pi_letto=_pi_letto,
+                                                    pagamento_vero=stato_api == "paid"):
                         if not _e_una_pagina(cs_id):
                             # (a) IL DATO NON C'ERA NELL'EVENTO. Un evento vero porta sempre
                             # l'id di sessione: questo e' malformato, non un nostro guasto.
@@ -12094,6 +12105,21 @@ class RouterHTTP:
                          "l'incasso ne' la tassa ne' il bonifico dell'host: vanno registrati a "
                          "mano", _rif_per_registro(rif), pi)
 
+    def _bonifico_della_garanzia_decisa(self, rif):
+        """DIFETTO A (macchina delle combinazioni dei soldi, 11/10): «tutto ok» o l'arbitro PRIMA
+        dell'incasso danno la garanzia all'host e il bonifico si ferma (soldi solo autorizzati);
+        nessun altro giro lo ritenta, quindi parte quando i soldi entrano: all'incasso del blocco e
+        (g3-v4a) al pagamento vero che sostituisce un blocco annullato. Anti-doppio e importo sono
+        quelli di `_trasferisci_all_host`, che rilegge tutto."""
+        try:
+            gz = getattr(self._sys, "garanzia", None)
+            st = gz.stato(rif) if gz is not None else None
+            if isinstance(st, dict) and st.get("stato") in ("rilasciato", "risolto"):
+                self._trasferisci_all_host(rif, int(st.get("host_riceve_cents", 0) or 0))
+        except Exception:
+            logger.warning("bonifico dopo l'incasso non ripartito (ISOLATO): resta "
+                           "'maturato' | rif %s", _rif_per_registro(rif), exc_info=True)
+
     def _incassa_blocco(self, rif, pi):
         """INCASSA il blocco e, solo dopo, scrive i conti. -> 'incassato' | 'annullato' |
         'fallito'. Se Stripe rifiuta si RILEGGE il pagamento: `succeeded` = incassato davvero
@@ -12120,30 +12146,22 @@ class RouterHTTP:
                                            getattr(self._sys, "payout", None))
             logger.info("BLOCCO SULLA CARTA | INCASSATO | rif %s | pi %s",
                         _rif_per_registro(rif), pi)
-            # DIFETTO A (macchina delle combinazioni dei soldi, 11/10): «tutto ok» o l'arbitro
-            # PRIMA dell'incasso danno la garanzia all'host e il bonifico si ferma (soldi solo
-            # autorizzati); nessun altro giro lo ritenta, quindi parte ADESSO. Anti-doppio e
-            # importo sono quelli di `_trasferisci_all_host`, che rilegge tutto.
-            try:
-                gz = getattr(self._sys, "garanzia", None)
-                st = gz.stato(rif) if gz is not None else None
-                if isinstance(st, dict) and st.get("stato") in ("rilasciato", "risolto"):
-                    self._trasferisci_all_host(rif, int(st.get("host_riceve_cents", 0) or 0))
-            except Exception:
-                logger.warning("bonifico dopo l'incasso non ripartito (ISOLATO): resta "
-                               "'maturato' | rif %s", _rif_per_registro(rif), exc_info=True)
+            self._bonifico_della_garanzia_decisa(rif)
             return "incassato"
         if stato == "canceled":
-            if (pp.segna_blocco(rif, pi_atteso=pi, blocco_annullato_ts=int(_t.time())) is False
-                    and _blocco(pp.info(rif))["pi"] != pi):
-                # g9: il blocco era gia' stato sostituito da uno nuovo, vivo: nessun allarme
+            pp.segna_blocco(rif, pi_atteso=pi, blocco_annullato_ts=int(_t.time()))
+            _ora = pp.info(rif)
+            if _blocco(_ora)["pi"] != pi:
+                # g9: il blocco era gia' stato sostituito da uno nuovo, vivo: nessun allarme.
+                # g3-v3 (3/12): anche se il webhook lo sostituisce SUBITO DOPO questo segno (gara
+                # a barriera, 1 su 25). Guardia: `test_g3v3_il_blocco_nuovo_arrivato_dopo_*`.
                 logger.info("BLOCCO SULLA CARTA | annullato un blocco gia' sostituito | rif %s | "
                             "pi %s", _rif_per_registro(rif), pi)
                 return "annullato"
             # Si RILEGGE lo stato: il giro orario lavora su una fotografia, e se nel frattempo
             # l'ospite ha cancellato (e annullato) gridare «risulta PAGATA» e' un falso allarme
             # (ferrea 10; trovato dalla revisione di GML 5.5 Flash il 28/9).
-            if (pp.info(rif) or {}).get("stato") != "pagato":
+            if (_ora or {}).get("stato") != "pagato":
                 logger.info("BLOCCO SULLA CARTA | gia' annullato su una prenotazione chiusa | "
                             "rif %s | pi %s", _rif_per_registro(rif), pi)
                 return "annullato"
@@ -12513,6 +12531,13 @@ class RouterHTTP:
                 if not self._rec_in_struttura(rec):
                     if self._riasserisci_incasso(rec, rif) is False:
                         return False                  # C53-B1-5: bonifico ancora fermo
+                    # g3-v4a (3/12, code-review): il pagamento vero che SOSTITUISCE un blocco
+                    # annullato arriva qui (la prenotazione l'aveva gia' confermata il blocco). I
+                    # soldi entrano adesso: i due passi che `_incassa_blocco` fa dopo l'incasso, entrambi
+                    # ripetibili (lo sconto si ferma sulla sua riga, il bonifico sul suo anti-doppio).
+                    if _blocco_sostituito(rec):
+                        self._credito_host_al_pagamento(rif, rec)
+                        self._bonifico_della_garanzia_decisa(rif)
                     # V-f (10/11): il premio al referente si ricontrolla anche qui (una volta
                     # sola: lo garantisce qualifica_referee). Lo sconto referral dell'host NO:
                     # `_applica_credito_host` non e' ripetibile (limite dichiarato, foglio V-f).

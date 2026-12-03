@@ -287,6 +287,73 @@ class TestIlPagamentoSiScriveSoloSeENOraQuelloLetto(unittest.TestCase):
             self.assertEqual(atteso, pagamento_tenuto(corpo), "%r" % (corpo,))
 
 
+class TestG3v4aIlPagamentoVeroDopoUnBloccoAnnullato(unittest.TestCase):
+    """g3-v4a (3/12): un pagamento VERO che prende il posto di un blocco annullato (eccezione
+    `dopo_blocco` del webhook) porta i soldi: il lettore del blocco lo dice «nessuno» (flusso di
+    sempre) solo col segno `blocco_sostituito_ts`, scritto da `salva_stripe_session` nella stessa
+    transazione. Un `stripe_pi` diverso SENZA il segno puo' essere un altro blocco non ancora
+    segnato: soldi mai entrati. La strada intera sta in test_fase83_server `test_g3v4a_*`; qui
+    i pezzi, perche' il giudice della CI accende questo file per fase162."""
+
+    def setUp(self):
+        self.p = crea_pagamenti_pendenti(":memory:", orologio=lambda: 1000)
+        self.p.inizializza_schema()
+        self.p.registra("R-v4a", alloggio_id="casa", check_in="2027-01-10",
+                        check_out="2027-01-12", idem_key="k-v4a", scadenza_ts=2000,
+                        corpo_json=json.dumps({"titolo": "Casa"}))
+
+    def _corpo(self):
+        return json.loads(self.p.info("R-v4a")["corpo_json"])
+
+    def test_il_lettore(self):
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        base = {"blocco_pi": "pi_BLK", "blocco_annullato_ts": 5}
+        for extra, atteso in (({"stripe_pi": "pi_VERO", "blocco_sostituito_ts": 9}, "nessuno"),
+                              ({"stripe_pi": "pi_VERO"}, "annullato"),
+                              ({"stripe_pi": "pi_BLK", "blocco_sostituito_ts": 9}, "annullato"),
+                              ({"stripe_pi": "", "blocco_sostituito_ts": 9}, "annullato"),
+                              ({"stripe_pi": "cs_x", "blocco_sostituito_ts": 9}, "annullato"),
+                              ({"stripe_pi": 7, "blocco_sostituito_ts": 9}, "annullato"),
+                              ({"stripe_pi": "pi_VERO", "blocco_sostituito_ts": 0}, "annullato")):
+            b = blocco_della_carta(dict(base, **extra))
+            self.assertEqual(atteso, b["stato"], "%r" % (extra,))
+            self.assertEqual("" if atteso == "nessuno" else "pi_BLK", b["pi"], "%r" % (extra,))
+        self.assertEqual({"pi": "", "stato": "nessuno", "incassa_dal_ts": 0},
+                         blocco_della_carta(dict(base, blocco_incassa_dal_ts=50,
+                                                 stripe_pi="pi_VERO", blocco_sostituito_ts=9)))
+
+    def test_il_pagamento_vero_su_un_blocco_annullato_lascia_il_segno(self):
+        self.assertTrue(self.p.segna_blocco("R-v4a", blocco_pi="pi_BLK", blocco_annullato_ts=5))
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO",
+                                                    pagamento_vero=True))
+        self.assertEqual((1000, "pi_VERO"), (self._corpo().get("blocco_sostituito_ts"),
+                                             self._corpo().get("stripe_pi")))
+
+    def test_con_l_orologio_a_zero_il_segno_resta(self):
+        # silent-failure-hunter 3/12: un segno 0 e' «assente» per il lettore
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        self.p = crea_pagamenti_pendenti(":memory:", orologio=lambda: 0)
+        self.p.inizializza_schema()
+        self.p.registra("R-v4a", alloggio_id="casa", check_in="2027-01-10",
+                        check_out="2027-01-12", idem_key="k-v4a", scadenza_ts=2000,
+                        corpo_json=json.dumps({"titolo": "Casa"}))
+        self.assertTrue(self.p.segna_blocco("R-v4a", blocco_pi="pi_BLK", blocco_annullato_ts=5))
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO", pagamento_vero=True))
+        self.assertEqual("nessuno", blocco_della_carta(self._corpo())["stato"])
+
+    def test_niente_segno_fuori_dal_caso(self):
+        casi = (({"blocco_pi": "pi_BLK", "blocco_annullato_ts": 5}, "pi_VERO", False),
+                ({"blocco_pi": "pi_BLK", "blocco_incassa_dal_ts": 5}, "pi_VERO", True),
+                ({"blocco_pi": "pi_BLK", "blocco_annullato_ts": 5}, "pi_BLK", True),
+                ({}, "pi_VERO", True))
+        for blocco, pi, vero in casi:
+            self.setUp()
+            if blocco:
+                self.assertTrue(self.p.segna_blocco("R-v4a", **blocco))
+            self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", pi, pagamento_vero=vero))
+            self.assertNotIn("blocco_sostituito_ts", self._corpo(), "%r" % ((blocco, pi, vero),))
+
+
 class TestLHoldDuraAlmenoQuantoLaPaginaDiPagamento(unittest.TestCase):
     """⛔ D20 — scritta PRIMA della riparazione e vista ROSSA sul codice di produzione.
 
