@@ -837,11 +837,15 @@ def _blocco_mai_incassato(rec: Any) -> bool:
 
 def _blocco_sostituito(rec: Any) -> bool:
     """g3-v4a: la prenotazione ha un blocco sulla carta annullato e SOSTITUITO da un pagamento
-    vero (il segno lo scrive `salva_stripe_session`). Corpo illeggibile = no."""
+    vero (il segno lo scrive `salva_stripe_session`). Corpo illeggibile = no.
+    g3-v4a-n2 (3/12): lo dice il lettore unico (`_blocco`), non il segno letto a mano: con un
+    blocco salvato il lettore risponde 'nessuno' solo per quel segno, e le due letture non
+    possono piu' dire cose diverse."""
     try:
-        return bool(_leggi_corpo(rec, "blocco_sostituito").get("blocco_sostituito_ts"))
+        pi = _leggi_corpo(rec, "blocco_sostituito").get("blocco_pi")
     except Exception:
         return False
+    return isinstance(pi, str) and pi.startswith("pi_") and _blocco(rec)["stato"] == "nessuno"
 
 
 def _entro_ripensamento(voucher: Dict[str, Any]) -> bool:
@@ -11610,8 +11614,12 @@ class RouterHTTP:
                     # quando non ha salvato niente: ignorarlo rendeva «non salvato»
                     # indistinguibile da «salvato». Due casi, con rimedi OPPOSTI.
                     # g3-v4a: `paid` = soldi entrati (un blocco e' `unpaid`)
-                    if not pp_.salva_stripe_session(rif, cs_id, pi_id, pi_letto=_pi_letto,
-                                                    pagamento_vero=stato_api == "paid"):
+                    # g3-v4a-r1 (code-review 3/12): sotto `_BONIFICI_LOCK`, che le chiusure tengono
+                    # mentre leggono e decidono: una chiusura sta tutta prima del segno o tutta dopo
+                    with _BONIFICI_LOCK:
+                        _salvata = pp_.salva_stripe_session(rif, cs_id, pi_id, pi_letto=_pi_letto,
+                                                            pagamento_vero=stato_api == "paid")
+                    if not _salvata:
                         if not _e_una_pagina(cs_id):
                             # (a) IL DATO NON C'ERA NELL'EVENTO. Un evento vero porta sempre
                             # l'id di sessione: questo e' malformato, non un nostro guasto.
@@ -12124,9 +12132,14 @@ class RouterHTTP:
             st = gz.stato(rif) if gz is not None else None
             if isinstance(st, dict) and st.get("stato") in ("rilasciato", "risolto"):
                 self._trasferisci_all_host(rif, int(st.get("host_riceve_cents", 0) or 0))
-        except Exception:
-            logger.warning("bonifico dopo l'incasso non ripartito (ISOLATO): resta "
-                           "'maturato' | rif %s", _rif_per_registro(rif), exc_info=True)
+        except Exception as e:
+            # g3-v4a-n1 (3/12, «autorizzato»): ERROR con codice e sottocodice (ferrea 9) e False,
+            # cosi' il webhook risponde 503 e Stripe ritenta (sul giro orario nessuno ritenta)
+            logger.error("BONIFICO | codice: bonifico_non_ripartito | sottocodice: %s | riferimento: "
+                         "%s | messaggio: bonifico dopo l'incasso non ripartito: soldi entrati e "
+                         "garanzia all'host, resta 'maturato'", type(e).__name__,
+                         _rif_per_registro(rif), exc_info=True)
+            return False
 
     def _incassa_blocco(self, rif, pi):
         """INCASSA il blocco e, solo dopo, scrive i conti. -> 'incassato' | 'annullato' |
@@ -12542,10 +12555,12 @@ class RouterHTTP:
                     # g3-v4a (3/12, code-review): il pagamento vero che SOSTITUISCE un blocco
                     # annullato arriva qui (la prenotazione l'aveva gia' confermata il blocco). I
                     # soldi entrano adesso: i due passi che `_incassa_blocco` fa dopo l'incasso, entrambi
-                    # ripetibili (lo sconto si ferma sulla sua riga, il bonifico sul suo anti-doppio).
+                    # ripetibili (lo sconto si ferma sul suo segno, il bonifico sul suo anti-doppio).
+                    # n1: un bonifico esploso -> 503, Stripe ritenta (nessun giro lo rifa').
                     if _blocco_sostituito(rec):
                         self._credito_host_al_pagamento(rif, rec)
-                        self._bonifico_della_garanzia_decisa(rif)
+                        if self._bonifico_della_garanzia_decisa(rif) is False:
+                            return False
                     # V-f (10/11): il premio al referente si ricontrolla anche qui (una volta
                     # sola: lo garantisce qualifica_referee). Lo sconto referral dell'host NO:
                     # `_applica_credito_host` non e' ripetibile (limite dichiarato, foglio V-f).
@@ -12564,6 +12579,29 @@ class RouterHTTP:
                     logger.info("pagamento BLOCCATO su '%s' in stato '%s' (non confermabile): "
                                 "annullato sulla carta, niente da rimborsare",
                                 _rif_per_registro(rif), stato)
+                    return
+                # g3-v4a-r1 (3/12, «autorizzato»): il pagamento vero ha sostituito il blocco, e la
+                # chiusura (ospite, host, admin) e' arrivata DOPO il segno: vedeva i soldi entrati e
+                # li ha gia' resi. Una seconda riga era un doppio rimborso.
+                # E la prova vera: la riga di rimborso della chiusura c'e' nel libro (code-review
+                # 3/12: una chiusura che avesse deciso su una lettura vecchia non l'avrebbe scritta).
+                try:
+                    _al_segno = _leggi_corpo(rec, "conferma_sostituito").get(
+                        "blocco_sostituito_stato")
+                    _fc = getattr(self._sys, "finanza", None)
+                    _reso = (_blocco_sostituito(rec) and stato in ("rimborsato", "cancellata_host")
+                             and isinstance(_al_segno, str)
+                             and _al_segno not in ("rimborsato", "cancellata_host")
+                             and _fc is not None
+                             and any(m.get("tipo") == "rimborso" for m in _fc.movimenti(rif)))
+                except Exception:
+                    logger.warning("webhook | codice: rimborso_non_verificato | riferimento: %s | "
+                                   "messaggio: non si sa se la chiusura ha gia' reso il pagamento "
+                                   "vero, si scrive la riga", _rif_per_registro(rif), exc_info=True)
+                    _reso = False
+                if _reso:
+                    logger.info("pagamento vero su '%s' in stato '%s': la chiusura l'ha gia' reso "
+                                "all'ospite, niente seconda riga", _rif_per_registro(rif), stato)
                     return
                 logger.error("RIMBORSARE: pagamento ricevuto per '%s' in stato '%s' (non "
                              "confermabile: prenotazione cancellata/non approvata). Rimborsare "
@@ -12823,6 +12861,30 @@ class RouterHTTP:
                          "scalato dalla commissione, farlo a mano", _rif_per_registro(rif))
             return
         hid = rec.get("host_id") if isinstance(rec, dict) else None
+        # g3-v4a-r2 (3/12, «autorizzato»): il credito si consuma UNA volta per prenotazione. La riga
+        # del libro qui sopra non basta (libro spento o riga non scritta): la strada del ritentativo
+        # (pagamento vero dopo un blocco) passa di qui a ogni consegna e lo scalava ogni volta.
+        # Il segno si scrive PRIMA del consumo: un guasto in mezzo perde lo sconto, mai lo raddoppia.
+        # Il segno solo quando il consumo e' possibile (code-review 3/12): con un cambio vecchio o
+        # una commissione a zero niente si consuma, e un segno scritto lo perderebbe per sempre;
+        # cosi' il ritentativo lo riprova come prima.
+        import time as _t
+        pp = getattr(self._sys, "pagamenti_pendenti", None)
+        _possibile = (getattr(self._sys, "viral", None) is not None
+                      and getattr(self._sys, "payout", None) is not None
+                      and self._commissione_regalabile(dj) > 0
+                      and self._valore_del_credito(dj) is not None)
+        if _possibile and pp is not None and pp.segna_blocco(
+                rif, sconto_host_ts=int(_t.time()) or 1, solo_se_assente=True) is not True:
+            try:
+                _fatto = bool(_leggi_corpo(pp.info(rif) or {}, "sconto_host").get("sconto_host_ts"))
+            except Exception:
+                _fatto = False
+            if not _fatto:
+                logger.error("CREDITO REFERRAL | codice: sconto_non_applicato | riferimento: %s | "
+                             "messaggio: il segno dello sconto non si scrive, il credito dell'host "
+                             "NON e' scalato dalla commissione: farlo a mano", _rif_per_registro(rif))
+            return
         scontato = self._applica_credito_host(rif, hid, self._commissione_regalabile(dj), dj)
         self._giornale(tipo="sconto_commissione", riferimento=rif, soggetto="host:" + str(hid),
                        importo_cents=scontato, valuta=dj.get("valuta") or "EUR",

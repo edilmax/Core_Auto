@@ -352,6 +352,32 @@ class TestG3v4aIlPagamentoVeroDopoUnBloccoAnnullato(unittest.TestCase):
                 self.assertTrue(self.p.segna_blocco("R-v4a", **blocco))
             self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", pi, pagamento_vero=vero))
             self.assertNotIn("blocco_sostituito_ts", self._corpo(), "%r" % ((blocco, pi, vero),))
+            self.assertNotIn("blocco_sostituito_stato", self._corpo(), "%r" % ((blocco, pi, vero),))
+
+    def test_g3v4ar1_il_segno_porta_lo_stato_di_quell_istante(self):
+        # g3-v4a-r1: la conferma decide da qui se una chiusura e' arrivata DOPO il segno (e allora
+        # ha gia' reso i soldi) o prima (e allora li rende lei)
+        for stato in ("pagato", "rimborsato", "in_attesa"):
+            self.setUp()
+            self.assertTrue(self.p.segna_blocco("R-v4a", blocco_pi="pi_BLK", blocco_annullato_ts=5))
+            if stato == "pagato":
+                self.assertIsNotNone(self.p.conferma("R-v4a"))
+            elif stato == "rimborsato":
+                self.assertTrue(self.p.marca_da_rimborsare("R-v4a"))
+            self.assertEqual(stato, self.p.info("R-v4a")["stato"], "PREMESSA")
+            self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO",
+                                                        pagamento_vero=True))
+            self.assertEqual((1000, stato), (self._corpo().get("blocco_sostituito_ts"),
+                                             self._corpo().get("blocco_sostituito_stato")))
+
+    def test_g3v4ar2_il_segno_dello_sconto_si_scrive_una_volta_sola(self):
+        # g3-v4a-r2: chi arriva secondo lo sa (False) e il primo segno resta
+        self.assertIs(True, self.p.segna_blocco("R-v4a", sconto_host_ts=7, solo_se_assente=True))
+        self.assertIs(False, self.p.segna_blocco("R-v4a", sconto_host_ts=9, solo_se_assente=True))
+        self.assertEqual(7, self._corpo().get("sconto_host_ts"))
+        # senza l'opzione il comportamento di sempre (scrive, idempotente)
+        self.assertIs(True, self.p.segna_blocco("R-v4a", sconto_host_ts=9))
+        self.assertEqual(9, self._corpo().get("sconto_host_ts"))
 
 
 class TestLHoldDuraAlmenoQuantoLaPaginaDiPagamento(unittest.TestCase):
@@ -1206,7 +1232,8 @@ class _ConnConAggancio:
 
     def execute(self, sql, *a):
         cur = self._con.execute(sql, *a)
-        if sql.lstrip().startswith("SELECT corpo_json FROM pendenti") \
+        # g3-v4a-r1: `salva_stripe_session` legge anche lo stato (`SELECT corpo_json, stato`)
+        if sql.lstrip().startswith("SELECT corpo_json") \
                 and self._aggancio.get("armato"):
             self._aggancio["armato"] = False
             return _CursoreConAggancio(cur, self._aggancio["fn"])
