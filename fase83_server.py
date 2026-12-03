@@ -10337,6 +10337,28 @@ class RouterHTTP:
         logger.critical("LOCK CARTA | carta gia' usata per un altro credito: RIMBORSO "
                         "PIENO e prenotazione RIFIUTATA per '%s'", _rif_per_registro(rif))
         importo = int(corpo.get("totale_cents", 0) or corpo.get("prezzo_guest_cents", 0) or 0)
+        # g3-v2a (3/12, «autorizzato»): si decide sotto `_BONIFICI_LOCK`, come le chiusure, sul
+        # record riletto. Fuori, una cancellazione dell'host nello stesso istante rendeva tutto
+        # anche lei: due righe di rimborso per un pagamento (misurato: 400 + 400).
+        with _BONIFICI_LOCK:
+            return self._lock_carta_rimborsa(rif, pi_id, pp_, rec, corpo, importo, provider)
+
+    def _lock_carta_rimborsa(self, rif, pi_id, pp_, rec, corpo, importo, provider):
+        """Il ramo «diverso» di `_lock_carta_credito`, tenendo `_BONIFICI_LOCK`."""
+        rec = pp_.info(rif) or rec
+        fc = getattr(self._sys, "finanza", None)
+        try:
+            _gia_reso = (rec.get("stato") in ("rimborsato", "cancellata_host") and fc is not None
+                         and any(m.get("tipo") == "rimborso" for m in fc.movimenti(rif)))
+        except Exception:
+            logger.warning("LOCK CARTA | codice: rimborso_non_verificato | riferimento: %s | "
+                           "messaggio: non si sa se una chiusura l'ha gia' reso, si rende",
+                           _rif_per_registro(rif), exc_info=True)
+            _gia_reso = False
+        if _gia_reso:
+            logger.info("LOCK CARTA: '%s' gia' chiusa e resa da un'altra strada, niente secondo "
+                        "rimborso", _rif_per_registro(rif))
+            return "diverso"
         # BLOCCO SULLA CARTA: il pagamento e' solo autorizzato -> si ANNULLA (a costo zero, e
         # Stripe il rimborso lo rifiuterebbe); niente riga di rimborso per soldi mai entrati.
         if self._chiudi_blocco(rif, rec):
