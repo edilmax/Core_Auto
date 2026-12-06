@@ -379,6 +379,15 @@ class TestRiconciliazione(unittest.TestCase):
     def test_g3v2b_pagamento_rifiutato_dal_lock_carta_reso_non_e_un_fantasma(self):
         self._g3v2b_reso_in_pari("lock_carta")
 
+    # g3-v2b-v1 (6/12, ricontrollo a potenza alta): le altre due strade di fase83 che scrivono
+    # SOLO la riga «rimborso» senza incasso -- il pagamento tardivo su una stanza gia' presa e
+    # l'anticipo tardivo del pagamento in struttura. Stessa forma, stesso fantasma finto.
+    def test_g3v2bv1_pagamento_tardivo_su_stanza_presa_reso_non_e_un_fantasma(self):
+        self._g3v2b_reso_in_pari("rimborso_tardivo")
+
+    def test_g3v2bv1_anticipo_tardivo_su_stanza_presa_reso_non_e_un_fantasma(self):
+        self._g3v2b_reso_in_pari("rimborso_anticipo_tardivo")
+
     def test_g3v2b_col_secondo_pagamento_nessuna_sessione_contata_due_volte(self):
         # code-review 6/12: la riga «non confermabile» e un secondo pagamento registrato sulla
         # stessa prenotazione, Stripe elenca prima la sessione piu' nuova (il secondo)
