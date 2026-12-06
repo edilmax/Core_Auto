@@ -329,6 +329,20 @@ class TestG3v4aIlPagamentoVeroDopoUnBloccoAnnullato(unittest.TestCase):
         self.assertEqual((1000, "pi_VERO"), (self._corpo().get("blocco_sostituito_ts"),
                                              self._corpo().get("stripe_pi")))
 
+    def test_g3v4an7_pagamento_vero_gia_salvato_senza_segno_lo_riceve_al_ritentativo(self):
+        # g3-v4a-n7 (6/12): pagina e pagamento vero salvati dal codice di PRIMA (senza segno), poi
+        # Stripe riconsegna lo stesso evento: «gia' salvato» usciva prima del segno e il pagamento
+        # restava «mai entrato» per il lettore. Stato costruito a mano (D19).
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        self.assertTrue(self.p.segna_blocco("R-v4a", blocco_pi="pi_BLK", blocco_annullato_ts=5))
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO"))   # codice di prima
+        self.assertEqual("annullato", blocco_della_carta(self._corpo())["stato"], "PREMESSA")
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO",
+                                                    pagamento_vero=True))
+        self.assertEqual(("nessuno", 1000), (blocco_della_carta(self._corpo())["stato"],
+                                             self._corpo().get("blocco_sostituito_ts")),
+                         "PAGAMENTO VERO GIA' SALVATO E ANCORA «MAI ENTRATO»: %r" % (self._corpo(),))
+
     def test_con_l_orologio_a_zero_il_segno_resta(self):
         # silent-failure-hunter 3/12: un segno 0 e' «assente» per il lettore
         from fase162_pagamenti_pendenti import blocco_della_carta

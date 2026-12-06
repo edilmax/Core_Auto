@@ -13002,17 +13002,23 @@ class RouterHTTP:
                     # credito: ci rimetteremmo noi). Serve una compensazione che RESTITUISCA
                     # il credito -> registrata come candidato. Qui si rende RIPARABILE A MANO:
                     # servono l'host e i centesimi esatti.
-                    logger.error("CREDITO REFERRAL PERSO: host %s, %d cent gia' scalati dal suo "
-                                 "credito ma NON applicati alla commissione di %s -> "
-                                 "restituirglieli a mano", _testo_per_registro(host_id), scalato,
+                    # g3-v4a-n6 (6/12, «autorizzato»): codice e sottocodice (ferrea 9); col segno
+                    # `sconto_host_ts` gia' scritto nessun ritentativo lo rifa'.
+                    logger.error("CREDITO REFERRAL PERSO | codice: soldi_fermi | sottocodice: "
+                                 "credito_scalato_non_applicato | messaggio: host %s, %d cent gia' "
+                                 "scalati dal suo credito ma NON applicati alla commissione di %s, "
+                                 "nessun giro lo ritenta -> restituirglieli a mano",
+                                 _testo_per_registro(host_id), scalato,
                                  _rif_per_registro(ref), exc_info=True)
                     return 0
                 logger.info("Credito referral scalato: host %s -%d di commissione su %s",
                             _testo_per_registro(host_id), used, _rif_per_registro(ref))
             return used
         except Exception:
-            logger.error("APPLICAZIONE CREDITO HOST FALLITA per %s su %s: l'host potrebbe non "
-                         "aver ricevuto lo sconto che gli spetta", _testo_per_registro(host_id),
+            logger.error("APPLICAZIONE CREDITO HOST FALLITA | codice: soldi_fermi | sottocodice: "
+                         "applicazione_fallita | messaggio: host %s su %s, lo sconto che gli spetta "
+                         "potrebbe non essere applicato e nessun giro lo ritenta: controllare a mano "
+                         "credito e bonifico", _testo_per_registro(host_id),
                          _rif_per_registro(ref), exc_info=True)
             return 0
 

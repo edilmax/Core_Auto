@@ -8092,6 +8092,30 @@ class TestIlBonificoFermatoDalBloccoRiparteAllIncasso(_BancoDelBonificoLegato):
         self.assertEqual((200, [("acct_banco", dovuto, "EUR", rif, "ch_cn1")]),
                          (s, self.connect.bonifici), "%r" % (c,))
 
+    def test_g3v4an5_il_bonifico_rifiutato_al_pagamento_vero_grida_e_lo_ripaga_il_giro(self):
+        # g3-v4a-n5 (6/12): un RIFIUTO di Stripe (nessuna eccezione) non torna a
+        # `_bonifico_della_garanzia_decisa`: e' gia' un ERROR col suo nome, il bonifico resta
+        # 'maturato' con la garanzia chiusa, e il giro dei bonifici fermi lo ripaga. Niente 503.
+        b = dict(self.pagata("casa-n5", "pi_n5", bloccata=True), _pi="pi_n5")
+        rif = b["riferimento"]
+        self.tutto_ok(b)
+        self.stripe.pagamenti["pi_n5"] = "canceled"
+        self.r._incassa_blocchi(ora_ts=self.dopo_la_finestra())
+        self.stripe.sessioni["cs_pi_cn5"] = ("paid", "pi_cn5")
+        self.stripe.pagamenti["pi_cn5"] = "succeeded"
+        with mock.patch.object(self.connect, "trasferisci", return_value=None), \
+                self.assertLogs("core_auto.server", level="WARNING") as reg:
+            s, c = self.paga(rif, "pi_cn5")
+        gridati = [x.getMessage() for x in reg.records if x.levelname == "ERROR"
+                   and "BONIFICO RIFIUTATO DA STRIPE" in x.getMessage()]
+        self.assertEqual((200, 1, "maturato", []),
+                         (s, len(gridati), self.sis.payout.stato_di(rif), self.connect.bonifici),
+                         "PREMESSA: rifiutato, gridato, fermo %r %r" % (c, gridati))
+        self.r._ritenta_bonifici_fermi()
+        dovuto = int(self.sis.garanzia.stato(rif)["host_riceve_cents"])
+        self.assertEqual([("acct_banco", dovuto, "EUR", rif, "ch_cn5")], self.connect.bonifici,
+                         "BONIFICO RIFIUTATO AL PAGAMENTO VERO E MAI RIPAGATO")
+
     def test_g3v4a_il_pagamento_vero_dopo_il_blocco_scaduto_scala_il_credito_dell_host(self):
         # code-review 3/12: lo sconto referral sulla commissione lo scrive solo `_incassa_blocco`
         b = dict(self.pagata("casa-a8", "pi_a8", bloccata=True), _pi="pi_a8")
@@ -11906,6 +11930,28 @@ class TestPR315PezzoTreLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
                 self.assertEqual(len(gridi), 1, reg.output)
                 self.assertNotIn("\n", gridi[0], "un a-capo da fuori e' arrivato nel registro")
                 self.assertIn("h_1\\nCREDITO FINTO", gridi[0], "l'host si deve ancora leggere")
+
+    def test_g3v4an6_lo_sconto_perso_dopo_il_segno_grida_col_suo_codice(self):
+        # g3-v4a-n6 (6/12, silent-failure-hunter del 3/12): col segno `sconto_host_ts` scritto PRIMA
+        # del consumo nessun ritentativo rifa' lo sconto. I due ERROR di `_applica_credito_host`
+        # devono dirlo col codice (ferrea 9) e chiedere la mano di una persona.
+        def _esplode(h, c):
+            raise RuntimeError("archivio dei crediti bloccato")
+        for sotto, usa, aumentato in (("credito_scalato_non_applicato",
+                                       lambda h, c: {"scontato_cents": 50}, False),
+                                      ("applicazione_fallita", _esplode, True)):
+            with self.subTest(sottocodice=sotto):
+                r = RouterHTTP.__new__(RouterHTTP)
+                r._sys = types.SimpleNamespace(
+                    viral=types.SimpleNamespace(usa_credito=usa),
+                    payout=types.SimpleNamespace(aumenta_payout=lambda rif, c, _a=aumentato: _a))
+                r._valore_del_credito = lambda corpo: 1
+                with self.assertLogs("core_auto", level="ERROR") as reg:
+                    self.assertEqual(0, r._applica_credito_host("R-N6", "h_n6", 500, {}))
+                gridi = [x.getMessage() for x in reg.records]
+                self.assertEqual(1, len(gridi), reg.output)
+                self.assertIn("codice: soldi_fermi | sottocodice: %s" % sotto, gridi[0])
+                self.assertIn("a mano", gridi[0])
 
     def test_RV3_un_guasto_nel_rendere_il_credito_grida_con_la_sua_causa(self):
         r = RouterHTTP.__new__(RouterHTTP)

@@ -339,7 +339,13 @@ class PagamentiPendenti:
                                         scrive=True)
                 except Exception:
                     return False                      # I9: un corpo rotto non si riscrive
-                if dj.get("stripe_cs") == cs_id and (pi is None or dj.get("stripe_pi") == pi):
+                # g3-v4a-n7 (6/12, «autorizzato»): gia' salvato, ma senza il segno (codice di prima)
+                # un pagamento vero su un blocco annullato restava «mai entrato»: si scrive il segno
+                manca_segno = (pagamento_vero and pi is not None and not dj.get("blocco_sostituito_ts")
+                               and blocco_della_carta(dj)["stato"] == "annullato"
+                               and dj.get("blocco_pi") != pi)
+                if (dj.get("stripe_cs") == cs_id and (pi is None or dj.get("stripe_pi") == pi)
+                        and not manca_segno):
                     return True                       # gia' salvato (retry webhook)
                 if pi_letto is not None and pagamento_tenuto(dj) != pi_letto:
                     return False                      # g3/g12: un altro ha scritto dopo la lettura
