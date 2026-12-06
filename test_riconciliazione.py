@@ -348,6 +348,88 @@ class TestRiconciliazione(unittest.TestCase):
         self.assertIs(sqlite3.OperationalError, (letti[0].exc_info or (None,))[0],
                       "il registro dice che il giornale non si legge ma non dice perche'")
 
+    # g3-v2b (6/12): un pagamento arrivato su una prenotazione che non si puo' confermare (fase83,
+    # ramo «non confermabile») o rifiutato dal lock della carta: il giornale scrive SOLO la riga
+    # «rimborso» col suo evento, nessun incasso (i soldi non sono della prenotazione). Su Stripe la
+    # sessione e' pagata. Reso il pagamento, il mondo e' in pari: non e' un webhook perso.
+    def _reso_senza_incasso(self, evento, *, reso):
+        self.fc.movimento(tipo="rimborso", riferimento="R1", soggetto="ospite:R1",
+                          importo_cents=25000, valuta="EUR", causale="rimborso dovuto",
+                          evento_id=evento + ":R1")
+        balance = [{"id": "txn_1", "reporting_category": "charge", "currency": "eur",
+                    "amount": 25000}]
+        if reso:
+            balance.append({"id": "txn_2", "reporting_category": "refund", "currency": "eur",
+                            "amount": -25000})
+        return self._ric(_StripeFinto(sessioni=[_sessione("R1", 25000, pi="pi_c")],
+                                      balance=balance))
+
+    def _g3v2b_reso_in_pari(self, evento):
+        rep = self._reso_senza_incasso(evento, reso=True)
+        self.assertEqual(([], 0, {"EUR": 0}, {"EUR": 0}),
+                         (rep["solo_stripe"], rep["fantasmi"],
+                          rep["confronti"]["incassi"]["delta"],
+                          rep["confronti"]["rimborsi"]["delta"]),
+                         "PAGAMENTO GIA' NOTO E RESO GRIDATO COME WEBHOOK PERSO: %r" % (rep,))
+        self.assertIs(rep["ok"], True, rep)
+
+    def test_g3v2b_pagamento_non_confermabile_reso_non_e_un_fantasma(self):
+        self._g3v2b_reso_in_pari("rimborso_non_confermabile")
+
+    def test_g3v2b_pagamento_rifiutato_dal_lock_carta_reso_non_e_un_fantasma(self):
+        self._g3v2b_reso_in_pari("lock_carta")
+
+    def test_g3v2b_col_secondo_pagamento_nessuna_sessione_contata_due_volte(self):
+        # code-review 6/12: la riga «non confermabile» e un secondo pagamento registrato sulla
+        # stessa prenotazione, Stripe elenca prima la sessione piu' nuova (il secondo)
+        self.fc.movimento(tipo="rimborso", riferimento="R1", soggetto="ospite:R1",
+                          importo_cents=25000, valuta="EUR", causale="rimborso dovuto",
+                          evento_id="rimborso_non_confermabile:R1")
+        self._secondo_registrato()
+        rep = self._ric(_StripeFinto(
+            sessioni=[_sessione("R1", 25000, sid="cs_b", pi="pi_b"),
+                      _sessione("R1", 25000, sid="cs_a", pi="pi_a")],
+            balance=[{"id": "t1", "reporting_category": "charge", "currency": "eur",
+                      "amount": 50000},
+                     {"id": "t2", "reporting_category": "refund", "currency": "eur",
+                      "amount": -50000}]))
+        self.assertEqual(([], [], {"EUR": 0}, {"EUR": 0}),
+                         (rep["solo_stripe"], rep["doppio_pagamento"],
+                          rep["confronti"]["incassi"]["delta"],
+                          rep["confronti"]["rimborsi"]["delta"]),
+                         "UNA SESSIONE CONTATA DUE VOLTE O UN FANTASMA FINTO: %r" % (rep,))
+
+    def test_g3v2b_importo_diverso_dalla_riga_non_e_un_fantasma_e_lo_scarto_resta(self):
+        # code-review 6/12: anticipo (pagamento in struttura) o sconto del credito: la sessione
+        # incassa meno della riga. Non e' un webhook perso; lo scarto resta nei rimborsi.
+        self.fc.movimento(tipo="rimborso", riferimento="R1", soggetto="ospite:R1",
+                          importo_cents=25000, valuta="EUR", causale="rimborso dovuto",
+                          evento_id="lock_carta:R1")
+        rep = self._ric(_StripeFinto(
+            sessioni=[_sessione("R1", 5000, pi="pi_c")],
+            balance=[{"id": "t1", "reporting_category": "charge", "currency": "eur",
+                      "amount": 5000},
+                     {"id": "t2", "reporting_category": "refund", "currency": "eur",
+                      "amount": -5000}]))
+        self.assertEqual(([], {"EUR": 0}, {"EUR": -20000}),
+                         (rep["solo_stripe"], rep["confronti"]["incassi"]["delta"],
+                          rep["confronti"]["rimborsi"]["delta"]), rep)
+        self.assertIs(rep["ok"], False, rep)
+
+    def test_g3v2b_pagamento_non_confermabile_non_reso_resta_da_guardare(self):
+        rep = self._reso_senza_incasso("rimborso_non_confermabile", reso=False)
+        self.assertEqual(({"EUR": 0}, {"EUR": -25000}),
+                         (rep["confronti"]["incassi"]["delta"],
+                          rep["confronti"]["rimborsi"]["delta"]), rep)
+        self.assertIs(rep["ok"], False, "dovuto all'ospite e non ancora tornato: %r" % (rep,))
+
+    def test_g3v2b_un_rimborso_qualsiasi_senza_incasso_resta_un_fantasma(self):
+        # l'altro verso: un rimborso di una cancellazione (nessun evento) non rende «noto» un
+        # pagamento che il giornale non ha mai incassato
+        rep = self._reso_senza_incasso("rimborso_cancellazione", reso=True)
+        self.assertEqual(["R1"], [s["riferimento"] for s in rep["solo_stripe"]], rep)
+        self.assertIs(rep["ok"], False, rep)
+
 
 class TestDoppiPagamentiSuOgniSequenza(unittest.TestCase):
     """g2 (25/11), skill property-based-testing di Trail of Bits: prenotazioni casuali con 1-3

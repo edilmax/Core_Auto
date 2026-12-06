@@ -83,6 +83,14 @@ class _PendentiFinti:
     def info(self, riferimento):
         return dict(self._rec)
 
+    def segna_blocco(self, riferimento, *, solo_se_assente=False, **campi):
+        # g3-v4a-r2 (3/12): lo sconto dell'host scrive il suo segno prima di consumare il credito
+        segni = self.__dict__.setdefault("_segni", {})
+        if solo_se_assente and any(k in segni for k in campi):
+            return False
+        segni.update(campi)
+        return True
+
 
 class _SysFinto:
     def __init__(self, viral, payout, pendenti):

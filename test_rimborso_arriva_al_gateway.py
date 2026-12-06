@@ -81,7 +81,9 @@ SERVER = os.path.join(RADICE, "fase83_server.py")
 # chiamata al gateway. Innesco, importo e chiave d'idempotenza sono quelli del pulsante (il
 # codice e' spostato, non cambiato); che il corpo lo chiami SOLO il pulsante lo pretende
 # `test_il_corpo_del_rimborso_admin_lo_chiama_SOLO_il_pulsante`.
-PARTENZE_CENSITE = {"_admin_rimborso_sotto_chiave", "_admin_rimborsa_dovuto", "_lock_carta_credito"}
+# g3-v2a (3/12): il ramo «diverso» del lock carta e' spostato, non cambiato, in
+# `_lock_carta_rimborsa`, che `_lock_carta_credito` chiama tenendo `_BONIFICI_LOCK`.
+PARTENZE_CENSITE = {"_admin_rimborso_sotto_chiave", "_admin_rimborsa_dovuto", "_lock_carta_rimborsa"}
 
 
 def metodi_che_chiamano_il_gateway():

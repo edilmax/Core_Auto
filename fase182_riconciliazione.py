@@ -145,18 +145,21 @@ def riconcilia(fc: Any, chiave: str, *, giorni: int = 30, fetch: Any = None,
     secondi_noti: List[Dict[str, Any]] = []
     noti = set()
     secondi_cents: Dict[str, int] = {}
+    resi_noti: List[Dict[str, Any]] = []
+    resi_cents: Dict[str, int] = {}
     for rif, gruppo in sorted(per_rif.items()):
         # anche con UNA sessione nel periodo: il primo pagamento puo' esserne fuori (la notte ne
         # guarda 2 giorni), e il secondo gia' in lista non e' un fantasma (silent-failure-hunter)
         try:
-            registrati = {str(m.get("evento_id") or ""): m for m in fc.movimenti(rif)
-                          if m.get("tipo") == "secondo_pagamento"} if fc is not None else {}
+            movs = list(fc.movimenti(rif)) if fc is not None else []
         except Exception:
             # ISOLATA come `incassi_periodo`: nel dubbio nessun secondo pagamento e' noto, e il
             # doppione resta un fantasma (si grida)
             logger.warning("riconciliazione: secondi pagamenti illeggibili per %s", rif,
                            exc_info=True)
-            registrati = {}
+            movs = []
+        registrati = {str(m.get("evento_id") or ""): m for m in movs
+                      if m.get("tipo") == "secondo_pagamento"}
         for s in gruppo:
             m = registrati.get("secondo_pagamento:" + s["pi"]) if s["pi"] else None
             if m is not None:
@@ -164,6 +167,20 @@ def riconcilia(fc: Any, chiave: str, *, giorni: int = 30, fetch: Any = None,
                 secondi_noti.append(s)
                 val = str(m.get("valuta") or "").upper()
                 secondi_cents[val] = secondi_cents.get(val, 0) + int(m.get("importo_cents") or 0)
+        # g3-v2b (6/12, «autorizzato»): un pagamento su una prenotazione NON confermabile o
+        # rifiutato dal lock della carta (fase83) ha nel giornale solo la riga «rimborso» col suo
+        # evento, mai l'incasso: e' la sessione pagata di quella prenotazione, entrata e da rendere,
+        # non un webhook perso (si gridava ogni notte). Una sessione per riga, fra quelle non gia'
+        # note, per prenotazione e non per importo (code-review: l'anticipo o lo sconto la fanno
+        # diversa dalla riga, e lo scarto deve restare nei totali dei rimborsi). Negli incassi va
+        # l'importo di Stripe; la riga del rimborso e' gia' fra i rimborsi.
+        resi = [m for m in movs if m.get("tipo") == "rimborso" and str(m.get("evento_id") or "")
+                .startswith(("rimborso_non_confermabile:", "lock_carta:"))]
+        liberi = [s for s in gruppo if s["id"] not in noti] if rif not in incassi else []
+        for s in liberi[:len(resi)]:
+            noti.add(s["id"])
+            resi_noti.append(s)
+            resi_cents[s["valuta"]] = resi_cents.get(s["valuta"], 0) + s["cents"]
         if len([s for s in gruppo if s["id"] not in noti]) > 1:
             doppio.append({"riferimento": rif, "sessioni": [s["id"] for s in gruppo],
                            "cents": [s["cents"] for s in gruppo], "valuta": gruppo[0]["valuta"],
@@ -211,7 +228,10 @@ def riconcilia(fc: Any, chiave: str, *, giorni: int = 30, fetch: Any = None,
     # giornale non ha righe che la raccontino: nel periodo e' sempre un delta da guardare.
     # g2: un secondo pagamento noto e' entrato (charge) ed e' dovuto all'ospite (refund), come
     # un rimborso deciso dalla cancellazione: finche' non torna, il delta dei rimborsi lo dice
-    confronti = {"incassi": _tot("charge", ["incasso"], secondi_cents),
+    entrati = dict(secondi_cents)
+    for val, c in resi_cents.items():
+        entrati[val] = entrati.get(val, 0) + c
+    confronti = {"incassi": _tot("charge", ["incasso"], entrati),
                  "rimborsi": _tot("refund", ["rimborso"], secondi_cents),
                  "transfer": _tot("transfer", ["payout_host"]),
                  "contestazioni": _tot("dispute", [])}
@@ -237,4 +257,5 @@ def riconcilia(fc: Any, chiave: str, *, giorni: int = 30, fetch: Any = None,
             "importo_diverso": importo_diverso[:50],
             "doppio_pagamento": doppio[:50],
             "secondi_pagamenti_noti": secondi_noti[:50],
+            "non_confermabili_noti": resi_noti[:50],
             "confronti": confronti}

@@ -91,14 +91,21 @@ _AMMESSI = _sorgenti_ammesse()
 # blocco risulta poi INCASSATO; lo scrive la cancellazione, lo legge il giro orario.
 # `pagamento_tardivo` (PR6, 8/11) non riguarda la carta: e' il segno del giro di un pagamento
 # tardivo (da_finire -> payout_scritto -> finito), scritto con lo stesso `segna_blocco`.
+# `sconto_host_ts` (g3-v4a-r2, 3/12) nemmeno: il credito referral dell'host e' gia' scalato su questa
+# prenotazione; scritto con `solo_se_assente` PRIMA di consumarlo, cosi' si consuma una volta sola.
+# `blocco_sostituito_ts` (g3-v4a, 3/12) NON e' fra questi: lo scrive solo `salva_stripe_session`,
+# nella transazione che salva il pagamento vero che sostituisce un blocco annullato, e
+# `segna_blocco` lo rifiuta apposta (nessun altro puo' dire «i soldi sono entrati»).
 CAMPI_BLOCCO = ("blocco_pi", "blocco_incassa_dal_ts", "blocco_incassato_ts",
-                "blocco_annullato_ts", "blocco_rimborso_dovuto_cents", "pagamento_tardivo")
+                "blocco_annullato_ts", "blocco_rimborso_dovuto_cents", "pagamento_tardivo",
+                "sconto_host_ts")
 
 
 def blocco_della_carta(corpo: Any, riferimento: Any = "-") -> Dict[str, Any]:
     """Lo stato del BLOCCO SULLA CARTA scritto nel corpo di una prenotazione (dict o testo JSON).
     Ritorna {'pi', 'stato', 'incassa_dal_ts'}, con `stato`:
-      'nessuno'   pagamento incassato subito, o nessun pagamento: il flusso di sempre;
+      'nessuno'   pagamento incassato subito, o nessun pagamento, o un blocco annullato
+                  SOSTITUITO da un pagamento vero (g3-v4a): il flusso di sempre;
       'aperto'    carta autorizzata, soldi NON incassati: niente incasso nel giornale, niente
                   bonifico all'host;
       'incassato' incassato (a fine finestra, o prima per una cancellazione con penale);
@@ -118,6 +125,16 @@ def blocco_della_carta(corpo: Any, riferimento: Any = "-") -> Dict[str, Any]:
     if corpo.get("blocco_incassato_ts"):
         stato = "incassato"
     elif corpo.get("blocco_annullato_ts"):
+        sp = corpo.get("stripe_pi")
+        if corpo.get("blocco_sostituito_ts") and isinstance(sp, str) and sp.startswith("pi_") \
+                and sp != pi:
+            # g3-v4a (3/12, «autorizzato»): il blocco annullato e' stato SOSTITUITO da un
+            # pagamento vero (eccezione `dopo_blocco` del webhook, segno scritto da
+            # `salva_stripe_session`): i soldi sono entrati come nel flusso di sempre. Detto
+            # «annullato», nessuno li registrava e nessuna chiusura li restituiva all'ospite.
+            # Senza il segno, un `stripe_pi` diverso puo' essere un altro BLOCCO non ancora
+            # segnato: soldi mai entrati. Guardie: test_fase83_server `test_g3v4a_*`.
+            return {"pi": "", "stato": "nessuno", "incassa_dal_ts": 0}
         stato = "annullato"
     else:
         stato = "aperto"
@@ -274,7 +291,8 @@ class PagamentiPendenti:
 
     def salva_stripe_session(self, riferimento: Any, cs_id: Any,
                              payment_intent: Any = None, *,
-                             pi_letto: Optional[str] = None) -> bool:
+                             pi_letto: Optional[str] = None,
+                             pagamento_vero: bool = False) -> bool:
         """AUDIT CONSOLE (prerequisito): salva l'id sessione Stripe (cs_...) arrivato col
         webhook, dentro corpo_json (merge, MAI sovrascrive il resto). Da qui in poi lo
         shadow-check Stripe della scheda contabile puo' verificare il pagamento alla fonte.
@@ -312,7 +330,7 @@ class PagamentiPendenti:
                 # non ne apre una seconda: SQLite la rifiuterebbe.
                 if not con.in_transaction:
                     con.execute("BEGIN IMMEDIATE")
-                r = con.execute("SELECT corpo_json FROM pendenti WHERE riferimento=?",
+                r = con.execute("SELECT corpo_json, stato FROM pendenti WHERE riferimento=?",
                                 (riferimento,)).fetchone()
                 if r is None:
                     return False
@@ -328,6 +346,15 @@ class PagamentiPendenti:
                 dj["stripe_cs"] = cs_id
                 if pi is not None:
                     dj["stripe_pi"] = pi
+                    if (pagamento_vero and blocco_della_carta(dj)["stato"] == "annullato"
+                            and dj.get("blocco_pi") != pi):
+                        # g3-v4a: un pagamento VERO prende il posto di un blocco annullato, nella
+                        # stessa transazione che lo salva (niente stati a meta')
+                        dj["blocco_sostituito_ts"] = int(self._now()) or 1   # mai un segno falso
+                        # g3-v4a-r1: lo stato in questo istante. Chi chiude la prenotazione DOPO
+                        # vede il segno e rende lui i soldi: la conferma lo sa da qui e non li
+                        # rende una seconda volta (chi l'ha chiusa PRIMA non ha reso niente)
+                        dj["blocco_sostituito_stato"] = r["stato"]
                 con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?",
                             (_j.dumps(dj, ensure_ascii=False), riferimento))
                 return True
@@ -385,13 +412,16 @@ class PagamentiPendenti:
         finally:
             con.close()
 
-    def segna_blocco(self, riferimento: Any, *, pi_atteso: Any = None, **campi: Any) -> bool:
+    def segna_blocco(self, riferimento: Any, *, pi_atteso: Any = None,
+                     solo_se_assente: bool = False, **campi: Any) -> bool:
         """Scrive i campi del BLOCCO SULLA CARTA nel corpo_json (merge, MAI sovrascrive il
         resto). Solo i nomi di `CAMPI_BLOCCO`: un nome sbagliato e' un errore del chiamante e
         non scrive niente, invece di lasciare un campo che nessuno legge. Idempotente.
         g9 (30/11): un `blocco_pi` NUOVO dopo un blocco annullato e mai incassato toglie i segni
         del vecchio (annullo, rimborso dovuto). `pi_atteso`: il pagamento a cui il segno si
         riferisce; se nel frattempo sulla prenotazione c'e' un altro blocco non si scrive niente.
+        `solo_se_assente` (g3-v4a-r2): se uno dei campi c'e' gia' non si scrive niente e si dice
+        False -- chi arriva secondo lo sa nella stessa transazione.
         False se il riferimento non esiste, il blocco non e' quello atteso o la scrittura non
         riesce (ISOLATA)."""
         if not (isinstance(riferimento, str) and riferimento):
@@ -415,6 +445,8 @@ class PagamentiPendenti:
                     return False                      # I9: un corpo rotto non si riscrive
                 if pi_atteso is not None and dj.get("blocco_pi") != pi_atteso:
                     return False                      # g9: il segno e' di un blocco superato
+                if solo_se_assente and any(k in dj for k in nuovi):
+                    return False                      # g3-v4a-r2: l'ha gia' scritto un altro
                 if "blocco_pi" in nuovi:
                     # g12 (1/12, «autorizzato»): la prenotazione tiene gia' un ALTRO pagamento (salvato
                     # da un altro webhook mentre questo decideva, o un blocco ancora aperto). Segnato,
