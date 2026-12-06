@@ -17453,6 +17453,30 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                           [(r[0], r[2], r[3]) for r in self._righe(rif)]), "%r" % (dj,))
         self.assertIsNone(dj.get("blocco_annullato_ts"), "SEGNATO SCADUTO UN BLOCCO VIVO")
 
+    def test_g377_il_blocco_scaduto_si_segna_con_l_ora_vera(self):
+        # giudice della CI sulla PR #377 (fase83:11605, `or 1` -> `and 1`): il webhook segna il
+        # blocco scaduto su Stripe con l'ORA in cui lo ha visto, non con un segno qualsiasi: e'
+        # l'ora che i giri e il pannello leggono come «annullato da quando»
+        pp = self.sis.pagamenti_pendenti
+        rif = self._g3v3b_tenuto_un_blocco("canceled")
+        self.stati_pi[self.PI_SECONDO] = "succeeded"
+        prima = int(time.time())
+        with mock.patch.object(pp, "segna_blocco", wraps=pp.segna_blocco) as spia:
+            self.assertEqual(200, self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")[0])
+        dopo = int(time.time())
+        segni = [c.kwargs["blocco_annullato_ts"] for c in spia.call_args_list
+                 if "blocco_annullato_ts" in c.kwargs]
+        self.assertEqual(1, len(segni), "PREMESSA: %r" % (spia.call_args_list,))
+        self.assertTrue(prima <= segni[0] <= dopo, "segno %r fuori da [%d, %d]"
+                        % (segni[0], prima, dopo))
+
+    def test_g377_senza_archivio_dei_pagamenti_la_chiusura_non_esplode(self):
+        # giudice della CI sulla PR #377 (fase83:12300, `and` -> `or`): le tre chiusure chiamano
+        # `_incasso_del_pagamento_vero` sotto `_BONIFICI_LOCK`; senza l'archivio dei pagamenti non
+        # c'e' niente da riasserire e non si legge niente (D19: lo stato si costruisce a mano)
+        with mock.patch.object(self.sis, "pagamenti_pendenti", None):
+            self.assertIsNone(self.r._incasso_del_pagamento_vero("R-senza-archivio"))
+
     def test_g9_un_fornitore_che_non_sa_annullare_non_finge_l_annullo(self):
         # giudice della CI #366: il ripiego `{"ok": False}` di `_annulla_blocco` senza `annulla`
         pp = self.sis.pagamenti_pendenti
