@@ -10365,7 +10365,8 @@ class RouterHTTP:
         # DIVERSO: stessa carta, credito diverso -> il buco si chiude qui.
         logger.critical("LOCK CARTA | carta gia' usata per un altro credito: RIMBORSO "
                         "PIENO e prenotazione RIFIUTATA per '%s'", _rif_per_registro(rif))
-        importo = int(corpo.get("totale_cents", 0) or corpo.get("prezzo_guest_cents", 0) or 0)
+        # g3-v2b-n1 (6/12, «autorizzato»): cio' che la carta ha pagato davvero (in struttura: l'anticipo)
+        importo = _pagato_online_cents(corpo)
         # g3-v2a (3/12, «autorizzato»): si decide sotto `_BONIFICI_LOCK`, come le chiusure, sul
         # record riletto. Fuori, una cancellazione dell'host nello stesso istante rendeva tutto
         # anche lei: due righe di rimborso per un pagamento (misurato: 400 + 400).
@@ -12675,8 +12676,7 @@ class RouterHTTP:
                     _dj = {}
                 self._giornale(tipo="rimborso", riferimento=rif,
                                soggetto="ospite:" + str(rif),
-                               importo_cents=int(_dj.get("totale_cents", 0)
-                                                 or _dj.get("prezzo_guest_cents", 0) or 0),
+                               importo_cents=_pagato_online_cents(_dj),    # g3-v2b-n1
                                valuta=_dj.get("valuta") or "EUR",
                                evento_id="rimborso_non_confermabile:" + str(rif),
                                causale="rimborso dovuto: pagamento su prenotazione non "

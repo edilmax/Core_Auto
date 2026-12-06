@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 05f9ede
+CONSEGNE AGGIORNATE A: e732c42
+
+- AGGIORNAMENTO 6/12 sera tardi, g3-v2b-n1 RIPARATA (fase83, «autorizzato»): il lock carta (`_lock_carta_credito`, importo per Stripe e per la riga `lock_carta:`) e il ramo «non confermabile» (riga `rimborso_non_confermabile:`) usavano `totale_cents`; con «paga in struttura» la carta ha pagato solo l'ANTICIPO: Stripe rifiuta il rimborso oltre l'addebito e il libro segnava un debito piu' grande. Ora `_pagato_online_cents` (la fonte unica gia' usata da ricevuta, email e rimborso admin): online identico a prima, in struttura l'anticipo. La meta' «col credito» del rilievo NON e' un difetto: `fase59` scrive `totale_cents` gia' scontato (`guest = netto - sconto`, `totale = guest + tassa`). PROVE `test_lock_carta_credito.TestLockSulWebhook.test_g3v2bn1_*` (rossa: «([3000], [3000]) != ([20300], [20300])») e `test_fase83_server...test_g3v2bn1_*` (rossa: «[('rimborso', 3000)] != [('rimborso', 40000)]»), verdi dopo, rosse col difetto rimesso con l'editor (tolto uno alla volta: 2, 1, 0), sha256 39771c64... identica. Resta g3-v2b-n1 per `rimborso_tardivo` (~12696): e' la strada online del tardivo (in struttura passa da `_conferma_struttura`, che usa gia' l'anticipo), quindi `totale_cents` li' e' giusto. PROSSIMO: g3-v2a-v1, g3-v2b-v2.
 
 - AGGIORNAMENTO 6/12 notte, g3-v4a-r1b RIPARATA (fase83, «autorizzato»; il fondatore ha letto la barra: 40%, si continua). Strada (C) della voce qui sotto: nuovo metodo `_incasso_del_pagamento_vero(rif)` -- prenotazione 'pagato' con `_blocco_sostituito` -> `_riasserisci_incasso` (ripetibile: incasso e commissione con evento fisso, 'maturato' solo da 'in_attesa', tassa idempotente) -- chiamato all'inizio delle tre chiusure, dopo i loro freni e sotto `_BONIFICI_LOCK`: ospite (`_cancella_prenotazione_sotto_chiave`, solo se 'pagato'), host (`_host_cancella_sotto_chiave`, dopo il controllo del corpo), admin (`_admin_rimborso_sotto_chiave`, dopo il controllo del corpo). Cosi' una chiusura fra il segno e la conferma finisce come nell'ordine normale. PROVE `TestUnPreventivoDaUnaSolaPaginaDiPagamento.test_g3v4ar1b_*` (5: penale a meta' e intera, rimborso pieno dell'ospite, cancellazione dell'host, rimborso dell'admin) ROSSE prima (incasso assente, quota 'in_attesa'), verdi dopo, rosse col difetto rimesso con l'editor, sha256 c437700c... identica. SONDA `misura_r1b.py` (scratchpad 839688db), 10 casi: i due ordini danno libro e bonifici IDENTICI in tutti e cinque, e l'ordine normale e' uguale a prima della riparazione. Limite dichiarato: nell'ordine r1b lo sconto referral dell'host (`_credito_host_al_pagamento`) non si applica (l'host non ci perde, ci perde lo sconto non usato); la controversia aperta in quell'istante non e' una chiusura (decide l'arbitro). PROSSIMO: g3-v2a-v1, g3-v2b-n1, g3-v2b-v2; prima del push le caselle scadute, il cricchetto, i punti di mutazione contro master dopo l'unione di #376.
 
@@ -6861,7 +6863,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8592 test
+SUITE ATTUALE: Ran 8594 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

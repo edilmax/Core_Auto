@@ -237,6 +237,16 @@ class TestLockSulWebhook(unittest.TestCase):
         self.assertEqual([k.get("valuta") for k in righe], ["USD"],
                          "la riga di rimborso esce in una valuta diversa da quella pagata")
 
+    def test_g3v2bn1_col_pagamento_in_struttura_si_rende_l_anticipo(self):
+        # g3-v2b-n1 (6/12): con «paga in struttura» la carta ha pagato solo l'ANTICIPO; il lock
+        # chiedeva a Stripe il totale del soggiorno (Stripe lo rifiuta oltre l'addebito) e il libro
+        # segnava un debito piu' grande di quello vero. D19: il corpo si riscrive a mano.
+        _rif, righe = self._carta_riusata(modo_pagamento="in_struttura", anticipo_online_cents=3000)
+        self.assertEqual(([3000], [3000]),
+                         ([imp for _p, imp, _k in self.sis.stripe.rimborsi],
+                          [k.get("importo_cents") for k in righe]),
+                         "LOCK CARTA: RESO IL TOTALE A CHI HA PAGATO SOLO L'ANTICIPO")
+
     def test_il_lock_che_non_riesce_a_scrivere_la_riga_lascia_la_traccia(self):
         import sqlite3
         rif_a = self._prenota("2027-02-10", "2027-02-12", self._credito("uno"))

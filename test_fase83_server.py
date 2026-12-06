@@ -16547,6 +16547,26 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                          "RIMBORSO PIENO FRA IL SEGNO E LA CONFERMA (%s): libro %r, bonifici %r"
                          % (chi, libro, bonifici))
 
+    def test_g3v2bn1_pagamento_in_struttura_su_prenotazione_chiusa_si_rende_l_anticipo(self):
+        # g3-v2b-n1 (6/12): l'anticipo di «paga in struttura» arriva su una prenotazione gia'
+        # chiusa: la riga `rimborso_non_confermabile` segnava il totale del soggiorno, che la carta
+        # non ha mai pagato (Stripe rifiuta il rimborso oltre l'addebito). D19: corpo a mano.
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        rec = self.sis.pagamenti_pendenti.info(rif)
+        corpo = dict(json.loads(rec["corpo_json"]), modo_pagamento="in_struttura",
+                     anticipo_online_cents=3000)
+        con = sqlite3.connect(os.path.join(self.d, "p.db"))
+        with con:
+            con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?",
+                        (json.dumps(corpo), rif))
+        con.close()
+        self.assertTrue(self.sis.pagamenti_pendenti.marca_da_rimborsare(rif), "PREMESSA")
+        self.assertEqual(200, self._paga(rif, cs, self.PI_C, "evt_s")[0])
+        self.assertEqual([("rimborso", 3000)], [m for m in self._libro(rif) if m[0] == "rimborso"],
+                         "RIGA DEL TOTALE PER UN PAGAMENTO DI SOLO ANTICIPO: %r" % (self._libro(rif),))
+
     def test_g3v4ar1b_rimborso_pieno_dell_ospite_entra_nei_conti(self):
         self._g3v4ar1b_rimborso_pieno("ospite")
 
