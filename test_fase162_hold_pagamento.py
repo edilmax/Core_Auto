@@ -368,6 +368,16 @@ class TestG3v4aIlPagamentoVeroDopoUnBloccoAnnullato(unittest.TestCase):
             self.assertNotIn("blocco_sostituito_ts", self._corpo(), "%r" % ((blocco, pi, vero),))
             self.assertNotIn("blocco_sostituito_stato", self._corpo(), "%r" % ((blocco, pi, vero),))
 
+    def test_g376_senza_dire_pagamento_vero_niente_segno(self):
+        # giudice della CI sulla PR #376 (`pagamento_vero: bool = False`): i chiamanti che non lo
+        # dicono non scrivono il segno su un blocco annullato -- il pagamento puo' essere un altro
+        # blocco, soldi mai entrati
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        self.assertTrue(self.p.segna_blocco("R-v4a", blocco_pi="pi_BLK", blocco_annullato_ts=5))
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_ALTRO"))
+        self.assertEqual((None, "annullato"), (self._corpo().get("blocco_sostituito_ts"),
+                                               blocco_della_carta(self._corpo())["stato"]))
+
     def test_g3v4ar1_il_segno_porta_lo_stato_di_quell_istante(self):
         # g3-v4a-r1: la conferma decide da qui se una chiusura e' arrivata DOPO il segno (e allora
         # ha gia' reso i soldi) o prima (e allora li rende lei)
