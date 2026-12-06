@@ -1377,6 +1377,31 @@ class TestIlRimborsoDellAdminColBlocco(_ConLeSpie):
                          "mostrerebbe un pulsante che Stripe rifiuta")
         self.assertIn("AUTORIZZATO", c.get("rimborso_stripe", ""))
 
+    def test_g3v2c_rimborso_admin_poi_il_giro_trova_il_blocco_incassato_rende_tutto(self):
+        # g3-v2c (6/12): l'admin rimborsa per intero; il blocco era gia' stato INCASSATO (un giro
+        # morto dopo l'incasso, segno mai scritto) e in quell'istante Stripe non risponde: annullo
+        # e rilettura falliti, nessuna riga. Il giro orario dopo trova i soldi entrati: all'ospite
+        # deve tornare TUTTO, e la commissione non resta nostra.
+        rif, _vt, tot = self.prenota("2027-04-14", "2027-04-16")
+        _s, _c, pi = self.paga_bloccato(rif, tot, n=21)
+        self.stripe.esito_annullo = {"ok": False, "id": "", "motivo": "URLError: rete"}
+        self.stripe.pagamenti.pop(pi)
+        s, c = self.rimborsa(rif, "2027-04-14", "2027-04-16")
+        self.stripe.esito_annullo = None
+        self.stripe.pagamenti[pi] = "succeeded"
+        self.assertEqual((200, "rimborsato", []), (s, self.stato(rif), self.movimenti(rif, "rimborso")),
+                         "PREMESSA: rimborsata dall'admin senza riga (annullo da ritentare) %r" % (c,))
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            self.r._incassa_blocchi()
+        rimborsi = sum(int(m["importo_cents"]) for m in self.movimenti(rif, "rimborso"))
+        commissione = sum(int(m["importo_cents"]) for m in self.movimenti(rif, "commissione"))
+        stornata = sum(int(m["importo_cents"]) for m in self.movimenti(rif, "storno_commissione"))
+        self.assertEqual((tot, commissione), (rimborsi, stornata),
+                         "RIMBORSO INTERO DELL'ADMIN E SOLDI INCASSATI DAL BLOCCO: resi %d su %d, "
+                         "commissione %d stornata %d; registro %r"
+                         % (rimborsi, tot, commissione, stornata,
+                            [x.getMessage()[:160] for x in reg.records if x.levelno >= 30]))
+
     def test_un_totale_a_zero_non_chiede_una_riga_di_rimborso(self):
         """Il chiamante non chiede una riga da zero euro: che `_giornale` la scarti da se' e' la
         seconda difesa, non la prima (D19)."""

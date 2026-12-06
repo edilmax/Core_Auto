@@ -174,8 +174,11 @@ def riconcilia(fc: Any, chiave: str, *, giorni: int = 30, fetch: Any = None,
         # note, per prenotazione e non per importo (code-review: l'anticipo o lo sconto la fanno
         # diversa dalla riga, e lo scarto deve restare nei totali dei rimborsi). Negli incassi va
         # l'importo di Stripe; la riga del rimborso e' gia' fra i rimborsi.
+        # g3-v2b-v1 (6/12): anche il pagamento tardivo su stanza gia' presa (online o anticipo),
+        # le altre due strade di fase83 che scrivono la riga senza l'incasso.
         resi = [m for m in movs if m.get("tipo") == "rimborso" and str(m.get("evento_id") or "")
-                .startswith(("rimborso_non_confermabile:", "lock_carta:"))]
+                .startswith(("rimborso_non_confermabile:", "lock_carta:", "rimborso_tardivo:",
+                             "rimborso_anticipo_tardivo:"))]
         liberi = [s for s in gruppo if s["id"] not in noti] if rif not in incassi else []
         for s in liberi[:len(resi)]:
             noti.add(s["id"])

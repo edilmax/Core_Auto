@@ -402,5 +402,67 @@ class TestPavimentoDelCredito(unittest.TestCase):
             "MISURATO e' 3,25%% (5,25%% col cambio valuta):\n  " + "\n  ".join(casi))
 
 
+class TestICostiFissiDiStripeStannoNelConto(unittest.TestCase):
+    """6/12/2026: Stripe toglie alla piattaforma, ogni mese, per ogni host che ha ricevuto un
+    versamento in banca, una quota di Connect e una di Radar piu' il costo del versamento. Visto
+    sui movimenti VERI del conto LIVE (letti in sola lettura dal server): il 1/12, per novembre,
+    un host e un versamento. `collaudi/conti_stripe.py` guardava solo la carta: il conto dei
+    costi deve rifare quel mese al centesimo, e la cifra addebitata qui sotto e' quella LETTA,
+    non ricalcolata (se qualcuno aggiusta il dato per farlo tornare col modello, diventa rossa)."""
+
+    ADDEBITATO_NOVEMBRE_CENTS = 311   # 2,00 + 1,00 + 0,10 + 0,01, movimenti del 1/12/2026
+
+    @staticmethod
+    def _conti():
+        import importlib.util
+        percorso = os.path.join(os.path.dirname(os.path.abspath(__file__)), "collaudi",
+                                "conti_stripe.py")
+        spec = importlib.util.spec_from_file_location("_conti_stripe_prova", percorso)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        return modulo
+
+    def test_il_conto_rifa_al_centesimo_il_mese_vero(self):
+        c = self._conti()
+        self.assertEqual(c.MESE_VERO["addebitato_cents"], self.ADDEBITATO_NOVEMBRE_CENTS)
+        self.assertEqual(c.costi_fissi_del_mese(c.MESE_VERO["versamenti_cents"]),
+                         self.ADDEBITATO_NOVEMBRE_CENTS,
+                         "il conto dei costi non rifa' il mese vero letto da Stripe")
+
+    def test_la_carta_si_arrotonda_come_stripe_sui_pagamenti_veri(self):
+        """6/12/2026: i costi della carta letti sui movimenti veri (LIVE, sola lettura) e sui 120
+        addebiti di prova del 2026-08-09: Stripe arrotonda la percentuale all'unita' piu' vicina,
+        il conto la troncava (il 4/11, 5,02 EUR: Stripe 0,33, il conto 0,32)."""
+        c = self._conti()
+        veri = (  # (importo, bps, fisso, costo letto su Stripe)
+            (502, 150, 25, 33),     # LIVE 4/11/2026, carta del fondatore
+            (100, 150, 25, 27),     # LIVE 16/8/2026
+            (50, 150, 25, 26),      # LIVE 1/10 e 3/10/2026
+            (1300, 325, 25, 67),    # prova 2026-08-09, carta internazionale
+            (20000, 325, 25, 675),  # prova 2026-08-09, carta internazionale
+        )
+        sbagliati = [(imp, bps, letto, c.costo_stripe(imp, bps, fisso))
+                     for imp, bps, fisso, letto in veri if c.costo_stripe(imp, bps, fisso) != letto]
+        self.assertEqual(sbagliati, [], "(importo, bps, letto su Stripe, calcolato dal conto)")
+
+    def test_un_host_senza_versamenti_nel_mese_non_costa(self):
+        # «attivo» = un mese in cui il conto riceve un versamento (stripe.com/it/connect/pricing)
+        self.assertEqual(self._conti().costi_fissi_del_mese(()), 0)
+
+    def test_il_conto_stampa_quante_prenotazioni_servono_ogni_mese(self):
+        """Si esegue il programma VERO e si guarda la sua uscita (sbaglio S6)."""
+        import subprocess  # nosec B404 - lancia solo collaudi/conti_stripe.py di questo progetto
+        import sys as _sys
+        radice = os.path.dirname(os.path.abspath(__file__))
+        esito = subprocess.run([_sys.executable, os.path.join(radice, "collaudi", "conti_stripe.py")],  # nosec B603  # noqa: S603
+                               cwd=radice, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        uscita = esito.stdout.decode("utf-8", errors="replace")
+        self.assertEqual(esito.returncode, 0, uscita[-1500:])
+        self.assertIn("(c) E I COSTI FISSI DEL MESE?", uscita)
+        self.assertIn("rifa' il mese vero", uscita)
+        self.assertIn("prenotazioni al mese", uscita)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5757,6 +5757,7 @@ class RouterHTTP:
             return 409, {"errore": "controversia_aperta"}
         if self._corpo_rotto(_rif_c, "admin_rimborso"):
             return 503, {"errore": "corpo_illeggibile"}
+        self._incasso_del_pagamento_vero(_rif_c)        # g3-v4a-r1b
         try:
             e = self._sys.inventario.rilascia(alloggio, ci, co, idem_key=idem)
         except Exception:
@@ -6798,8 +6799,10 @@ class RouterHTTP:
         if _rimb > 0:
             try:
                 _fc = getattr(self._sys, "finanza", None)
+                # g3-v2a-v1 (6/12, «autorizzato»): la riga di QUESTA scrittura, non un rimborso qualsiasi
                 _scritta = _fc is not None and any(
-                    m.get("tipo") == "rimborso" for m in _fc.movimenti(str(rif)))
+                    m.get("evento_id") == "rimborso_controversia:" + str(rif)
+                    for m in _fc.movimenti(str(rif)))
             except Exception:
                 _scritta = False
             if not _scritta:
@@ -9121,7 +9124,16 @@ class RouterHTTP:
                 acct = connect.crea_account(info.get("email", ""))
                 if not acct:
                     return 503, {"errore": "stripe_non_disponibile"}
-                reg.imposta_stripe_account(hid, acct)
+                if not reg.imposta_stripe_account(hid, acct):
+                    # g10v6-v1a (6/12, «autorizzato»): creato su Stripe e non salvato da noi. Col
+                    # link l'host completerebbe un conto che non ricordiamo (i bonifici non
+                    # partono) e il clic dopo ne creerebbe un altro: niente link, e si dice QUALE
+                    logger.error("COLLEGA STRIPE | codice: conto_stripe_orfano | sottocodice: "
+                                 "conto_non_salvato | host: %s | conto: %s | messaggio: creato su "
+                                 "Stripe ma non salvato, collegarlo a mano o chiuderlo",
+                                 _testo_per_registro(hid), _testo_per_registro(acct))
+                    return 503, {"errore": "stripe_non_disponibile",
+                                 "sottocodice": "conto_non_salvato"}
         ritorno = (self._base_url or "https://bookinvip.com") + "/host.html"
         link = connect.link_onboarding(acct, ritorno)
         stato = connect.stato_account(acct)
@@ -9218,6 +9230,7 @@ class RouterHTTP:
                          "riferimento: %s | messaggio: cancellazione non eseguita, il corpo va "
                          "sistemato a mano", _rif_per_registro(ref))
             return 503, {"errore": "corpo_illeggibile"}
+        self._incasso_del_pagamento_vero(ref)           # g3-v4a-r1b
         guest = int(dj.get("totale_cents", 0)) or int(dj.get("prezzo_guest_cents", 0))
         rimborso_ospite = _incassato_online(dj, guest)   # CP2 (8/11): la penale resta sul totale
         valuta = dj.get("valuta", "EUR")
@@ -9764,6 +9777,7 @@ class RouterHTTP:
                 return 409, {"errore": "soggiorno_iniziato"}
             if self._controversia_aperta(rif):
                 return 409, {"errore": "controversia_aperta"}
+            self._incasso_del_pagamento_vero(rif)       # g3-v4a-r1b
         # POLITICA dal VOUCHER FIRMATO (scelta dall'host, anti-furbata) - NON dalla richiesta
         politica = v.get("politica") or self._politica_alloggio(allog)
         # PAGA IN STRUTTURA (FASE 3): online abbiamo incassato solo l'ANTICIPO (fee di servizio
@@ -10008,8 +10022,9 @@ class RouterHTTP:
             # il caso in cui il movimento torni None in silenzio.
             try:
                 _fc = getattr(self._sys, "finanza", None)
+                # g3-v2a-v1 (6/12, «autorizzato»): la riga di QUESTA scrittura (evento di serie)
                 _scritta = (_fc is None or any(
-                    m.get("tipo") == "rimborso" for m in _fc.movimenti(str(rif))))
+                    m.get("evento_id") == "rimborso:" + str(rif) for m in _fc.movimenti(str(rif))))
             except Exception:
                 _scritta = False
             if not _scritta:
@@ -10353,7 +10368,8 @@ class RouterHTTP:
         # DIVERSO: stessa carta, credito diverso -> il buco si chiude qui.
         logger.critical("LOCK CARTA | carta gia' usata per un altro credito: RIMBORSO "
                         "PIENO e prenotazione RIFIUTATA per '%s'", _rif_per_registro(rif))
-        importo = int(corpo.get("totale_cents", 0) or corpo.get("prezzo_guest_cents", 0) or 0)
+        # g3-v2b-n1 (6/12, «autorizzato»): cio' che la carta ha pagato davvero (in struttura: l'anticipo)
+        importo = _pagato_online_cents(corpo)
         # g3-v2a (3/12, «autorizzato»): si decide sotto `_BONIFICI_LOCK`, come le chiusure, sul
         # record riletto. Fuori, una cancellazione dell'host nello stesso istante rendeva tutto
         # anche lei: due righe di rimborso per un pagamento (misurato: 400 + 400).
@@ -11575,6 +11591,19 @@ class RouterHTTP:
                              "motivo": "sessione_senza_pagamento"}
             if (_pi_tenuto.startswith("pi_") and _pi_arrivato.startswith("pi_")
                     and _pi_arrivato != _pi_tenuto):
+                # g3-v3b (6/12, «autorizzato»): il tenuto e' un blocco ancora «aperto» da noi, ma su
+                # Stripe l'autorizzazione puo' essere gia' scaduta (il giro orario non l'ha riletta).
+                # Si rilegge: se e' annullato lo si segna adesso, come farebbe il giro, e il
+                # pagamento nuovo prende il suo posto (g9, g3-v4a) invece di finire fra quelli da
+                # annullare o restituire con la prenotazione senza soldi. Non si sa: come prima.
+                _b_tenuto = _blocco(_gia)
+                if (_gia.get("stato") in ("in_attesa", "scaduto", "pagato")
+                        and (_b_tenuto["pi"], _b_tenuto["stato"]) == (_pi_tenuto, "aperto")
+                        and self._stato_pi(_pi_tenuto) == "canceled"):
+                    import time as _t
+                    _pp_gia.segna_blocco(rif, pi_atteso=_pi_tenuto,
+                                         blocco_annullato_ts=int(_t.time()) or 1)
+                    _gia = _pp_gia.info(rif) or _gia
                 # g5 (30/11, code-review): l'eccezione `dopo_blocco` solo su una prenotazione APERTA.
                 # Su una CHIUSA il pagamento nuovo non «diventa il pagamento» (l'ERROR lo direbbe al
                 # Guardiano), e la strada di sempre lo inghiottiva: `_chiudi_blocco` vede il blocco
@@ -12259,6 +12288,19 @@ class RouterHTTP:
                      _testo_per_registro(str((esito or {}).get("motivo") or "")))
         return "fallito"
 
+    def _incasso_del_pagamento_vero(self, rif):
+        """g3-v4a-r1b (6/12, «autorizzato»): una chiusura (ospite, host, admin) arrivata FRA il segno
+        del pagamento vero che ha sostituito un blocco e la sua conferma trova i soldi entrati e un
+        libro senza incasso ne' commissione, con la quota dell'host ancora 'in_attesa': la conferma
+        poi esce da `_chiusa_dopo_il_segno` e nessuno li scriveva piu' (misurato: l'host non veniva
+        pagato). Si scrive adesso cio' che la conferma avrebbe scritto, PRIMA dei passi della
+        chiusura, cosi' finisce come nell'ordine normale. `_riasserisci_incasso` e' ripetibile e
+        'maturato' nasce solo da 'in_attesa'. Lo chiamano le tre chiusure tenendo `_BONIFICI_LOCK`."""
+        pp = getattr(self._sys, "pagamenti_pendenti", None)
+        rec = pp.info(rif) if pp is not None and rif else None
+        if isinstance(rec, dict) and rec.get("stato") == "pagato" and _blocco_sostituito(rec):
+            self._riasserisci_incasso(rec, rif)
+
     def _chiudi_blocco(self, rif, rec, trattenuto=0):
         """Una prenotazione PAGATA si chiude (cancellazione, rimborso, pagamento non
         confermabile): cosa ne e' del blocco? True = i soldi NON sono mai entrati (annullato,
@@ -12353,7 +12395,8 @@ class RouterHTTP:
                         # cancellazione dell'ospite. `_giornale` degrada i guasti a WARNING e il
                         # record e' gia' fuori da `blocchi_aperti`: nessun giro la riscrive.
                         try:
-                            _scritta = fc is None or any(m.get("tipo") == "rimborso"
+                            # g3-v2a-v1 (6/12, «autorizzato»): la riga di QUESTA scrittura
+                            _scritta = fc is None or any(m.get("evento_id") == "rimborso:" + rif
                                                          for m in fc.movimenti(rif))
                         except Exception:
                             _scritta = False
@@ -12368,7 +12411,8 @@ class RouterHTTP:
                         # esplodeva fuori dal giro, e gli altri blocchi restavano fermi (anche ai giri
                         # dopo, nello stesso punto). Se non si legge, non si sa se la riga c'e': si grida.
                         try:
-                            _c_e = fc is not None and any(m.get("tipo") == "rimborso"
+                            # g3-v2a-v1: la riga della cancellazione (evento di serie)
+                            _c_e = fc is not None and any(m.get("evento_id") == "rimborso:" + rif
                                                           for m in fc.movimenti(rif))
                         except Exception:
                             _c_e = False
@@ -12637,8 +12681,7 @@ class RouterHTTP:
                     _dj = {}
                 self._giornale(tipo="rimborso", riferimento=rif,
                                soggetto="ospite:" + str(rif),
-                               importo_cents=int(_dj.get("totale_cents", 0)
-                                                 or _dj.get("prezzo_guest_cents", 0) or 0),
+                               importo_cents=_pagato_online_cents(_dj),    # g3-v2b-n1
                                valuta=_dj.get("valuta") or "EUR",
                                evento_id="rimborso_non_confermabile:" + str(rif),
                                causale="rimborso dovuto: pagamento su prenotazione non "
@@ -13002,17 +13045,23 @@ class RouterHTTP:
                     # credito: ci rimetteremmo noi). Serve una compensazione che RESTITUISCA
                     # il credito -> registrata come candidato. Qui si rende RIPARABILE A MANO:
                     # servono l'host e i centesimi esatti.
-                    logger.error("CREDITO REFERRAL PERSO: host %s, %d cent gia' scalati dal suo "
-                                 "credito ma NON applicati alla commissione di %s -> "
-                                 "restituirglieli a mano", _testo_per_registro(host_id), scalato,
+                    # g3-v4a-n6 (6/12, «autorizzato»): codice e sottocodice (ferrea 9); col segno
+                    # `sconto_host_ts` gia' scritto nessun ritentativo lo rifa'.
+                    logger.error("CREDITO REFERRAL PERSO | codice: soldi_fermi | sottocodice: "
+                                 "credito_scalato_non_applicato | messaggio: host %s, %d cent gia' "
+                                 "scalati dal suo credito ma NON applicati alla commissione di %s, "
+                                 "nessun giro lo ritenta -> restituirglieli a mano",
+                                 _testo_per_registro(host_id), scalato,
                                  _rif_per_registro(ref), exc_info=True)
                     return 0
                 logger.info("Credito referral scalato: host %s -%d di commissione su %s",
                             _testo_per_registro(host_id), used, _rif_per_registro(ref))
             return used
         except Exception:
-            logger.error("APPLICAZIONE CREDITO HOST FALLITA per %s su %s: l'host potrebbe non "
-                         "aver ricevuto lo sconto che gli spetta", _testo_per_registro(host_id),
+            logger.error("APPLICAZIONE CREDITO HOST FALLITA | codice: soldi_fermi | sottocodice: "
+                         "applicazione_fallita | messaggio: host %s su %s, lo sconto che gli spetta "
+                         "potrebbe non essere applicato e nessun giro lo ritenta: controllare a mano "
+                         "credito e bonifico", _testo_per_registro(host_id),
                          _rif_per_registro(ref), exc_info=True)
             return 0
 

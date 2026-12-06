@@ -734,9 +734,12 @@ class TestLaListaUnicaContaANCHELeDecisioniEIlGiaProvato(unittest.TestCase):
         provato = getattr(p, "PROVATO_SUL_VERO", ())
         self.assertTrue(provato, "il piano non elenca niente di gia' provato con soldi veri: e' "
                                  "assenza di misura, non un verde")
-        self.assertTrue(any("bonifico all'host" in riga for riga in provato),
-                        "manca la riga che dice che il bonifico all'host NON e' ancora stato visto "
-                        "arrivare con soldi veri: senza, «provato sul vero» sembra tutto")
+        # 6/12/2026: fino a oggi qui si cercava «bonifico all'host» in una riga QUALSIASI; dal 6/12
+        # quella parola sta in una riga di cio' che e' gia' provato, e la riga «MAI visto» si poteva
+        # togliere a guardia verde. Si pretende l'ultima riga, come dice il commento in piano.py.
+        self.assertTrue(provato[-1].startswith("MAI visto con soldi veri: "),
+                        "l'ultima riga deve dire cio' che NON e' ancora stato visto con soldi veri: "
+                        "senza, «provato sul vero» sembra tutto")
         radice = os.path.dirname(os.path.abspath(__file__))
         esito = subprocess.run([_sys.executable, os.path.join(radice, "collaudi", "piano.py")],  # nosec B603  # noqa: S603
                                cwd=radice, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

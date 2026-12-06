@@ -329,6 +329,20 @@ class TestG3v4aIlPagamentoVeroDopoUnBloccoAnnullato(unittest.TestCase):
         self.assertEqual((1000, "pi_VERO"), (self._corpo().get("blocco_sostituito_ts"),
                                              self._corpo().get("stripe_pi")))
 
+    def test_g3v4an7_pagamento_vero_gia_salvato_senza_segno_lo_riceve_al_ritentativo(self):
+        # g3-v4a-n7 (6/12): pagina e pagamento vero salvati dal codice di PRIMA (senza segno), poi
+        # Stripe riconsegna lo stesso evento: «gia' salvato» usciva prima del segno e il pagamento
+        # restava «mai entrato» per il lettore. Stato costruito a mano (D19).
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        self.assertTrue(self.p.segna_blocco("R-v4a", blocco_pi="pi_BLK", blocco_annullato_ts=5))
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO"))   # codice di prima
+        self.assertEqual("annullato", blocco_della_carta(self._corpo())["stato"], "PREMESSA")
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO",
+                                                    pagamento_vero=True))
+        self.assertEqual(("nessuno", 1000), (blocco_della_carta(self._corpo())["stato"],
+                                             self._corpo().get("blocco_sostituito_ts")),
+                         "PAGAMENTO VERO GIA' SALVATO E ANCORA «MAI ENTRATO»: %r" % (self._corpo(),))
+
     def test_con_l_orologio_a_zero_il_segno_resta(self):
         # silent-failure-hunter 3/12: un segno 0 e' «assente» per il lettore
         from fase162_pagamenti_pendenti import blocco_della_carta
@@ -388,6 +402,32 @@ class TestG3v4aIlPagamentoVeroDopoUnBloccoAnnullato(unittest.TestCase):
         # senza l'opzione il comportamento di sempre (scrive, idempotente)
         self.assertIs(True, self.p.segna_blocco("R-v4a", sconto_host_ts=9))
         self.assertEqual(9, self._corpo().get("sconto_host_ts"))
+
+    def test_g377_lo_stesso_pagamento_vero_consegnato_due_volte_resta_gia_salvato(self):
+        # giudice della CI sulla PR #377 (fase162:344, `and` -> `or`, due punti): Stripe consegna
+        # lo stesso evento due volte e tutte e due le consegne hanno letto il pagamento tenuto prima
+        # che la prima scrivesse. La seconda trova la stessa pagina e lo stesso pagamento: e' «gia'
+        # salvato» (True), non «un altro ha scritto in mezzo» (False), anche se dice pagamento vero.
+        from fase162_pagamenti_pendenti import pagamento_tenuto
+        for blocco in ({}, {"blocco_pi": "pi_BLK", "blocco_annullato_ts": 5}):
+            self.setUp()
+            if blocco:
+                self.assertTrue(self.p.segna_blocco("R-v4a", **blocco), "PREMESSA")
+            letto = pagamento_tenuto(self._corpo())      # cio' che le due consegne hanno letto
+            for consegna in (1, 2):
+                self.assertIs(True, self.p.salva_stripe_session(
+                    "R-v4a", "cs_v", "pi_VERO", pi_letto=letto, pagamento_vero=True),
+                    "consegna %d con %r: %r" % (consegna, blocco, self._corpo()))
+
+    def test_g377_il_pagamento_arrivato_dopo_la_pagina_si_salva(self):
+        # giudice della CI sulla PR #377 (fase162:347, `is` -> `is not`): la pagina salvata prima
+        # senza pagamento (`pi` assente), poi lo stesso evento col `pi_`: senza salvarlo il
+        # rimborso automatico non sa quale pagamento restituire
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v"))
+        self.assertNotIn("stripe_pi", self._corpo(), "PREMESSA")
+        self.assertTrue(self.p.salva_stripe_session("R-v4a", "cs_v", "pi_VERO"))
+        self.assertEqual(("cs_v", "pi_VERO"), (self._corpo().get("stripe_cs"),
+                                               self._corpo().get("stripe_pi")))
 
 
 class TestLHoldDuraAlmenoQuantoLaPaginaDiPagamento(unittest.TestCase):
