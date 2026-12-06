@@ -9121,7 +9121,16 @@ class RouterHTTP:
                 acct = connect.crea_account(info.get("email", ""))
                 if not acct:
                     return 503, {"errore": "stripe_non_disponibile"}
-                reg.imposta_stripe_account(hid, acct)
+                if not reg.imposta_stripe_account(hid, acct):
+                    # g10v6-v1a (6/12, «autorizzato»): creato su Stripe e non salvato da noi. Col
+                    # link l'host completerebbe un conto che non ricordiamo (i bonifici non
+                    # partono) e il clic dopo ne creerebbe un altro: niente link, e si dice QUALE
+                    logger.error("COLLEGA STRIPE | codice: conto_stripe_orfano | sottocodice: "
+                                 "conto_non_salvato | host: %s | conto: %s | messaggio: creato su "
+                                 "Stripe ma non salvato, collegarlo a mano o chiuderlo",
+                                 _testo_per_registro(hid), _testo_per_registro(acct))
+                    return 503, {"errore": "stripe_non_disponibile",
+                                 "sottocodice": "conto_non_salvato"}
         ritorno = (self._base_url or "https://bookinvip.com") + "/host.html"
         link = connect.link_onboarding(acct, ritorno)
         stato = connect.stato_account(acct)

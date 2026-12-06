@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 91c78f5
+CONSEGNE AGGIORNATE A: 9c7b254
+
+- AGGIORNAMENTO 6/12 notte, g10v6-v1a RIPARATA (fase83 `_host_stripe_link`, «autorizzato»): il ritorno di `imposta_stripe_account` era ignorato. Conto creato su Stripe e NON salvato da noi: la rotta rispondeva 200 col link, l'host completava un conto che non ricordiamo (bonifici fermi) e il clic dopo ne creava un altro. Ora: niente link, 503 `stripe_non_disponibile` (il pannello ha gia' la sua frase) col sottocodice `conto_non_salvato`, e un ERROR `codice: conto_stripe_orfano` che nomina host e conto, da collegare a mano o chiudere. PROVA `TestG10v6v1DueClicSuCollegaStripeUnSoloConto.test_g10v6v1a_*` ROSSA prima («no logs of level ERROR»: risposta muta), verde dopo, rossa col difetto rimesso con l'editor, sha256 133c9e7d... identica. Resta dichiarato: il conto orfano su Stripe non si chiude da solo (lo dice l'ERROR); l'altra meta' di g10v6-v1a, il lucchetto `_CONTO_STRIPE_LOCK` che tiene anche la chiamata a Stripe (un host aspetta l'altro), e' una scelta del 3/12 (un conto solo) e non perde soldi. PROSSIMO: g3-v4a-r1b, g3-v2a-v1, g3-v2b-n1, g3-v2b-v2.
 
 - AGGIORNAMENTO 6/12 notte, seguito (sessione 839688db; «vai avanti» del fondatore). g3-v3b RIPARATA (fase83, «autorizzato»): se il blocco tenuto era gia' SCADUTO su Stripe ma da noi ancora «aperto» (giro orario non ancora passato) e arrivava un pagamento nuovo, il webhook lo trattava da secondo pagamento: un blocco nuovo finiva fra quelli da annullare, un pagamento vero fra quelli da restituire, e la prenotazione restava confermata senza soldi (ERROR «contattare l'ospite» al giro dopo). Ora il webhook, solo in quel caso (prenotazione aperta, tenuto = blocco aperto, pagamento diverso), rilegge il tenuto da Stripe (`_stato_pi`): `canceled` -> lo segna annullato come farebbe il giro (`segna_blocco` con `pi_atteso`) e il nuovo prende il posto (g9 per un blocco, g3-v4a per un pagamento vero); non si sa -> come prima. PROVE `TestUnPreventivoDaUnaSolaPaginaDiPagamento.test_g3v3b_*` (3): le due «scaduto» ROSSE prima (tenuto PI_PRIMO aperto, nuovo nella lista), verdi dopo, rosse col difetto rimesso con l'editor, sha256 3f396276... identica; la gemella (tenuto vivo: il nuovo resta da annullare) verde prima e dopo. Vicine: classe + test_blocco_carta, test_fase162_hold_pagamento, test_race_hold_conferma, test_lock_carta_credito, test_rimborso_ogni_strada Ran 296 OK; test_fase83_server + test_admin_rimborso_money + test_macchina_dei_soldi Ran 878 OK. Limite dichiarato: la rilettura avviene fuori da `_BONIFICI_LOCK`, come il resto del controllo del secondo pagamento; il segno e' un confronto-e-scrivi su `blocco_pi` (lo stesso del giro), quindi un giro nello stesso istante trova «gia' sostituito» (g9/g3-v3). PROSSIMO: g10v6-v1a, g3-v4a-r1b, g3-v2a-v1, g3-v2b-n1, g3-v2b-v2.
 
@@ -6855,7 +6857,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8586 test
+SUITE ATTUALE: Ran 8587 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

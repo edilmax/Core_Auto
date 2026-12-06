@@ -10338,6 +10338,22 @@ class TestG10v6v1DueClicSuCollegaStripeUnSoloConto(_BancoDeiSoldiDelServer):
                          "DUE CONTI STRIPE PER LO STESSO HOST: creati %d, risposte %r, salvato %r"
                          % (len(creati), sorted(set(esiti)), salvato))
 
+    def test_g10v6v1a_conto_creato_ma_non_salvato_non_si_dice_collegato(self):
+        # g10v6-v1a (6/12): il ritorno di `imposta_stripe_account` era ignorato. Conto creato su
+        # Stripe e NON salvato da noi: la rotta rispondeva 200 col link, l'host completava un conto
+        # che non ricordiamo (i bonifici non partono) e il clic dopo ne creava un altro.
+        self.sis.registro_host.imposta_stripe_account(self.hid, "")
+        self.sis.connect = _ConnectDelloStato({"pronto": False})
+        with mock.patch.object(self.sis.registro_host, "imposta_stripe_account",
+                               return_value=False), \
+                self.assertLogs("core_auto.server", level="ERROR") as reg:
+            s, d = self.g("GET", "/api/host/stripe_link", None, {"X-Host-Token": self.tok})
+        self.assertEqual((503, "conto_non_salvato", None), (s, d.get("sottocodice"), d.get("link")),
+                         "CONTO NON SALVATO DETTO COLLEGATO: %r" % (d,))
+        testi = [x.getMessage() for x in reg.records]
+        self.assertEqual(1, len([t for t in testi if "codice: conto_stripe_orfano" in t
+                                 and "acct_nuovo" in t]), "%r" % (testi,))
+
 
 class TestIlPannelloSaSeStripeETelegramSonoGiaCollegati(_BancoDeiSoldiDelServer):
     """Giro dell'host vero, 30/10. Il fondatore: «ogni volta che apro la pagina host, stripe e'
