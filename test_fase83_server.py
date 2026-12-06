@@ -5210,6 +5210,33 @@ class TestIlBloccoIncassatoSuUnaCancellazioneDellOspiteSiRestituisce(_OraVeraPer
         self.assertTrue([e for e in errori if "importo_dovuto_sconosciuto" in e and rif[:8] in e],
                         "BLOCCO INCASSATO SU UNA CANCELLATA E NESSUNO LO DICE: %r" % (errori,))
 
+    def test_g3v2av1_importo_sconosciuto_grida_anche_con_un_altro_rimborso_nel_libro(self):
+        # g3-v2a-v1 (6/12): «una riga gia' scritta tace» guardava UNA riga di rimborso qualsiasi:
+        # una riga d'altro (qui scritta a mano, D19) faceva tacere l'importo sconosciuto
+        import sqlite3
+        rif, vt, tot = self.prenota("2027-04-22", "2027-04-24")
+        _s, _c, pi = self.paga_bloccato(rif, tot, n=4)
+        self.stripe.esito_annullo = {"ok": False, "id": "", "motivo": "URLError: rete"}
+        self.stripe.pagamenti.pop(pi)
+        s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": vt})
+        self.assertEqual(s, 200, "%r" % (c,))
+        corpo = self.corpo(rif)
+        corpo.pop("blocco_rimborso_dovuto_cents", None)
+        con = sqlite3.connect(self.dir + "/p.db")
+        with con:
+            con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?",
+                        (json.dumps(corpo), rif))
+        con.close()
+        self.assertTrue(self.sis.finanza.movimento(
+            tipo="rimborso", riferimento=rif, soggetto="ospite:" + rif, importo_cents=100,
+            valuta="EUR", causale="un altro rimborso (prova g3-v2a-v1)",
+            evento_id="prova-v1:" + rif), "PREMESSA")
+        self.stripe.esito_annullo = None
+        self.stripe.pagamenti[pi] = "succeeded"
+        errori = self._giro(time.time() + 3600)
+        self.assertTrue([e for e in errori if "importo_dovuto_sconosciuto" in e and rif[:8] in e],
+                        "UNA RIGA D'ALTRO HA FATTO TACERE L'IMPORTO SCONOSCIUTO: %r" % (errori,))
+
     def test_143_annullo_riuscito_poi_errore_nessuna_riga(self):
         # il gemello di (i): l'annullo RIESCE su Stripe e poi la scrittura esplode. Stripe dice
         # 'canceled': i soldi non sono mai entrati, nessuna riga, ne' adesso ne' dopo il giro
@@ -7065,6 +7092,40 @@ class TestUnaControversiaApertaFermaISoldi(_BancoDeiSoldiDelServer):
         _deve(s == 200, "PREMESSA: la decisione passa", s, c)
         self.assertEqual([], self.errori_con(righe, "RIMBORSO DOVUTO NON REGISTRATO"),
                          "FALSO ALLARME: la riga del rimborso c'e' %r" % (righe,))
+
+    # g3-v2a-v1 (6/12): la verifica «la riga e' atterrata?» guardava UNA riga di rimborso
+    # qualsiasi. Con un'altra riga gia' nel libro (scritta a mano, D19) e la nuova che non si
+    # scrive, taceva. Si guarda la riga di QUESTA scrittura (il suo evento).
+    def _un_altro_rimborso_e_il_giornale_che_non_scrive(self, rif, evento_nuovo):
+        fc = self.sis.finanza
+        _deve(fc.movimento(tipo="rimborso", riferimento=rif, soggetto="ospite:" + rif,
+                           importo_cents=100, valuta="EUR", causale="un altro rimborso (prova)",
+                           evento_id="prova-v1:" + rif), "PREMESSA: l'altra riga")
+        vero = fc.movimento
+        fc.movimento = lambda **k: (None if k.get("tipo") == "rimborso"
+                                    and k.get("evento_id") == evento_nuovo else vero(**k))
+
+    def test_g3v2av1_arbitro_la_riga_che_manca_grida_anche_con_un_altro_rimborso(self):
+        b = self._pagata("casa-v1a", 2, "pi_v1a")
+        rif = b["riferimento"]
+        self._segnalata(rif)
+        self._un_altro_rimborso_e_il_giornale_che_non_scrive(rif, "rimborso_controversia:" + rif)
+        with self.ascolta() as righe:
+            s, c = self._arbitro(rif, 50)
+        _deve(s == 200, "PREMESSA: la decisione passa", s, c)
+        self.assertTrue(self.errori_con(righe, "RIMBORSO DOVUTO NON REGISTRATO"),
+                        "UNA RIGA D'ALTRO HA FATTO TACERE LA RIGA DELL'ARBITRO CHE MANCA: %r" % (righe,))
+
+    def test_g3v2av1_cancellazione_la_riga_che_manca_grida_anche_con_un_altro_rimborso(self):
+        b = self._pagata("casa-v1c", 20, "pi_v1c", politica="flessibile")
+        rif = b["riferimento"]
+        self._un_altro_rimborso_e_il_giornale_che_non_scrive(rif, None)
+        with self.ascolta() as righe:
+            s, c = self._cancella_ospite(b)
+        _deve(s == 200 and int(c.get("rimborso_cents") or 0) > 0, "PREMESSA: un rimborso", s, c)
+        self.assertTrue(self.errori_con(righe, "RIMBORSO DOVUTO NON REGISTRATO"),
+                        "UNA RIGA D'ALTRO HA FATTO TACERE LA RIGA DELLA CANCELLAZIONE CHE MANCA: %r"
+                        % (righe,))
 
     # --- ATTACCO A2 DI PROTON al pacco 4 (busta A2 del 27/10, prove rosse del 28/10) ---
 
@@ -9904,6 +9965,25 @@ class TestR2LaRigaDelRimborsoScrittaDalGiroSiVerifica(_OraVeraPerIlPreventivo, _
                          and "USD" in e],
                         "LA RIGA DEL RIMBORSO MANCA FRA LE ALTRE E NESSUNO LO DICE (o non nella sua "
                         "valuta): %r" % (errori,))
+
+    def test_g3v2av1_la_riga_del_giro_che_manca_grida_anche_con_un_altro_rimborso(self):
+        # g3-v2a-v1 (6/12): come R2d, ma l'altra riga e' un RIMBORSO (D19): la verifica guardava
+        # UNA riga di rimborso qualsiasi e taceva
+        rif, dovuto = self._cancellata_e_incassata_dopo("2027-05-02", "2027-05-04", 25)
+        fc = self.sis.finanza
+        _deve(fc.movimento(tipo="rimborso", riferimento=rif, soggetto="ospite:" + rif,
+                           importo_cents=100, valuta="EUR", causale="un altro rimborso (prova)",
+                           evento_id="prova-v1:" + rif), "PREMESSA: l'altra riga")
+        vero = fc.movimento
+        fc.movimento = lambda **k: (None if k.get("tipo") == "rimborso"
+                                    and k.get("evento_id") is None else vero(**k))
+        try:
+            errori = self._giro()
+        finally:
+            fc.movimento = vero
+        self.assertTrue([e for e in errori if "RIMBORSO DOVUTO NON REGISTRATO" in e and rif[:8] in e],
+                        "UNA RIGA D'ALTRO HA FATTO TACERE LA RIGA DEL GIRO CHE MANCA (%d dovuti): %r"
+                        % (dovuto, errori))
 
 
 class TestR3LaCancellazioneDellHostColBloccoIncassatoDopo(_OraVeraPerIlPreventivo, _BancoDelBlocco):

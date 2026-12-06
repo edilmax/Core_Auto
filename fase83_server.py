@@ -6799,8 +6799,10 @@ class RouterHTTP:
         if _rimb > 0:
             try:
                 _fc = getattr(self._sys, "finanza", None)
+                # g3-v2a-v1 (6/12, «autorizzato»): la riga di QUESTA scrittura, non un rimborso qualsiasi
                 _scritta = _fc is not None and any(
-                    m.get("tipo") == "rimborso" for m in _fc.movimenti(str(rif)))
+                    m.get("evento_id") == "rimborso_controversia:" + str(rif)
+                    for m in _fc.movimenti(str(rif)))
             except Exception:
                 _scritta = False
             if not _scritta:
@@ -10020,8 +10022,9 @@ class RouterHTTP:
             # il caso in cui il movimento torni None in silenzio.
             try:
                 _fc = getattr(self._sys, "finanza", None)
+                # g3-v2a-v1 (6/12, «autorizzato»): la riga di QUESTA scrittura (evento di serie)
                 _scritta = (_fc is None or any(
-                    m.get("tipo") == "rimborso" for m in _fc.movimenti(str(rif))))
+                    m.get("evento_id") == "rimborso:" + str(rif) for m in _fc.movimenti(str(rif))))
             except Exception:
                 _scritta = False
             if not _scritta:
@@ -12392,7 +12395,8 @@ class RouterHTTP:
                         # cancellazione dell'ospite. `_giornale` degrada i guasti a WARNING e il
                         # record e' gia' fuori da `blocchi_aperti`: nessun giro la riscrive.
                         try:
-                            _scritta = fc is None or any(m.get("tipo") == "rimborso"
+                            # g3-v2a-v1 (6/12, «autorizzato»): la riga di QUESTA scrittura
+                            _scritta = fc is None or any(m.get("evento_id") == "rimborso:" + rif
                                                          for m in fc.movimenti(rif))
                         except Exception:
                             _scritta = False
@@ -12407,7 +12411,8 @@ class RouterHTTP:
                         # esplodeva fuori dal giro, e gli altri blocchi restavano fermi (anche ai giri
                         # dopo, nello stesso punto). Se non si legge, non si sa se la riga c'e': si grida.
                         try:
-                            _c_e = fc is not None and any(m.get("tipo") == "rimborso"
+                            # g3-v2a-v1: la riga della cancellazione (evento di serie)
+                            _c_e = fc is not None and any(m.get("evento_id") == "rimborso:" + rif
                                                           for m in fc.movimenti(rif))
                         except Exception:
                             _c_e = False

@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: e732c42
+CONSEGNE AGGIORNATE A: c37bf31
+
+- AGGIORNAMENTO 6/12 sera tardi, g3-v2a-v1 RIPARATA (fase83, «autorizzato»): le quattro verifiche «la riga e' atterrata?» (arbitro `rimborso_controversia`, cancellazione dell'ospite, giro dei blocchi «blocco incassato dopo», e il ramo «importo dovuto sconosciuto» del giro) guardavano se esisteva UNA riga `rimborso` qualsiasi: con un'altra riga gia' nel libro la scrittura fallita taceva. Ora ognuna guarda la riga del SUO evento (`rimborso_controversia:<rif>`, `rimborso:<rif>` di serie). PROVE `test_fase83_server...test_g3v2av1_*` (4: due in `TestUnaControversiaApertaFermaISoldi`, una in `TestR2LaRigaDelRimborsoScrittaDalGiroSiVerifica`, una in `TestIlBloccoIncassatoSuUnaCancellazioneDellOspiteSiRestituisce`; l'altra riga scritta a mano, D19) ROSSE prima tutte e quattro, verdi dopo; con i quattro guasti rimessi con l'editor 4 rosse, tolti uno alla volta 3, 2, 1, 0; sha256 f4081b03... identica; le gemelle che pretendono il silenzio (k13_2_4, R2) verdi. Nota: durante la scrittura avevo cambiato per sbaglio il messaggio di una prova esistente (test_143), rimesso com'era: `git diff` non toglie righe esistenti. PROSSIMO: g3-v2b-v2 (guardia che lega i prefissi di fase182 alle strade di fase83); poi, dopo l'unione di #376, il ramo C sopra il master nuovo, caselle scadute, cricchetto, punti di mutazione (tetto 80: il ramo C ha molte righe in fase83, contare prima della PR).
 
 - AGGIORNAMENTO 6/12 sera tardi, g3-v2b-n1 RIPARATA (fase83, «autorizzato»): il lock carta (`_lock_carta_credito`, importo per Stripe e per la riga `lock_carta:`) e il ramo «non confermabile» (riga `rimborso_non_confermabile:`) usavano `totale_cents`; con «paga in struttura» la carta ha pagato solo l'ANTICIPO: Stripe rifiuta il rimborso oltre l'addebito e il libro segnava un debito piu' grande. Ora `_pagato_online_cents` (la fonte unica gia' usata da ricevuta, email e rimborso admin): online identico a prima, in struttura l'anticipo. La meta' «col credito» del rilievo NON e' un difetto: `fase59` scrive `totale_cents` gia' scontato (`guest = netto - sconto`, `totale = guest + tassa`). PROVE `test_lock_carta_credito.TestLockSulWebhook.test_g3v2bn1_*` (rossa: «([3000], [3000]) != ([20300], [20300])») e `test_fase83_server...test_g3v2bn1_*` (rossa: «[('rimborso', 3000)] != [('rimborso', 40000)]»), verdi dopo, rosse col difetto rimesso con l'editor (tolto uno alla volta: 2, 1, 0), sha256 39771c64... identica. Resta g3-v2b-n1 per `rimborso_tardivo` (~12696): e' la strada online del tardivo (in struttura passa da `_conferma_struttura`, che usa gia' l'anticipo), quindi `totale_cents` li' e' giusto. PROSSIMO: g3-v2a-v1, g3-v2b-v2.
 
@@ -6863,7 +6865,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8594 test
+SUITE ATTUALE: Ran 8598 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo
