@@ -34,9 +34,24 @@ CIO' CHE QUESTO STRUMENTO NON GUARDA (dichiarato, D18 punto 3):
     numeri sono sbagliati e vanno rifatti sulle transazioni vere;
   · i rimborsi (Stripe non restituisce la commissione originale: peggiora tutto,
     ma e' un conto a parte);
-  · le controversie/chargeback (15 EUR a botta) e i costi di Connect sui bonifici;
+  · le controversie/chargeback (15 EUR a botta);
   · IVA sulle commissioni Stripe;
   · il "paga in struttura", dove l'incasso online e' solo l'anticipo.
+
+LA TERZA DOMANDA, dal 6/12/2026: (c) e i costi FISSI del mese? Stripe toglie alla piattaforma,
+per ogni host che nel mese riceve un versamento in banca, una quota di Connect e una di Radar,
+piu' una percentuale e una quota fissa per versamento. Visto sui movimenti VERI del conto LIVE
+(letti in sola lettura dal server il 6/12): fino a quel giorno questo conto non li aveva.
+  python collaudi/conti_stripe.py --scrivi   misura e SCRIVE la casella del blocco 4 nella scheda
+Cosa la (c) NON guarda (D18 punto 3):
+  · quante prenotazioni avra' davvero un host: stampa la SOGLIA per ogni eta' e importo, non la
+    giudica (il volume non lo decide il codice: e' strategia);
+  · conta UN versamento per prenotazione (il caso peggiore coi versamenti giornalieri) e la carta
+    europea standard;
+  · se Radar conta un host «attivo» negli stessi mesi di Connect: la pagina di Radar non lo dice,
+    i movimenti di novembre 2026 si' (un mese solo);
+  · come arrotonda Stripe la percentuale dei versamenti: qui all'unita' piu' vicina, che sul mese
+    vero torna, ma un mese solo non distingue fra i modi di arrotondare.
 """
 import io
 import os
@@ -112,16 +127,69 @@ CANALI = [
 
 IMPORTI = [1300, 2500, 5000, 10000, 20000, 50000]      # centesimi
 
+# ── 4) I COSTI FISSI DI OGNI HOST PAGATO, OGNI MESE (6/12/2026) ───────────────
+# Fonti lette il 6/12/2026: stripe.com/it/connect/pricing (modello in cui la piattaforma gestisce
+# le tariffe: «per account attivo al mese», attivo = un mese in cui il conto riceve un versamento;
+# versamento 0,25% + 0,10 EUR) e stripe.com/it/radar/pricing (scheda per piattaforme e marketplace,
+# Radar Standard per account attivo). Confermate dai movimenti veri qui sotto.
+CONNECT_CONTO_ATTIVO_CENTS = 200
+RADAR_CONTO_ATTIVO_CENTS = 100
+VERSAMENTO_BPS = 25
+VERSAMENTO_FISSO_CENTS = 10
+
+# Il mese vero con cui il modello si confronta, letto da Stripe LIVE in sola lettura il 6/12/2026:
+# un host (il fondatore), un versamento in banca il 9/11 (stato «paid»); il 1/12 Stripe ha addebitato
+# Connect 2,00 + Radar 1,00 + versamento 0,10 + volume 0,01.
+MESE_VERO = {
+    "mese": "novembre 2026",
+    "versamenti_cents": (412,),
+    "addebitato_cents": 311,
+}
+CARTA_DEI_FISSI = CARTE[0]          # la (c) si conta sulla carta europea standard (dichiarato)
+MARCA_CASELLA = "per ogni host pagato"
+COMANDO = "python collaudi/conti_stripe.py --scrivi"
+
 
 def costo_stripe(importo, bps, fisso):
-    return (importo * bps) // 10000 + fisso
+    # all'unita' piu' vicina, come Stripe sui pagamenti veri (6/12/2026: troncare dava 0,32
+    # dove Stripe ha preso 0,33). Guardia: test_fase59_costo_pagamento, arrotondamento.
+    return (importo * bps + 5000) // 10000 + fisso
+
+
+def _percento_versamento(cents):
+    # all'unita' piu' vicina: sul mese vero (4,12 EUR -> 0,01) torna; vedi «Cosa la (c) NON guarda»
+    return (cents * VERSAMENTO_BPS + 5000) // 10000
+
+
+def costi_fissi_del_mese(versamenti_cents):
+    """Quanto Stripe toglie alla piattaforma in UN mese per UN host, dati i suoi versamenti in
+    banca di quel mese. Nessun versamento = conto non attivo = niente."""
+    versamenti = [int(v) for v in versamenti_cents]
+    if not versamenti:
+        return 0
+    return (CONNECT_CONTO_ATTIVO_CENTS + RADAR_CONTO_ATTIVO_CENTS
+            + VERSAMENTO_FISSO_CENTS * len(versamenti) + _percento_versamento(sum(versamenti)))
+
+
+def prenotazioni_per_coprire_i_fissi(importo, comm_bps):
+    """Quante prenotazioni di `importo` al mese servono perche' quello che ci resta (commissione +
+    tariffa tecnica - carta - versamento) copra Connect e Radar. None = non li copre mai."""
+    _nome, bps, fisso, _cambio = CARTA_DEI_FISSI
+    nostro = (importo * comm_bps) // 10000 + (importo * PSP_BPS) // 10000 + PSP_FISSO
+    all_host = importo - nostro
+    resta = (nostro - costo_stripe(importo, bps, fisso)
+             - (VERSAMENTO_FISSO_CENTS + _percento_versamento(all_host)))
+    if resta <= 0:
+        return None
+    fissi = CONNECT_CONTO_ATTIVO_CENTS + RADAR_CONTO_ATTIVO_CENTS
+    return -(-fissi // resta)
 
 
 def eur(c):
     return "%8.2f" % (c / 100.0)
 
 
-def main():
+def main(argv=None):
     print("=" * 78)
     print("I CONTI CONTRO STRIPE -- la tariffa tecnica copre il costo della carta?")
     print("=" * 78)
@@ -196,6 +264,30 @@ def main():
             print("  %-26s" % nome + "".join(riga))
     print("\n  (numeri in EUR: quanto ci resta in tasca dopo aver pagato Stripe)")
 
+    # ── DOMANDA (c): e i costi fissi del mese? ───────────────────────────────
+    print("\n" + "=" * 78)
+    print("(c) E I COSTI FISSI DEL MESE?  per ogni host che nel mese riceve un versamento:")
+    print("    Connect %.2f + Radar %.2f EUR, piu' %.2f%% + %.2f EUR per versamento"
+          % (CONNECT_CONTO_ATTIVO_CENTS / 100.0, RADAR_CONTO_ATTIVO_CENTS / 100.0,
+             VERSAMENTO_BPS / 100.0, VERSAMENTO_FISSO_CENTS / 100.0))
+    print("=" * 78)
+    calcolato = costi_fissi_del_mese(MESE_VERO["versamenti_cents"])
+    mese_ok = calcolato == MESE_VERO["addebitato_cents"]
+    print("  il modello rifa' il mese vero (%s): %.2f EUR calcolati, %.2f EUR addebitati da Stripe"
+          " -> %s" % (MESE_VERO["mese"], calcolato / 100.0, MESE_VERO["addebitato_cents"] / 100.0,
+                      "OK" if mese_ok else "NON TORNA: il modello e' sbagliato"))
+    print("  prenotazioni al mese perche' un host non ci costi piu' di quanto rende")
+    print("  (carta %s, un versamento per prenotazione):" % CARTA_DEI_FISSI[0])
+    print("  %-26s" % "eta' dell'host" + "".join("%9.2f" % (i / 100.0) for i in IMPORTI))
+    una_non_basta = 0
+    for etichetta, comm_bps in CANALI:
+        soglie = [prenotazioni_per_coprire_i_fissi(imp, comm_bps) for imp in IMPORTI]
+        una_non_basta += sum(1 for n in soglie if n is None or n > 1)
+        print("  %-26s" % etichetta + "".join("%9s" % ("mai" if n is None else n) for n in soglie))
+    print("  -> con UNA prenotazione al mese l'host ci costa piu' di quanto rende in %d casi su %d."
+          % (una_non_basta, len(CANALI) * len(IMPORTI)))
+    print("     Il numero di prenotazioni non lo decide il codice: e' strategia (prezzi, promo).")
+
     # ── VERDETTO ─────────────────────────────────────────────────────────────
     print("\n" + "=" * 78)
     print("VERDETTO")
@@ -214,10 +306,35 @@ def main():
                   % (et, carta, imp / 100.0, netto / 100.0))
     else:
         print("  Nessun caso in perdita piena.")
-    uscita = 1 if (rossi or scoperte_sempre) else 0
+    if not mese_ok:
+        print("  !! i costi fissi del modello NON rifanno il mese vero letto da Stripe")
+    uscita = 1 if (rossi or scoperte_sempre or not mese_ok) else 0
     print("=" * 78)
     print("USCITA: %d" % uscita)
+    if "--scrivi" in (sys.argv[1:] if argv is None else argv):
+        scrivi_casella(mese_ok)
     return uscita
+
+
+def condizione():
+    """La casella del blocco 4 che questo conto misura, letta dal piano (mai ricopiata qui)."""
+    from piano import BLOCCHI
+    blocco = [b for b in BLOCCHI if b["ordine"] == 4]
+    trovate = [c for c in (blocco[0]["finito_quando"] if len(blocco) == 1 else ())
+               if MARCA_CASELLA in str(c)]
+    if len(trovate) != 1:
+        raise RuntimeError("nel blocco 4 trovo %d caselle con «%s»: ne serve UNA"
+                           % (len(trovate), MARCA_CASELLA))
+    return trovate[0]
+
+
+def scrivi_casella(mese_ok):
+    import scheda
+    riga = scheda.registra(condizione(), esito=mese_ok, denominatore=1, comando=COMANDO, ordine=4,
+                           motivo=None if mese_ok else "i costi fissi del modello non rifanno il "
+                                                       "mese vero letto da Stripe")
+    print("SCRITTO nella scheda: blocco 4, esito %s, mesi veri confrontati %d"
+          % (riga["esito"], riga["denominatore"]))
 
 
 if __name__ == "__main__":

@@ -557,6 +557,31 @@
   "motivo": "",
   "quando": "2026-12-06T15:39:59"
  },
+ "7916d7ea7a27": {
+  "blocco": 4,
+  "comando": "python collaudi/conti_stripe.py --scrivi",
+  "commit": "7780eeb",
+  "condizione": "i costi fissi che Stripe prende ogni mese per ogni host pagato (conto attivo di Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
+  "denominatore": 1,
+  "esito": true,
+  "impronta": "bb065853841a",
+  "impronte_moduli": {
+   "fase106_dynamic_pricing": "da3e8db92758",
+   "fase119_calendario_prezzi": "639b1cc7da79",
+   "fase125_confronto_guest": "119ea6fb913c",
+   "fase147_tassa_comunale": "88b662186bf3",
+   "fase189_price_alerts": "4bc332dab757",
+   "fase190_rate_parity": "9f33601570d0",
+   "fase43_commissione": "36a13525e3a0",
+   "fase44_prezzo": "ae9adeea4b07",
+   "fase45_pricing": "8e36b1a277d9",
+   "fase66_tassa_soggiorno": "c859506f2386",
+   "fase69_trasparenza": "19e03f01b95e",
+   "fase98_policy_commissione": "85af2e6e564d"
+  },
+  "motivo": "",
+  "quando": "2026-12-06T18:10:22"
+ },
  "7d0c5b891c14": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella lingue --scrivi",

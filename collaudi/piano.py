@@ -155,15 +155,19 @@ PROVATO_SUL_VERO = (
     "3/10/2026 · prenotazione vera BVIP-7040 pagata con Link, cancellata dal voucher e rimborsata "
     "lo stesso giorno",
     "4/10/2026 · l'host (il fondatore) collegato a Stripe LIVE",
-    # 6/12/2026: le tre righe qui sotto lette su Stripe LIVE in sola lettura (saldo e movimenti dal
+    # 6/12/2026: le righe qui sotto lette su Stripe LIVE in sola lettura (saldo e movimenti dal
     # server, chat 839688db). Fino a quel giorno l'ultima riga diceva «quota di a2c63fd8 ferma da
     # ottobre, saldo negativo»: era vecchia di un mese, e il fondatore l'ha corretta a memoria.
+    # 6/12 sera (chat e4ebed04): la riga «MAI visto» diceva «arrivo in banca non riletto», ma il
+    # conto Stripe dell'host, riletto in sola lettura, ha il versamento del 9/11 «paid».
     "4/11/2026 · pagamento vero di 5,02 EUR con la carta del fondatore (Stripe trattiene 0,33) e "
     "bonifico all'host di 4,12 EUR partito, non stornato",
+    "9/11/2026 · i 4,12 EUR arrivati in banca all'host: versamento «paid» del 9/11 sul conto Stripe "
+    "dell'host (riletto il 6/12) e visti arrivare dal fondatore sul suo conto il 9/11",
     "9/11/2026 · partita anche la quota ferma da ottobre (a2c63fd8, 0,11 EUR): il saldo dei "
     "pagamenti resta a +0,05 EUR",
-    "MAI visto con soldi veri: l'arrivo in banca riletto dal conto dell'host (Stripe ha addebitato "
-    "una «Payout Fee» Connect per novembre, segno che un versamento c'e' stato, ma non e' riletto). "
+    "MAI visto con soldi veri: gli 0,11 EUR del 9/11 arrivati in banca -- il 6/12 sono ancora nel "
+    "saldo Stripe dell'host, che ha versamenti giornalieri, e il perche' non e' verificato. "
     "E da novembre Stripe addebita ogni mese costi fissi Connect e Radar (3,11 EUR per novembre, "
     "pagati il 2/12 coi 5 EUR della ricarica del 18/10: restano 1,94 EUR in «Rimborsi e contestazioni»)",
 )
@@ -505,6 +509,13 @@ BLOCCHI = (
             "ultimo e non lo paga l'host, la tassa cresce esatta con paganti e notti e un esente in "
             "piu' non la cambia",
             "da noi costa SEMPRE meno che sulle OTA, e l'host non puo' mentire sul prezzo",
+            # ⛔ IN CODA (6/12/2026, chat e4ebed04): i costi fissi mensili di Stripe per host pagato
+            # (Connect, Radar, versamento) visti sui movimenti veri del conto LIVE il 6/12 e assenti
+            # dal conto dei costi. La scrive `collaudi/conti_stripe.py --scrivi`.
+            "i costi fissi che Stripe prende ogni mese per ogni host pagato (conto attivo di "
+            "Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al "
+            "centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante "
+            "prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
         ),
     },
     {
