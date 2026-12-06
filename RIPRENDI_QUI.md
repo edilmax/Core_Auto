@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: c37bf31
+CONSEGNE AGGIORNATE A: 962df8c
+
+- AGGIORNAMENTO 6/12 sera tardi, g3-v2b-v2 CHIUSA CON GUARDIA (solo prove): `test_riconciliazione.TestG3v2bv2IResiSenzaIncassoSonoGliStessiDueVolte` legge con l'albero sintattico le chiamate vere `_giornale(tipo="rimborso", evento_id="<prefisso>" + ...)` di fase83 e la tupla `startswith((...))` di fase182, e pretende che coincidano tolto `rimborso_controversia:` (l'arbitro rende soldi gia' registrati come incasso, dichiarato nella classe). Premesse contro il confronto fra vuoti (S1). VISTA ROSSA sul guasto vero (la tupla di ieri, due prefissi, rimessa con l'editor): «LA RICONCILIAZIONE E LE STRADE DEI RIMBORSI NON COINCIDONO», mancanti `rimborso_anticipo_tardivo:` e `rimborso_tardivo:`; sha256 di fase182 8a8e76eb... identica. ⚠️ Al primo giro la prova era rossa per la premessa sbagliata (soglia «almeno 4» sulla tupla, che scattava prima del confronto): abbassata a «non vuota», rifatta la prova rossa, ora la vede il confronto. GRUPPO C FINITO nell'elenco di questa chat: g3-v2b-v1, g3-v3b, g10v6-v1a, g3-v4a-r1b, g3-v2b-n1, g3-v2a-v1 riparate, g3-v2b-v2 con guardia. PROSSIMO: dopo l'unione di #376 (giro nuovo su e5a8355), il ramo C sopra il master nuovo, le caselle scadute (fase83, fase162, fase182 cambiati), il cricchetto, i punti di mutazione contro master (tetto 80: il ramo C tocca molte righe di fase83, contarli PRIMA; se oltre, dividere in due PR), la PR.
 
 - AGGIORNAMENTO 6/12 sera tardi, g3-v2a-v1 RIPARATA (fase83, «autorizzato»): le quattro verifiche «la riga e' atterrata?» (arbitro `rimborso_controversia`, cancellazione dell'ospite, giro dei blocchi «blocco incassato dopo», e il ramo «importo dovuto sconosciuto» del giro) guardavano se esisteva UNA riga `rimborso` qualsiasi: con un'altra riga gia' nel libro la scrittura fallita taceva. Ora ognuna guarda la riga del SUO evento (`rimborso_controversia:<rif>`, `rimborso:<rif>` di serie). PROVE `test_fase83_server...test_g3v2av1_*` (4: due in `TestUnaControversiaApertaFermaISoldi`, una in `TestR2LaRigaDelRimborsoScrittaDalGiroSiVerifica`, una in `TestIlBloccoIncassatoSuUnaCancellazioneDellOspiteSiRestituisce`; l'altra riga scritta a mano, D19) ROSSE prima tutte e quattro, verdi dopo; con i quattro guasti rimessi con l'editor 4 rosse, tolti uno alla volta 3, 2, 1, 0; sha256 f4081b03... identica; le gemelle che pretendono il silenzio (k13_2_4, R2) verdi. Nota: durante la scrittura avevo cambiato per sbaglio il messaggio di una prova esistente (test_143), rimesso com'era: `git diff` non toglie righe esistenti. PROSSIMO: g3-v2b-v2 (guardia che lega i prefissi di fase182 alle strade di fase83); poi, dopo l'unione di #376, il ramo C sopra il master nuovo, caselle scadute, cricchetto, punti di mutazione (tetto 80: il ramo C ha molte righe in fase83, contare prima della PR).
 
@@ -6865,7 +6867,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8598 test
+SUITE ATTUALE: Ran 8599 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

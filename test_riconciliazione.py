@@ -440,6 +440,62 @@ class TestRiconciliazione(unittest.TestCase):
         self.assertIs(rep["ok"], False, rep)
 
 
+class TestG3v2bv2IResiSenzaIncassoSonoGliStessiDueVolte(unittest.TestCase):
+    """g3-v2b-v2 (6/12): la riconciliazione riconosce le sessioni pagate che il giornale racconta
+    SOLO con una riga di rimborso (nessun incasso) dal prefisso dell'evento. La riparazione g3-v2b
+    ne conosceva due su quattro: il pagamento tardivo e l'anticipo tardivo gridavano ogni notte
+    «webhook perso» (g3-v2b-v1). Questa guardia legge i due sorgenti e pretende che coincidano: una
+    strada nuova in fase83 che scrive un rimborso col suo evento diventa rossa qui lo stesso giorno,
+    finche' non si decide se va fra i resi senza incasso o fra quelli con l'incasso.
+    Conta solo le chiamate VERE (albero sintattico), non i commenti (sbaglio S6)."""
+
+    # l'arbitro rende soldi gia' registrati come incasso: non e' un reso senza incasso
+    CON_INCASSO = {"rimborso_controversia:"}
+
+    @staticmethod
+    def _albero(nome):
+        import ast
+        import os
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), nome),
+                  encoding="utf-8") as f:
+            return ast.parse(f.read())
+
+    def _prefissi_di_fase83(self):
+        import ast
+        out = set()
+        for n in ast.walk(self._albero("fase83_server.py")):
+            if not (isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "_giornale"):
+                continue
+            kw = {k.arg: k.value for k in n.keywords}
+            tipo, ev = kw.get("tipo"), kw.get("evento_id")
+            if (isinstance(tipo, ast.Constant) and tipo.value == "rimborso"
+                    and isinstance(ev, ast.BinOp) and isinstance(ev.left, ast.Constant)):
+                out.add(ev.left.value)
+        return out
+
+    def _prefissi_di_fase182(self):
+        import ast
+        out = set()
+        for n in ast.walk(self._albero("fase182_riconciliazione.py")):
+            if (isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "startswith"
+                    and n.args and isinstance(n.args[0], ast.Tuple)):
+                valori = {e.value for e in n.args[0].elts if isinstance(e, ast.Constant)}
+                if "lock_carta:" in valori:
+                    out |= valori
+        return out
+
+    def test_i_resi_senza_incasso_di_fase83_sono_quelli_che_la_riconciliazione_conosce(self):
+        di_83, di_182 = self._prefissi_di_fase83(), self._prefissi_di_fase182()
+        # S1: un confronto fra due vuoti non dice «uguali», dice «misura non valida»
+        self.assertGreaterEqual(len(di_83), 5, "MISURA NON VALIDA: righe di fase83 %r" % (di_83,))
+        self.assertTrue(di_182, "MISURA NON VALIDA: tupla di fase182 non trovata")
+        self.assertTrue(self.CON_INCASSO <= di_83, "PREMESSA: %r" % (di_83,))
+        self.assertEqual(sorted(di_83 - self.CON_INCASSO), sorted(di_182),
+                         "LA RICONCILIAZIONE E LE STRADE DEI RIMBORSI NON COINCIDONO: una sessione "
+                         "pagata senza incasso nel libro gridera' «webhook perso» ogni notte (o un "
+                         "prefisso di fase182 non ha piu' la sua strada)")
+
+
 class TestDoppiPagamentiSuOgniSequenza(unittest.TestCase):
     """g2 (25/11), skill property-based-testing di Trail of Bits: prenotazioni casuali con 1-3
     sessioni pagate, le ultime m registrate dal webhook come secondo pagamento, incasso del primo
