@@ -848,6 +848,23 @@ def _blocco_sostituito(rec: Any) -> bool:
     return isinstance(pi, str) and pi.startswith("pi_") and _blocco(rec)["stato"] == "nessuno"
 
 
+def _chiusa_dopo_il_segno(rec: Any) -> bool:
+    """g3-v2a-r1 (6/12, «autorizzato»): la prenotazione e' stata chiusa (ospite, host, admin) DOPO
+    il segno del pagamento vero che ha sostituito un blocco. Le chiusure decidono sotto
+    `_BONIFICI_LOCK`, come il segno: questa ha visto i soldi entrati e li ha gia' trattati con la
+    SUA regola -- rimborso pieno o penale, anche intera, con la quota dell'host gia' decisa. Non si
+    rende di nuovo: prima si guardava se c'era UNA riga di rimborso, e con la penale intera la riga
+    non c'e' (l'ospite riceveva tutto e l'host la sua quota). Chiusa PRIMA del segno = no."""
+    chiusi = ("rimborsato", "cancellata_host")
+    if not (isinstance(rec, dict) and rec.get("stato") in chiusi and _blocco_sostituito(rec)):
+        return False
+    try:
+        al_segno = _leggi_corpo(rec, "chiusa_dopo_il_segno").get("blocco_sostituito_stato")
+    except Exception:
+        return False
+    return isinstance(al_segno, str) and al_segno not in chiusi
+
+
 def _entro_ripensamento(voucher: Dict[str, Any]) -> bool:
     """Vero se dalla prenotazione sono passati meno di 172.800 secondi.
 
@@ -10346,16 +10363,7 @@ class RouterHTTP:
     def _lock_carta_rimborsa(self, rif, pi_id, pp_, rec, corpo, importo, provider):
         """Il ramo «diverso» di `_lock_carta_credito`, tenendo `_BONIFICI_LOCK`."""
         rec = pp_.info(rif) or rec
-        fc = getattr(self._sys, "finanza", None)
-        try:
-            _gia_reso = (rec.get("stato") in ("rimborsato", "cancellata_host") and fc is not None
-                         and any(m.get("tipo") == "rimborso" for m in fc.movimenti(rif)))
-        except Exception:
-            logger.warning("LOCK CARTA | codice: rimborso_non_verificato | riferimento: %s | "
-                           "messaggio: non si sa se una chiusura l'ha gia' reso, si rende",
-                           _rif_per_registro(rif), exc_info=True)
-            _gia_reso = False
-        if _gia_reso:
+        if _chiusa_dopo_il_segno(rec):
             logger.info("LOCK CARTA: '%s' gia' chiusa e resa da un'altra strada, niente secondo "
                         "rimborso", _rif_per_registro(rif))
             return "diverso"
@@ -12605,23 +12613,8 @@ class RouterHTTP:
                 # g3-v4a-r1 (3/12, «autorizzato»): il pagamento vero ha sostituito il blocco, e la
                 # chiusura (ospite, host, admin) e' arrivata DOPO il segno: vedeva i soldi entrati e
                 # li ha gia' resi. Una seconda riga era un doppio rimborso.
-                # E la prova vera: la riga di rimborso della chiusura c'e' nel libro (code-review
-                # 3/12: una chiusura che avesse deciso su una lettura vecchia non l'avrebbe scritta).
-                try:
-                    _al_segno = _leggi_corpo(rec, "conferma_sostituito").get(
-                        "blocco_sostituito_stato")
-                    _fc = getattr(self._sys, "finanza", None)
-                    _reso = (_blocco_sostituito(rec) and stato in ("rimborsato", "cancellata_host")
-                             and isinstance(_al_segno, str)
-                             and _al_segno not in ("rimborsato", "cancellata_host")
-                             and _fc is not None
-                             and any(m.get("tipo") == "rimborso" for m in _fc.movimenti(rif)))
-                except Exception:
-                    logger.warning("webhook | codice: rimborso_non_verificato | riferimento: %s | "
-                                   "messaggio: non si sa se la chiusura ha gia' reso il pagamento "
-                                   "vero, si scrive la riga", _rif_per_registro(rif), exc_info=True)
-                    _reso = False
-                if _reso:
+                # g3-v2a-r1 (6/12): anche con la penale intera, quando la chiusura non scrive righe.
+                if _chiusa_dopo_il_segno(rec):
                     logger.info("pagamento vero su '%s' in stato '%s': la chiusura l'ha gia' reso "
                                 "all'ospite, niente seconda riga", _rif_per_registro(rif), stato)
                     return

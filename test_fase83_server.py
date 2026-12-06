@@ -16363,6 +16363,53 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
                          "dovuti in lista %r, libro %r"
                          % (totale, dati, self._righe(rif), self._libro(rif)))
 
+    def _g3v2ar1_con_penale_fra_il_segno_e_la_conferma(self, politica):
+        # g3-v2a-r1, stessa radice nella conferma (variant-analysis 6/12): l'ospite cancella con una
+        # penale fra il segno e la conferma. La conferma non rende ne' di nuovo ne' la penale.
+        import fase111_cancellazione
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        self.stati_pi[self.PI_PRIMO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}):
+            self.assertEqual(200, self._paga(rif, cs, "", "evt_1")[0], "PREMESSA: il blocco")
+        self.stati_pi[self.PI_PRIMO] = "canceled"
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + 10 * 24 * 3600)
+        self.stati_pi[self.PI_C] = "succeeded"
+        totale = int(self._pendente(rif)[1].get("totale_cents") or 0)
+        vera, chiusa = type(self.r)._conferma_pagamento, []
+
+        def l_ospite_cancella_prima_della_conferma(srv, r):
+            if not chiusa:
+                with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                        mock.patch.dict(fase111_cancellazione.POLITICHE,
+                                        {"flessibile": fase111_cancellazione.POLITICHE[politica]}):
+                    chiusa.append(self.g("POST", "/api/concierge/cancella",
+                                         {"voucher_token": self._pendente(rif)[1].get("voucher_token")}))
+            return vera(srv, r)
+        with mock.patch.object(type(self.r), "_conferma_pagamento", autospec=True,
+                               side_effect=l_ospite_cancella_prima_della_conferma):
+            s2, e2 = self._paga(rif, "cs_terza_pagina", self.PI_C, "evt_C")
+        self.assertEqual((200, 200), (s2, chiusa[0][0]), "PREMESSA %r %r" % (e2, chiusa))
+        promesso = int(chiusa[0][1].get("rimborso_cents") or 0)
+        self.assertLess(promesso, totale, "PREMESSA: una penale %r" % (chiusa[0][1],))
+        dati = sum(imp for p, imp, _k in self.rimborsi if p == self.PI_C)
+        dovuti = sum(r[1] for r in self._righe(rif) if r[0] == self.PI_C)
+        libro = sum(imp for t, imp in self._libro(rif) if t == "rimborso")
+        self.assertEqual((promesso, promesso), (dati + dovuti, libro),
+                         "L'OSPITE HA CANCELLATO CON PENALE (promessi %d su %d): a Stripe %r, "
+                         "dovuti %r, libro %r" % (promesso, totale, self.rimborsi,
+                                                  self._righe(rif), self._libro(rif)))
+
+    def test_g3v2ar1_conferma_penale_a_meta_niente_seconda_riga(self):
+        self._g3v2ar1_con_penale_fra_il_segno_e_la_conferma("moderata")
+
+    def test_g3v2ar1_conferma_penale_intera_niente_riga_del_totale(self):
+        self._g3v2ar1_con_penale_fra_il_segno_e_la_conferma("non_rimborsabile")
+
     def test_g3v4ar1_l_host_cancella_su_una_lettura_vecchia_l_ospite_riceve_i_soldi(self):
         # code-review 3/12 sulla prima riparazione r1: l'host cancella, ha GIA' letto la prenotazione
         # (blocco annullato, niente segno), e in quell'istante il webhook scrive il segno del pagamento
@@ -16507,6 +16554,117 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.assertEqual((totale, totale), (dati + dovuti, libro),
                          "RIMBORSO DOPPIO O MANCANTE: a Stripe %r, dovuti %r, libro %r"
                          % (self.rimborsi, self._righe(rif), self._libro(rif)))
+
+    def _g3v2ar1_l_ospite_cancella_con_penale_prima_del_lock_carta(self, politica):
+        # g3-v2a-r1 (6/12): l'OSPITE cancella con una penale (fuori dalle 48 ore) prima che il lock
+        # della carta decida. Regola scelta (D16): la cancellazione chiude la prenotazione con la
+        # sua regola -- la quota dell'host e' gia' partita -- e il lock non rende ne' di nuovo ne'
+        # la penale: a Stripe, nella lista dei dovuti e nel libro esattamente quanto promesso.
+        import fase111_cancellazione
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        self.stati_pi[self.PI_PRIMO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}):
+            self.assertEqual(200, self._paga(rif, cs, "", "evt_1")[0], "PREMESSA: il blocco")
+        self.stati_pi[self.PI_PRIMO] = "canceled"
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + 10 * 24 * 3600)
+        self.stati_pi[self.PI_C] = "succeeded"
+        pp = self.sis.pagamenti_pendenti
+        con = pp._apri()
+        try:
+            dj = json.loads(con.execute("SELECT corpo_json FROM pendenti WHERE riferimento=?",
+                                        (rif,)).fetchone()[0])
+            dj.update(credito_id="cred-B", sconto_credito_cents=500)
+            with con:
+                con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?",
+                            (json.dumps(dj), rif))
+        finally:
+            con.close()
+        totale = int(dj.get("totale_cents") or 0)
+        vero, fatto = type(self.r)._lock_carta_credito, []
+
+        def prima_cancella_l_ospite(srv, r, pi):
+            if not fatto:
+                with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                        mock.patch.dict(fase111_cancellazione.POLITICHE,
+                                        {"flessibile": fase111_cancellazione.POLITICHE[politica]}):
+                    fatto.append(self.g("POST", "/api/concierge/cancella",
+                                        {"voucher_token": self._pendente(rif)[1].get("voucher_token")}))
+            return vero(srv, r, pi)
+        registro = types.SimpleNamespace(lega_carta=lambda imp, cred, r: "diverso",
+                                         libera=lambda *a, **k: None)
+        with mock.patch.object(self.sis, "credito_usati", registro, create=True), \
+                mock.patch.object(self.sis.stripe, "impronta_carta", return_value="FP-1",
+                                  create=True), \
+                mock.patch.object(type(self.r), "_lock_carta_credito", autospec=True,
+                                  side_effect=prima_cancella_l_ospite):
+            s2, e2 = self._paga(rif, "cs_terza_pagina", self.PI_C, "evt_C")
+        self.assertEqual((200, "credito_negato", 200), (s2, e2.get("lock_carta"), fatto[0][0]),
+                         "PREMESSA %r %r" % (e2, fatto))
+        promesso = int(fatto[0][1].get("rimborso_cents") or 0)
+        self.assertLess(promesso, totale, "PREMESSA: una penale %r" % (fatto[0][1],))
+        dati = sum(imp for p, imp, _k in self.rimborsi if p == self.PI_C)
+        dovuti = sum(r[1] for r in self._righe(rif) if r[0] == self.PI_C)
+        libro = sum(imp for t, imp in self._libro(rif) if t == "rimborso")
+        self.assertEqual((promesso, promesso), (dati + dovuti, libro),
+                         "L'OSPITE HA CANCELLATO CON PENALE (promessi %d su %d): a Stripe %r, "
+                         "dovuti %r, libro %r" % (promesso, totale, self.rimborsi,
+                                                  self._righe(rif), self._libro(rif)))
+
+    def test_g3v2ar1_pagamento_normale_chiuso_prima_del_lock_carta_rende_tutto_una_volta(self):
+        # code-review 6/12: senza blocco sulla carta il lock non guarda piu' la riga di rimborso.
+        # Una chiusura prima del lock trova la prenotazione NON pagata e non rende niente: il lock
+        # rende tutto, una volta sola.
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        pp = self.sis.pagamenti_pendenti
+        con = pp._apri()
+        try:
+            dj = json.loads(con.execute("SELECT corpo_json FROM pendenti WHERE riferimento=?",
+                                        (rif,)).fetchone()[0])
+            dj.update(credito_id="cred-B", sconto_credito_cents=500)
+            with con:
+                con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?",
+                            (json.dumps(dj), rif))
+        finally:
+            con.close()
+        totale, pi = int(dj.get("totale_cents") or 0), "pi_" + cs[3:]
+        self.stati_pi[pi] = "succeeded"
+        vero, fatto = type(self.r)._lock_carta_credito, []
+
+        def prima_chiude(srv, r, p):
+            if not fatto:
+                fatto.append(self.g("POST", "/api/concierge/cancella",
+                                    {"voucher_token": self._pendente(rif)[1].get("voucher_token")}))
+                fatto.append(self.g("POST", "/api/host/cancella", {"riferimento": rif}, self.H))
+            return vero(srv, r, p)
+        registro = types.SimpleNamespace(lega_carta=lambda imp, cred, r: "diverso",
+                                         libera=lambda *a, **k: None)
+        with mock.patch.object(self.sis, "credito_usati", registro, create=True), \
+                mock.patch.object(self.sis.stripe, "impronta_carta", return_value="FP-1",
+                                  create=True), \
+                mock.patch.object(type(self.r), "_lock_carta_credito", autospec=True,
+                                  side_effect=prima_chiude):
+            s2, e2 = self._paga(rif, cs, pi, "evt_N")
+        self.assertEqual((200, "credito_negato"), (s2, e2.get("lock_carta")),
+                         "PREMESSA %r %r" % (e2, fatto))
+        dati = sum(imp for p, imp, _k in self.rimborsi if p == pi)
+        dovuti = sum(r[1] for r in self._righe(rif) if r[0] == pi)
+        libro = sum(imp for t, imp in self._libro(rif) if t == "rimborso")
+        self.assertEqual((totale, totale), (dati + dovuti, libro),
+                         "chiusure %r: a Stripe %r, dovuti %r, libro %r"
+                         % (fatto, self.rimborsi, self._righe(rif), self._libro(rif)))
+
+    def test_g3v2ar1_penale_a_meta_il_lock_carta_non_rende_di_nuovo(self):
+        self._g3v2ar1_l_ospite_cancella_con_penale_prima_del_lock_carta("moderata")
+
+    def test_g3v2ar1_penale_intera_il_lock_carta_non_rende_tutto(self):
+        self._g3v2ar1_l_ospite_cancella_con_penale_prima_del_lock_carta("non_rimborsabile")
 
     def test_g3v4ar1_chiusa_fra_un_503_e_il_ritentativo_un_rimborso_solo(self):
         # g3-v4a-r1, seconda strada: il segno e' scritto, la conferma fallisce da noi (503), l'ospite
