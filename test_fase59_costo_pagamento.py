@@ -458,10 +458,59 @@ class TestICostiFissiDiStripeStannoNelConto(unittest.TestCase):
                                cwd=radice, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                env=dict(os.environ, PYTHONIOENCODING="utf-8"))
         uscita = esito.stdout.decode("utf-8", errors="replace")
-        self.assertEqual(esito.returncode, 0, uscita[-1500:])
+        # 6/12/2026: era «uscita 0». Con Klarna nel conto l'uscita e' 1, ed e' la verita': in promo
+        # ogni prenotazione Klarna sotto il pareggio ci fa perdere (strategia: decide il fondatore).
+        # Quale casella esce come lo dice TestIMetodiAccesiInLiveStannoNelConto.
+        self.assertEqual(esito.returncode, 1, uscita[-1500:])
         self.assertIn("(c) E I COSTI FISSI DEL MESE?", uscita)
         self.assertIn("rifa' il mese vero", uscita)
         self.assertIn("prenotazioni al mese", uscita)
+        perdite = uscita.split("CASI IN CUI CI RIMETTIAMO DAVVERO", 1)
+        self.assertEqual(len(perdite), 2, "il conto non elenca le perdite:\n" + uscita[-1500:])
+        self.assertIn("Klarna", perdite[1])
+
+
+class TestIMetodiAccesiInLiveStannoNelConto(unittest.TestCase):
+    """6/12/2026: Stripe LIVE (sola lettura) ha accesi, oltre alla carta, Klarna, Satispay e Amazon
+    Pay; `crea_link` li offre sugli arrivi in EUR. Il conto dei costi guardava solo le carte: su
+    Klarna, in promo, ogni prenotazione sotto il pareggio ci fa perdere e il conto non lo diceva.
+    Prezzi: stripe.com/it/pricing/local-payment-methods, letta il 6/12/2026 (riga Italia per
+    Klarna; Amazon Pay «non basate su carta»)."""
+
+    LISTINO = {"Klarna": (499, 40), "Satispay": (180, 25), "Amazon Pay": (150, 25)}
+
+    _conti = staticmethod(TestICostiFissiDiStripeStannoNelConto._conti)
+
+    def test_ogni_metodo_acceso_in_live_ha_la_sua_riga_col_listino(self):
+        righe = {nome: (bps, fisso) for nome, bps, fisso, _cambio in self._conti().CARTE}
+        trovati = {m: [v for n, v in righe.items() if n.startswith(m)] for m in self.LISTINO}
+        self.assertEqual(trovati, {m: [v] for m, v in self.LISTINO.items()},
+                         "righe del conto: %r" % sorted(righe))
+
+    def _main_con_scrivi(self, c):
+        import contextlib
+        import io as _io
+        chiamate = []
+        c.scrivi_casella = chiamate.append      # la scheda vera non si tocca
+        with contextlib.redirect_stdout(_io.StringIO()):
+            uscita = c.main(["--scrivi"])
+        return uscita, chiamate
+
+    def test_scrivi_esce_col_verdetto_della_casella_non_con_le_perdite(self):
+        """Il cricchetto in CI rifa' `--scrivi` e pretende uscita 0: la casella misura i costi fissi
+        (il mese vero), non se Klarna in promo ci fa perdere. Senza questa separazione la casella
+        verrebbe giudicata rossa per una cosa che non misura."""
+        uscita, chiamate = self._main_con_scrivi(self._conti())
+        self.assertEqual(chiamate, [True])
+        self.assertEqual(uscita, 0)
+
+    def test_scrivi_esce_rosso_se_il_mese_vero_non_torna(self):
+        # l'altra direzione (ferrea 10): la separazione non deve rendere l'uscita sempre 0
+        c = self._conti()
+        c.MESE_VERO = dict(c.MESE_VERO, addebitato_cents=c.MESE_VERO["addebitato_cents"] + 1)
+        uscita, chiamate = self._main_con_scrivi(c)
+        self.assertEqual(chiamate, [False])
+        self.assertEqual(uscita, 1)
 
 
 if __name__ == "__main__":
