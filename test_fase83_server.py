@@ -8202,6 +8202,91 @@ class TestIlBonificoFermatoDalBloccoRiparteAllIncasso(_BancoDelBonificoLegato):
                                  "%r" % (errori,))
                 self.assertEqual([], usati, "CREDITO CONSUMATO SENZA IL SEGNO SCRITTO")
 
+    # Giudice della CI sulla PR #376 (6/12): quattro punti di `_credito_host_al_pagamento`,
+    # `_chiusa_dopo_il_segno` e `_lock_carta_rimborsa` che nessuna prova attraversava. D19: gli
+    # stati si costruiscono a mano.
+    def _router_dello_sconto(self, segni, usati, segna=True, info=None):
+        rec = {"riferimento": "R-g376", "host_id": "h1",
+               "corpo_json": json.dumps({"commissione_cents": 3000, "valuta": "EUR"})}
+        r = RouterHTTP.__new__(RouterHTTP)
+        r._sys = types.SimpleNamespace(
+            finanza=None, payout=types.SimpleNamespace(aumenta_payout=lambda rif, c: True),
+            viral=types.SimpleNamespace(usa_credito=lambda h, c: usati.append(c) or
+                                        {"scontato_cents": c}),
+            pagamenti_pendenti=types.SimpleNamespace(
+                segna_blocco=lambda rif, **kw: segni.append(kw) or segna,
+                info=info or (lambda rif: dict(rec))))
+        return r, rec
+
+    def test_g376_il_segno_dello_sconto_porta_l_ora(self):
+        # fase83 `int(_t.time()) or 1`: il segno e' l'ora del consumo, non un 1 fisso
+        segni, usati = [], []
+        r, rec = self._router_dello_sconto(segni, usati)
+        with mock.patch.object(RouterHTTP, "_valore_del_credito", return_value=Decimal("1")), \
+                mock.patch("time.time", return_value=1765000000.5):
+            r._credito_host_al_pagamento("R-g376", rec)
+        self.assertEqual([1765000000], [s.get("sconto_host_ts") for s in segni], "%r" % (segni,))
+
+    def test_g376_con_la_commissione_a_zero_niente_segno(self):
+        # fase83 `_commissione_regalabile(dj) > 0`: a zero niente si consuma, e un segno scritto
+        # perderebbe lo sconto per sempre (code-review 3/12)
+        segni, usati = [], []
+        r, rec = self._router_dello_sconto(segni, usati)
+        with mock.patch.object(RouterHTTP, "_valore_del_credito", return_value=Decimal("1")), \
+                mock.patch.object(RouterHTTP, "_commissione_regalabile", return_value=0), \
+                mock.patch.object(RouterHTTP, "_applica_credito_host", return_value=0):
+            r._credito_host_al_pagamento("R-g376", rec)
+        self.assertEqual([], segni, "SEGNO SCRITTO CON LA COMMISSIONE A ZERO")
+
+    def test_g376_segno_non_scritto_e_corpo_illeggibile_grida(self):
+        # fase83 `except: _fatto = False`: il segno non si scrive e la rilettura non riesce -> non
+        # si sa se lo sconto c'e', si grida (prima: nessuna prova sul ramo dell'eccezione)
+        segni, usati = [], []
+        r, rec = self._router_dello_sconto(segni, usati, segna=False,
+                                           info=lambda rif: {"corpo_json": "{rotto"})
+        with mock.patch.object(RouterHTTP, "_valore_del_credito", return_value=Decimal("1")), \
+                self.assertLogs("core_auto.server", level="ERROR") as reg:
+            r._credito_host_al_pagamento("R-g376", rec)
+        self.assertEqual((1, []), (len([x for x in reg.records
+                                        if "codice: sconto_non_applicato" in x.getMessage()]),
+                                   usati), "%r" % ([x.getMessage() for x in reg.records],))
+
+    SOSTITUITO = {"blocco_pi": "pi_BLK", "blocco_annullato_ts": 5, "blocco_sostituito_ts": 9,
+                  "stripe_pi": "pi_VERO", "blocco_sostituito_stato": "pagato"}
+
+    def test_g376_chiusa_dopo_il_segno_col_corpo_illeggibile_dice_no(self):
+        # fase83 `_chiusa_dopo_il_segno`, ramo dell'eccezione: nel dubbio NON si salta il rimborso
+        rec = {"riferimento": "R-g376", "stato": "rimborsato",
+               "corpo_json": json.dumps(self.SOSTITUITO)}
+        self.assertIs(True, fase83_server._chiusa_dopo_il_segno(rec), "PREMESSA")
+        vero = fase83_server._leggi_corpo
+
+        def rotto_al_segno(r, dove, *a, **k):
+            if dove == "chiusa_dopo_il_segno":
+                raise ValueError("corpo illeggibile")
+            return vero(r, dove, *a, **k)
+        with mock.patch.object(fase83_server, "_leggi_corpo", side_effect=rotto_al_segno):
+            self.assertIs(False, fase83_server._chiusa_dopo_il_segno(rec))
+
+    def test_g376_il_lock_carta_decide_sulla_prenotazione_riletta(self):
+        # fase83 `rec = pp_.info(rif) or rec`: la lettura di prima del lucchetto e' vecchia. Se nel
+        # frattempo una chiusura e' arrivata dopo il segno (e ha reso i soldi), il lock non rende di
+        # nuovo; decidendo sulla lettura vecchia rendeva una seconda volta.
+        fresco = {"riferimento": "R-g376", "stato": "rimborsato",
+                  "corpo_json": json.dumps(self.SOSTITUITO)}
+        vecchio = dict(fresco, stato="pagato")
+        rimborsi = []
+        r = RouterHTTP.__new__(RouterHTTP)
+        r._sys = types.SimpleNamespace(
+            finanza=None, inventario=types.SimpleNamespace(rilascia=lambda *a, **k: None))
+        pp_ = types.SimpleNamespace(info=lambda rif: dict(fresco),
+                                    marca_da_rimborsare=lambda rif: True)
+        provider = types.SimpleNamespace(
+            rimborsa=lambda pi, imp, k: rimborsi.append((pi, imp)) or {"ok": True})
+        esito = r._lock_carta_rimborsa("R-g376", "pi_VERO", pp_, vecchio, {}, 40000, provider)
+        self.assertEqual(("diverso", []), (esito, rimborsi),
+                         "LOCK CARTA SULLA LETTURA VECCHIA: SECONDO RIMBORSO")
+
     def test_senza_TUTTO_OK_l_incasso_non_paga_l_host_prima_del_soggiorno(self):
         # l'altra direzione (ferrea 10): i soldi incassati non sono ancora dell'host
         b = self.pagata("casa-a3", "pi_a3", bloccata=True)
