@@ -155,9 +155,17 @@ PROVATO_SUL_VERO = (
     "3/10/2026 · prenotazione vera BVIP-7040 pagata con Link, cancellata dal voucher e rimborsata "
     "lo stesso giorno",
     "4/10/2026 · l'host (il fondatore) collegato a Stripe LIVE",
-    "MAI visto con soldi veri: il bonifico all'host arrivato in banca -- la quota di a2c63fd8 e' "
-    "ferma da ottobre perche' il saldo Stripe della piattaforma e' negativo, e si ritenta ogni ora "
-    "(la ricarica non si chiede al fondatore: dall'Italia non si puo')",
+    # 6/12/2026: le tre righe qui sotto lette su Stripe LIVE in sola lettura (saldo e movimenti dal
+    # server, chat 839688db). Fino a quel giorno l'ultima riga diceva «quota di a2c63fd8 ferma da
+    # ottobre, saldo negativo»: era vecchia di un mese, e il fondatore l'ha corretta a memoria.
+    "4/11/2026 · pagamento vero di 5,02 EUR con la carta del fondatore (Stripe trattiene 0,33) e "
+    "bonifico all'host di 4,12 EUR partito, non stornato",
+    "9/11/2026 · partita anche la quota ferma da ottobre (a2c63fd8, 0,11 EUR): il saldo dei "
+    "pagamenti resta a +0,05 EUR",
+    "MAI visto con soldi veri: l'arrivo in banca riletto dal conto dell'host (Stripe ha addebitato "
+    "una «Payout Fee» Connect per novembre, segno che un versamento c'e' stato, ma non e' riletto). "
+    "E da novembre Stripe addebita ogni mese costi fissi Connect e Radar (3,11 EUR per novembre, "
+    "pagati il 2/12 coi 5 EUR della ricarica del 18/10: restano 1,94 EUR in «Rimborsi e contestazioni»)",
 )
 
 # ==============================================================================
