@@ -16472,6 +16472,90 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
     def test_g3v2ar1_conferma_penale_intera_niente_riga_del_totale(self):
         self._g3v2ar1_con_penale_fra_il_segno_e_la_conferma("non_rimborsabile")
 
+    # g3-v4a-r1b (6/12, sonda `misura_r1b` nello scratchpad 839688db): chiusa FRA il segno del
+    # pagamento vero e la conferma, la conferma esce dal ramo «non confermabile» e non scrive niente.
+    # Misurato: incasso e commissione mai nel libro, e con una penale la quota dell'host restava
+    # 'in_attesa' per sempre (l'host non veniva pagato). Nell'ordine normale (chiusa DOPO la
+    # conferma) il libro ha incasso e commissione e la quota e' 'maturato': i due ordini devono
+    # finire uguali.
+    def _g3v4ar1b_chiusa_fra_il_segno_e_la_conferma(self, chi, politica="flessibile"):
+        import fase111_cancellazione
+        s, c = self._book()
+        self.assertEqual(201, s, "%r" % (c,))
+        rif, cs = c["riferimento"], c["payment_url"].rsplit("/", 1)[-1]
+        self.stati_pi[self.PI_PRIMO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_PRIMO}):
+            self.assertEqual(200, self._paga(rif, cs, "", "evt_1")[0], "PREMESSA: il blocco")
+        self.stati_pi[self.PI_PRIMO] = "canceled"
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + 10 * 24 * 3600)
+        self.stati_pi[self.PI_C] = "succeeded"
+        vera, chiusa = type(self.r)._conferma_pagamento, []
+
+        def chiude_prima_della_conferma(srv, r):
+            if not chiusa:
+                if chi == "host":
+                    chiusa.append(self.g("POST", "/api/host/cancella", {"riferimento": rif}, self.H))
+                elif chi == "admin":
+                    idem = (self.sis.pagamenti_pendenti.info(rif) or {}).get("idem_key") or ""
+                    chiusa.append(self.g("POST", "/api/admin/rimborso",
+                                         {"alloggio_id": "casa1", "check_in": self.ci,
+                                          "check_out": self.co, "idem_key": idem},
+                                         {"X-Admin-Key": "ak"}))
+                else:
+                    with mock.patch.object(fase83_server, "_entro_ripensamento",
+                                           return_value=False), \
+                            mock.patch.dict(fase111_cancellazione.POLITICHE,
+                                            {"flessibile": fase111_cancellazione.POLITICHE[politica]}):
+                        chiusa.append(self.g("POST", "/api/concierge/cancella",
+                                             {"voucher_token":
+                                              self._pendente(rif)[1].get("voucher_token")}))
+            return vera(srv, r)
+        with mock.patch.object(type(self.r), "_conferma_pagamento", autospec=True,
+                               side_effect=chiude_prima_della_conferma):
+            s2, e2 = self._paga(rif, "cs_terza_pagina", self.PI_C, "evt_C")
+        self.assertEqual((200, 200), (s2, chiusa[0][0]), "PREMESSA %r %r" % (e2, chiusa))
+        totale = int(self._pendente(rif)[1].get("totale_cents") or 0)
+        bonifici = [(r.get("stato"), int(r.get("minori") or 0)) for r in self.sis.payout.tutti()
+                    if r.get("prenotazione_id") == rif]
+        return rif, totale, self._libro(rif), bonifici
+
+    def _g3v4ar1b_con_penale(self, politica, quota_host):
+        rif, totale, libro, bonifici = self._g3v4ar1b_chiusa_fra_il_segno_e_la_conferma(
+            "ospite", politica)
+        self.assertEqual((("incasso", totale), [("maturato", quota_host)]),
+                         (next((m for m in libro if m[0] == "incasso"), None), bonifici),
+                         "CHIUSA FRA IL SEGNO E LA CONFERMA: incasso fuori dal libro o quota "
+                         "dell'host ferma. libro %r, bonifici %r" % (libro, bonifici))
+        self.assertIn("commissione", [m[0] for m in libro], "%r" % (libro,))
+
+    def test_g3v4ar1b_penale_a_meta_la_quota_dell_host_matura(self):
+        self._g3v4ar1b_con_penale("moderata", 16400)
+
+    def test_g3v4ar1b_penale_intera_la_quota_dell_host_matura(self):
+        self._g3v4ar1b_con_penale("non_rimborsabile", 32800)
+
+    def _g3v4ar1b_rimborso_pieno(self, chi):
+        rif, totale, libro, bonifici = self._g3v4ar1b_chiusa_fra_il_segno_e_la_conferma(chi)
+        tipi = [m[0] for m in libro]
+        self.assertEqual((True, True, True, []),
+                         (("incasso", totale) in libro, ("rimborso", totale) in libro,
+                          tipi.count("commissione") == tipi.count("storno_commissione") == 1,
+                          bonifici),
+                         "RIMBORSO PIENO FRA IL SEGNO E LA CONFERMA (%s): libro %r, bonifici %r"
+                         % (chi, libro, bonifici))
+
+    def test_g3v4ar1b_rimborso_pieno_dell_ospite_entra_nei_conti(self):
+        self._g3v4ar1b_rimborso_pieno("ospite")
+
+    def test_g3v4ar1b_cancellazione_dell_host_entra_nei_conti(self):
+        self._g3v4ar1b_rimborso_pieno("host")
+
+    def test_g3v4ar1b_rimborso_dell_admin_entra_nei_conti(self):
+        self._g3v4ar1b_rimborso_pieno("admin")
+
     def test_g3v4ar1_l_host_cancella_su_una_lettura_vecchia_l_ospite_riceve_i_soldi(self):
         # code-review 3/12 sulla prima riparazione r1: l'host cancella, ha GIA' letto la prenotazione
         # (blocco annullato, niente segno), e in quell'istante il webhook scrive il segno del pagamento

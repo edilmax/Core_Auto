@@ -5757,6 +5757,7 @@ class RouterHTTP:
             return 409, {"errore": "controversia_aperta"}
         if self._corpo_rotto(_rif_c, "admin_rimborso"):
             return 503, {"errore": "corpo_illeggibile"}
+        self._incasso_del_pagamento_vero(_rif_c)        # g3-v4a-r1b
         try:
             e = self._sys.inventario.rilascia(alloggio, ci, co, idem_key=idem)
         except Exception:
@@ -9227,6 +9228,7 @@ class RouterHTTP:
                          "riferimento: %s | messaggio: cancellazione non eseguita, il corpo va "
                          "sistemato a mano", _rif_per_registro(ref))
             return 503, {"errore": "corpo_illeggibile"}
+        self._incasso_del_pagamento_vero(ref)           # g3-v4a-r1b
         guest = int(dj.get("totale_cents", 0)) or int(dj.get("prezzo_guest_cents", 0))
         rimborso_ospite = _incassato_online(dj, guest)   # CP2 (8/11): la penale resta sul totale
         valuta = dj.get("valuta", "EUR")
@@ -9773,6 +9775,7 @@ class RouterHTTP:
                 return 409, {"errore": "soggiorno_iniziato"}
             if self._controversia_aperta(rif):
                 return 409, {"errore": "controversia_aperta"}
+            self._incasso_del_pagamento_vero(rif)       # g3-v4a-r1b
         # POLITICA dal VOUCHER FIRMATO (scelta dall'host, anti-furbata) - NON dalla richiesta
         politica = v.get("politica") or self._politica_alloggio(allog)
         # PAGA IN STRUTTURA (FASE 3): online abbiamo incassato solo l'ANTICIPO (fee di servizio
@@ -12280,6 +12283,19 @@ class RouterHTTP:
                      _rif_per_registro(rif), pi,
                      _testo_per_registro(str((esito or {}).get("motivo") or "")))
         return "fallito"
+
+    def _incasso_del_pagamento_vero(self, rif):
+        """g3-v4a-r1b (6/12, «autorizzato»): una chiusura (ospite, host, admin) arrivata FRA il segno
+        del pagamento vero che ha sostituito un blocco e la sua conferma trova i soldi entrati e un
+        libro senza incasso ne' commissione, con la quota dell'host ancora 'in_attesa': la conferma
+        poi esce da `_chiusa_dopo_il_segno` e nessuno li scriveva piu' (misurato: l'host non veniva
+        pagato). Si scrive adesso cio' che la conferma avrebbe scritto, PRIMA dei passi della
+        chiusura, cosi' finisce come nell'ordine normale. `_riasserisci_incasso` e' ripetibile e
+        'maturato' nasce solo da 'in_attesa'. Lo chiamano le tre chiusure tenendo `_BONIFICI_LOCK`."""
+        pp = getattr(self._sys, "pagamenti_pendenti", None)
+        rec = pp.info(rif) if pp is not None and rif else None
+        if isinstance(rec, dict) and rec.get("stato") == "pagato" and _blocco_sostituito(rec):
+            self._riasserisci_incasso(rec, rif)
 
     def _chiudi_blocco(self, rif, rec, trattenuto=0):
         """Una prenotazione PAGATA si chiude (cancellazione, rimborso, pagamento non
