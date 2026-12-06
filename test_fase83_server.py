@@ -17111,6 +17111,63 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
         self.assertEqual((self.PI_SECONDO, None), (dj.get("blocco_pi"),
                                                    dj.get("blocco_annullato_ts")), "%r" % (dj,))
 
+    # g3-v3b (6/12): il blocco tenuto e' gia' SCADUTO su Stripe ma da noi e' ancora «aperto» (il
+    # giro orario non l'ha riletto) quando arriva un pagamento nuovo. Il webhook lo prendeva per un
+    # secondo pagamento qualsiasi: un blocco nuovo finiva fra quelli da annullare (un pagamento vero
+    # fra quelli da restituire) e il giro dopo trovava il vecchio scaduto: prenotazione confermata
+    # senza un soldo, ERROR «contattare l'ospite». D19: lo stato scaduto si costruisce a mano.
+    def _g3v3b_tenuto_un_blocco(self, sul_conto):
+        rif = self._secondo_pagamento()
+        self.assertTrue(self.sis.pagamenti_pendenti.segna_blocco(
+            rif, blocco_pi=self.PI_PRIMO, blocco_incassa_dal_ts=int(time.time()) + 3600),
+            "PREMESSA")
+        self.stati_pi[self.PI_PRIMO] = sul_conto
+        return rif
+
+    def _g3v3b_arriva_un_blocco(self, rif):
+        self.stati_pi[self.PI_SECONDO] = "requires_capture"
+        with mock.patch.object(self.sis.stripe, "stato_sessione", return_value="unpaid"), \
+                mock.patch.object(self.sis.stripe, "pagamento_della_sessione",
+                                  return_value={"ok": True, "stato": "requires_capture",
+                                                "pi": self.PI_SECONDO}):
+            return self._paga(rif, "cs_altra_pagina", "", "evt_2")
+
+    def test_g3v3b_blocco_scaduto_su_stripe_il_blocco_nuovo_prende_il_suo_posto(self):
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        rif = self._g3v3b_tenuto_un_blocco("canceled")
+        s, esito = self._g3v3b_arriva_un_blocco(rif)
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((200, self.PI_SECONDO, (self.PI_SECONDO, "aperto"), []),
+                         (s, dj.get("stripe_pi"),
+                          (blocco_della_carta(dj)["pi"], blocco_della_carta(dj)["stato"]),
+                          self._righe(rif)),
+                         "IL BLOCCO VIVO E' FINITO FRA QUELLI DA ANNULLARE mentre il tenuto e' "
+                         "scaduto: %r %r" % (esito, dj))
+        self.assertIn(rif, [r["riferimento"] for r in self.sis.pagamenti_pendenti.blocchi_aperti()],
+                      "il giro orario che incassa i blocchi non lo vede")
+
+    def test_g3v3b_blocco_scaduto_su_stripe_il_pagamento_vero_prende_il_suo_posto(self):
+        from fase162_pagamenti_pendenti import blocco_della_carta
+        rif = self._g3v3b_tenuto_un_blocco("canceled")
+        self.stati_pi[self.PI_SECONDO] = "succeeded"
+        s, esito = self._paga(rif, "cs_altra_pagina", self.PI_SECONDO, "evt_2")
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((200, self.PI_SECONDO, "nessuno", []),
+                         (s, dj.get("stripe_pi"), blocco_della_carta(dj)["stato"],
+                          self._righe(rif)),
+                         "IL PAGAMENTO VERO E' FINITO FRA QUELLI DA RESTITUIRE mentre il tenuto e' "
+                         "scaduto: %r %r" % (esito, dj))
+
+    def test_g3v3b_blocco_ancora_vivo_su_stripe_il_nuovo_resta_da_annullare(self):
+        # GEMELLO (ferrea 10): il tenuto e' vivo, il nuovo e' un secondo pagamento come sempre
+        rif = self._g3v3b_tenuto_un_blocco("requires_capture")
+        self.assertEqual(200, self._g3v3b_arriva_un_blocco(rif)[0])
+        _rec, dj = self._pendente(rif)
+        self.assertEqual((self.PI_PRIMO, self.PI_PRIMO, [(self.PI_SECONDO, "annullo", True)]),
+                         (dj.get("stripe_pi"), dj.get("blocco_pi"),
+                          [(r[0], r[2], r[3]) for r in self._righe(rif)]), "%r" % (dj,))
+        self.assertIsNone(dj.get("blocco_annullato_ts"), "SEGNATO SCADUTO UN BLOCCO VIVO")
+
     def test_g9_un_fornitore_che_non_sa_annullare_non_finge_l_annullo(self):
         # giudice della CI #366: il ripiego `{"ok": False}` di `_annulla_blocco` senza `annulla`
         pp = self.sis.pagamenti_pendenti

@@ -11575,6 +11575,19 @@ class RouterHTTP:
                              "motivo": "sessione_senza_pagamento"}
             if (_pi_tenuto.startswith("pi_") and _pi_arrivato.startswith("pi_")
                     and _pi_arrivato != _pi_tenuto):
+                # g3-v3b (6/12, «autorizzato»): il tenuto e' un blocco ancora «aperto» da noi, ma su
+                # Stripe l'autorizzazione puo' essere gia' scaduta (il giro orario non l'ha riletta).
+                # Si rilegge: se e' annullato lo si segna adesso, come farebbe il giro, e il
+                # pagamento nuovo prende il suo posto (g9, g3-v4a) invece di finire fra quelli da
+                # annullare o restituire con la prenotazione senza soldi. Non si sa: come prima.
+                _b_tenuto = _blocco(_gia)
+                if (_gia.get("stato") in ("in_attesa", "scaduto", "pagato")
+                        and (_b_tenuto["pi"], _b_tenuto["stato"]) == (_pi_tenuto, "aperto")
+                        and self._stato_pi(_pi_tenuto) == "canceled"):
+                    import time as _t
+                    _pp_gia.segna_blocco(rif, pi_atteso=_pi_tenuto,
+                                         blocco_annullato_ts=int(_t.time()) or 1)
+                    _gia = _pp_gia.info(rif) or _gia
                 # g5 (30/11, code-review): l'eccezione `dopo_blocco` solo su una prenotazione APERTA.
                 # Su una CHIUSA il pagamento nuovo non «diventa il pagamento» (l'ERROR lo direbbe al
                 # Guardiano), e la strada di sempre lo inghiottiva: `_chiudi_blocco` vede il blocco
