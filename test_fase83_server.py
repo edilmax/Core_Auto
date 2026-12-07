@@ -8085,6 +8085,7 @@ class TestG11v2IlSegnoDaRimborsareNonSparisce(_BancoDelBonificoLegato):
         pp.marca_da_rimborsare = marca
         with self.assertLogs("core_auto.server", level="INFO") as log:
             s, c = self.paga(rif, pi)
+        self.registrati = log.records
         return rif, pi, s, c, log.output
 
     def test_g11v2_blocco_tardivo_gia_segnato_nessun_allarme_ne_ritentativo(self):
@@ -8116,6 +8117,12 @@ class TestG11v2IlSegnoDaRimborsareNonSparisce(_BancoDelBonificoLegato):
         self.assertTrue([r for r in registro
                          if r.startswith("ERROR") and "marcatura_rimborso_fallita" in r],
                         "nessun ERROR col suo codice: %r" % (registro,))
+        # il giudice della CI (PR #380): senza la traccia dell'eccezione l'ERROR dice «non si
+        # scrive» ma non PERCHE' (archivio bloccato, disco pieno, ...): rimedi opposti
+        self.assertTrue([r for r in self.registrati
+                         if "marcatura_rimborso_fallita" in r.getMessage() and r.exc_info
+                         and r.exc_info[0] is sqlite3.OperationalError],
+                        "l'ERROR della marcatura non porta l'eccezione che l'ha causato")
 
 
 class TestIlBonificoFermatoDalBloccoRiparteAllIncasso(_BancoDelBonificoLegato):
