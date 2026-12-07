@@ -7,7 +7,8 @@
 > Niente resta "costruito e dimenticato". Se una cosa è costruita ma spenta → va scritta nella
 > tabella "COSTRUITO ma SPENTO" con **come accenderla**.
 >
-> Aggiornato: 2026-07-16. Vedi anche le memory `bookinvip-*` (dettagli per area) e
+> Aggiornato: 2026-12-07 (questa riga diceva 2026-07-16 mentre il diario arrivava a dicembre:
+> la data vera dell'ultima voce si legge nel diario qui sotto). Vedi anche le memory `bookinvip-*` (dettagli per area) e
 > `_MAPPA_PROGETTO.md`. La verità di runtime è sempre il codice: verifica prima di asserire.
 
 ---
@@ -45,11 +46,16 @@
   (`--parziale`), e la dichiarazione **non condona i buchi TROVATI**: un sopravvissuto resta
   rosso. Guardie: `test_un_giro_che_ha_lasciato_punti_FUORI_non_esce_verde` (giro vero, vista
   ROSSA prima: *11 punti oltre il tempo, uscita 0*) e `test_il_verdetto_conta_i_punti_NON_esaminati`
-- **2** · **ri-confermare un «ucciso»** rieseguendolo (un test instabile gonfia il punteggio)
+- **2** · ✅ **FATTO 2026-08-19** — un «ucciso» si **ri-conferma** rieseguendolo (un test
+  instabile gonfia il punteggio): `giro_su_moduli(..., riconferme=3)` in
+  `collaudi/mutazione_prodotto.py`, diario «2026-08-19 (5) — PEZZO 2 DEL PIANO». *(Segnato qui
+  solo il 2026-12-07: fino ad allora questo blocco, stampato a ogni avvio, lo dava ancora da fare.)*
 - **C** · sgonfiare `CLAUDE.md` in blocchi meccanici — ⛔ e **aggiornare `conta_regole()` nello
   stesso commit**, o la guardia dei numeri diventa rossa
-- **B** · chiudere le due rotte pubbliche che **scrivono senza identità** (`_split_crea`,
-  `_split_paga`) — ⛔ tocca produzione: serve **«autorizzato»**
+- **B** · ✅ **FATTO 2026-08-20** (col via del fondatore) — le due rotte pubbliche che
+  **scrivevano senza identità** (`_split_crea`, `_split_paga`) ora pretendono il voucher firmato
+  della prenotazione, e la prenotazione si prende dal voucher, non dal corpo (commento «pezzo B
+  del piano» in `fase83_server.py`). *(Segnato qui solo il 2026-12-07, come il pezzo 2.)*
 - **3** · ✅ **FATTO 2026-08-21** — la **produzione decide cosa vale la pena rompere**.
   `giro_su_moduli` chiede a `raggiungibilita.py` chi la produzione esegue davvero e **non muta**
   i moduli che non raggiunge, **contandoli e nominandoli** (`rinunce["fuori_produzione"]`).
@@ -826,6 +832,8 @@ L'ordine l'ha dato il fondatore: prima i difetti su soldi e fiducia. Ognuno con 
 **6/12 sera tardi, g3-v2b-n1 (ramo `soldi-gruppoC-20261206`; fase83, «autorizzato»).** Cosa era rotto: il lock carta e la riga `rimborso_non_confermabile` restituivano `totale_cents` anche a chi aveva pagato online solo l'anticipo («paga in struttura»). Sistemato: `_pagato_online_cents` nei due punti. Guardie `test_lock_carta_credito...test_g3v2bn1_*` e `test_fase83_server...test_g3v2bn1_*`. Stato: ACCESO.
 
 **6/12 sera tardi, g3-v2a-v1 (ramo `soldi-gruppoC-20261206`; fase83, «autorizzato»).** Cosa era rotto: le verifiche «la riga del rimborso e' atterrata?» (arbitro, cancellazione dell'ospite, giro dei blocchi, importo sconosciuto) cercavano una riga `rimborso` qualsiasi; un'altra riga gia' presente nascondeva una scrittura fallita. Sistemato: ognuna cerca la riga col suo `evento_id`. Guardie `test_fase83_server...test_g3v2av1_*` (4). Stato: ACCESO.
+
+**7/12, il blocco 1 rimisurato dopo i gruppi B e C, e il piano di questo registro corretto (ramo `rimisura-blocco1-20261207`, chat 1699d8f3; solo `collaudi/scheda.json` e documenti, nessuna riga di produzione, nessuna guardia cambiata).** Perche' si rimisurava: le unioni di dicembre hanno cambiato fase85 (#373, 2/12), fase162 e fase182 (#376 il 6/12, #377 a mezzanotte fra il 6 e il 7/12; misurato con `git log --first-parent master -- <file>`), e sei caselle del blocco 1 erano SCADUTE (la misura parlava del codice di prima). Rimisurate col comando della macchina (`python collaudi/rimisura.py`, poi a mano la riconciliazione con le letture del VPS e il giro di mutazione dei cinque moduli del percorso del denaro): rimborsi 10 strade su 10 con l'E2E contro Stripe di prova verde, orologi 34/34, produzione 9/9 e ogni ora 8/8 letti dal server vivo, riconciliazione notturna verde, mutazione 385 provati, 384 uccisi, 0 sopravvissuti, 1 equivalente gia' dimostrato, sha256 dei cinque moduli uguali prima e dopo. Blocco 1: 17 su 23; restano le sei tecniche del 15/11, mai misurate. Trovato rileggendo questo registro: il blocco PIANO in cima (stampato da `collaudi/regole_avvio.py`) dava ancora da fare il pezzo B (chiuso il 20/8) e il pezzo 2 (fatto il 19/8), e la riga «Aggiornato» diceva luglio: corretti. Dettaglio e numeri: RIPRENDI_QUI, voce «RICONTROLLO E RIMISURA DEL 7/12».
 
 **3/12 sera, g3-v4a-r1, r2, n1, n2: i quattro rilievi della code-review su 17b6529 (ramo `soldi-gruppoB-20261202`; fase83 e fase162, «autorizzato»).** (r1) Cosa era rotto: il segno `blocco_sostituito_ts` nasce col salvataggio della sessione, prima che il webhook prenda `_BONIFICI_LOCK` per la conferma; una chiusura in quell'attimo (o fra un 503 e il ritentativo) vedeva i soldi entrati e scriveva il suo rimborso, poi la conferma arrivava al ramo «non confermabile» e scriveva `rimborso_non_confermabile` per il totale: due righe da 400,00 per un pagamento, piu' un «RIMBORSARE a mano» falso. Sistemato: `salva_stripe_session` scrive nella stessa transazione anche `blocco_sostituito_stato` (lo stato in quell'istante) e il webhook la chiama sotto `_BONIFICI_LOCK` (le chiusure leggono e decidono sotto lo stesso lucchetto); il ramo «non confermabile» non riscrive se la prenotazione e' stata chiusa (rimborsato, cancellata_host) DOPO il segno E nel libro c'e' gia' la riga «rimborso» della chiusura. La prima stesura, senza lucchetto e senza la prova del libro, faceva tenere i soldi quando l'host cancellava su una lettura vecchia (code-review; guardia `test_g3v4ar1_l_host_cancella_su_una_lettura_vecchia_*`). Guardie `test_g3v4ar1_*` (2, trappola sulla conferma e strada del 503) e `test_fase162_hold_pagamento...test_g3v4ar1_*`. (r2) Cosa era rotto: la strada del ritentativo chiamava `_credito_host_al_pagamento` a ogni consegna; l'anti-doppio era solo la riga `sconto_commissione` del libro, e senza quella riga (libro spento o guasto) ogni consegna consumava altro credito e alzava il bonifico (misurato: 194,00 -> 234,00 in due consegne). Sistemato: segno `sconto_host_ts` (nuovo in `CAMPI_BLOCCO`) scritto con `segna_blocco(..., solo_se_assente=True)` PRIMA del consumo e solo se il consumo e' possibile (credito, bonifico, commissione e cambio presenti: altrimenti il ritentativo riprova come prima); se c'e' gia' non si consuma; se non si scrive, ERROR `sconto_non_applicato`. Guardie `test_g3v4ar2_*` (2) e `test_fase162...test_g3v4ar2_*`. (n1) `_bonifico_della_garanzia_decisa`: da WARNING senza codice a ERROR `bonifico_non_ripartito` e False; sulla strada del webhook -> 503, Stripe ritenta. Guardia `test_g3v4an1_*`; cambiata `test_se_la_garanzia_non_si_legge_*` (cercava il WARNING, ora l'ERROR). (n2) `_blocco_sostituito` lo dice il lettore unico, non il segno letto a mano. Guardia `test_g3v4an2_*`. Stato: ACCESO.
 
