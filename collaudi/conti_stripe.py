@@ -52,6 +52,18 @@ Cosa la (c) NON guarda (D18 punto 3):
     i movimenti di novembre 2026 si' (un mese solo);
   · come arrotonda Stripe la percentuale dei versamenti: qui all'unita' piu' vicina, che sul mese
     vero torna, ma un mese solo non distingue fra i modi di arrotondare.
+
+I METODI NON CARTA, dal 6/12/2026: i metodi accesi su Stripe LIVE stanno nelle righe accanto alle
+carte (prezzi di listino, fonte nella tabella). Il 6/12 c'era anche Klarna, che nei primi 90 giorni
+ci faceva perdere sotto il pareggio: il 7/12 il fondatore l'ha fatto spegnere sul conto (la riga da
+rimettere se si riaccende sta nella tabella). Uscita senza --scrivi: 1 se un metodo acceso ci fa
+perdere; con --scrivi l'uscita e' quella della casella (il mese vero).
+Cosa NON guarda sui metodi (D18 punto 3):
+  · quali metodi sono accesi OGGI: lo dice Stripe LIVE, che questo conto non legge (la tabella e'
+    allineata a mano, l'ultima lettura e' del 7/12/2026);
+  · quanti ospiti pagano con ciascun metodo: ogni riga e' il caso in cui paghino TUTTI cosi';
+  · come arrotonda Stripe su questi metodi: si assume come sulla carta, mai misurato;
+  · le contestazioni perse (20 EUR su Amazon Pay, stessa pagina) e il +2% di conversione.
 """
 import io
 import os
@@ -115,6 +127,15 @@ CARTE = [
     ("europea premium",         280, 25, False),
     ("internazionale",          325, 25, False),   # 3,25% MISURATO (il listino dice 3,15)
     ("internaz. + cambio val.", 525, 25, True),    # 3,25% + 2% conversione, misurati
+    # 6/12/2026: i metodi NON carta accesi su Stripe LIVE (letti in sola lettura dal server) e offerti
+    # da `crea_link` sugli arrivi in EUR. Fonte: stripe.com/it/pricing/local-payment-methods, letta il
+    # 6/12/2026 (Amazon Pay: «transazioni non basate su carta»). Listino, non misurato: nessun
+    # pagamento vero e' mai passato da questi metodi.
+    # ⛔ KLARNA E' SPENTO sul conto dal 7/12/2026 (scelta del fondatore: nei primi 90 giorni e
+    # nell'acconto del «paga in struttura» ci faceva perdere). Se si riaccende, la sua riga torna
+    # QUI, col listino della riga Italia della stessa pagina: ("Klarna", 499, 40, False).
+    ("Satispay",                180, 25, False),
+    ("Amazon Pay",              150, 25, False),
 ]
 
 # ── 3) LE ETA' DELL'HOST (la rampa) ──────────────────────────────────────────
@@ -313,6 +334,12 @@ def main(argv=None):
     print("USCITA: %d" % uscita)
     if "--scrivi" in (sys.argv[1:] if argv is None else argv):
         scrivi_casella(mese_ok)
+        # La casella misura i costi fissi (il mese vero), non le perdite della (b): il cricchetto
+        # della CI rifa' questo comando e pretende uscita 0, e una perdita su Klarna in promo (scelta
+        # di strategia) la farebbe rossa per una cosa che non misura. Le perdite restano qui sopra
+        # e nell'uscita senza --scrivi. Guardia: test_fase59_costo_pagamento, metodi accesi in LIVE.
+        print("USCITA DELLA CASELLA (--scrivi): %d" % (0 if mese_ok else 1))
+        return 0 if mese_ok else 1
     return uscita
 
 

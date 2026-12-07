@@ -560,7 +560,7 @@
  "7916d7ea7a27": {
   "blocco": 4,
   "comando": "python collaudi/conti_stripe.py --scrivi",
-  "commit": "7780eeb",
+  "commit": "b0c91a1",
   "condizione": "i costi fissi che Stripe prende ogni mese per ogni host pagato (conto attivo di Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
   "denominatore": 1,
   "esito": true,
@@ -580,7 +580,7 @@
    "fase98_policy_commissione": "85af2e6e564d"
   },
   "motivo": "",
-  "quando": "2026-12-06T18:10:22"
+  "quando": "2026-12-07T00:03:52"
  },
  "7d0c5b891c14": {
   "blocco": 5,
