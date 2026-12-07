@@ -1116,6 +1116,189 @@ class TestLaListaDeiRimborsiDovuti(unittest.TestCase):
             else:
                 os.environ["PAGA_STRUTTURA_ATTIVO"] = prec
 
+    # ── g11-v2 (7/12, «autorizzato»): il segno «da rimborsare» che non si scrive ──────────
+    # Nel pagamento tardivo su una stanza gia' presa `marca_da_rimborsare` stava dentro
+    # `except Exception: pass` e il suo False non si guardava: la prenotazione restava 'pagato'
+    # su una stanza di un altro, la riga del rimborso nasceva senza pulsante («date_liberate»
+    # manca) e il webhook rispondeva 200, cioe' Stripe non ritentava mai piu'.
+    def _tardivo_su_stanza_presa(self, ci, co, pi_id, marca, in_struttura=False):
+        """STRADA 5 (o 6 con `in_struttura`) col PRIMO pagamento che passa da `marca` al posto
+        di `marca_da_rimborsare`. Torna (rif, evento, stato, corpo, righe ERROR)."""
+        s, q = self.g("POST", "/api/concierge/quote",
+                      {"alloggio_id": "casa", "check_in": ci, "check_out": co, "party": 2})
+        self.assertEqual(s, 200, q)
+        prenota = {"quote_token": q["quote_token"], "email": "cli@ld.it"}
+        if in_struttura:
+            prenota["modo_pagamento"] = "in_struttura"
+        s, b = self.g("POST", "/api/concierge/book", prenota)
+        self.assertEqual(s, 201, b)
+        self.assertEqual(in_struttura, b.get("modo_pagamento") == "in_struttura",
+                         "PREMESSA: modo di pagamento sbagliato: %r" % (b,))
+        rif = b["riferimento"]
+        pp = self.sys.pagamenti_pendenti
+        rec = pp.info(rif)
+        pp.scadi(rif)
+        pp.scadenza_finita(rif)
+        self.sys.inventario.rilascia("casa", ci, co,
+                                     idem_key=(rec.get("idem_key") or ("hold_" + rif)))
+        self.assertTrue(getattr(self.sys.inventario.blocca("casa", ci, co,
+                                                           idem_key="veloce_" + rif), "ok", False),
+                        "PREMESSA: dopo il rilascio la stanza doveva essere libera")
+        # con l'«id» dell'evento (code-review 7/12): il ritentativo passa dall'archivio degli
+        # eventi come in produzione, e un evento finito a 503 non deve risultare gia' fatto
+        pl = json.dumps({"id": "evt_" + pi_id, "type": "checkout.session.completed",
+                         "data": {"object": {"id": "cs_" + pi_id, "payment_intent": pi_id,
+                                             "metadata": {"riferimento": rif}}}})
+        with mock.patch.object(pp, "marca_da_rimborsare", marca), \
+                self.assertLogs("core_auto.server", level="WARNING") as log:
+            s, c = self.r.gestisci("POST", "/api/payments/webhook", {}, pl,
+                                   {"Stripe-Signature": firma_di_test(pl, WH, int(time.time()))})
+        return rif, pl, s, c, [r for r in log.output if r.startswith("ERROR")]
+
+    def _ritenta(self, pl):
+        return self.r.gestisci("POST", "/api/payments/webhook", {}, pl,
+                               {"Stripe-Signature": firma_di_test(pl, WH, int(time.time()))})
+
+    def test_g11v2_marcatura_ESPLOSA_il_webhook_non_dice_gestito_e_il_ritentativo_sana(self):
+        import sqlite3
+
+        def esplode(rif):
+            raise sqlite3.OperationalError("database is locked")
+        rif, pl, s, c, errori = self._tardivo_su_stanza_presa(
+            "2026-09-10", "2026-09-12", "pi_g11v2_a", esplode)
+        pp = self.sys.pagamenti_pendenti
+        self.assertEqual("pagato", pp.info(rif)["stato"], "PREMESSA: la marcatura non e' avvenuta")
+        self.assertEqual(503, s, "segno «da rimborsare» NON scritto e risposta %r: Stripe non "
+                                 "ritenta piu' e la prenotazione resta 'pagato' senza stanza -- "
+                                 "%r" % (s, c))
+        self.assertTrue([e for e in errori if "marcatura_rimborso_fallita" in e],
+                        "nessun ERROR col suo codice: %r" % (errori,))
+        s2, c2 = self._ritenta(pl)
+        self.assertEqual(200, s2, "Stripe ritenta con l'archivio di nuovo in piedi: %r" % (c2,))
+        self.assertEqual("rimborsato", pp.info(rif)["stato"])
+        riga = self._riga(self._lista(), rif)
+        self.assertTrue((riga or {}).get("bottone"),
+                        "dopo il ritentativo il rimborso deve potersi premere: %r" % (riga,))
+
+    def test_g11v2_marcatura_RIFIUTATA_in_silenzio_e_un_rosso(self):
+        rif, _pl, s, c, errori = self._tardivo_su_stanza_presa(
+            "2026-09-13", "2026-09-15", "pi_g11v2_b", lambda rif: False)
+        self.assertEqual("pagato", self.sys.pagamenti_pendenti.info(rif)["stato"], "PREMESSA")
+        self.assertEqual(503, s, "marcatura rifiutata e prenotazione ancora 'pagato': %r" % (c,))
+        self.assertTrue([e for e in errori if "marcatura_rimborso_fallita" in e],
+                        "nessun ERROR col suo codice: %r" % (errori,))
+
+    def test_g11v2_gia_chiusa_da_un_altra_decisione_nessun_allarme_ne_ritentativo(self):
+        """L'altra direzione (ferrea 10): la cancellazione dell'host vinta un istante prima. La
+        marcatura vera risponde False (non retrocede un 'cancellata_host') e va bene cosi':
+        niente ERROR di marcatura e niente 503, o Stripe ritenterebbe per tre giorni."""
+        pp = self.sys.pagamenti_pendenti
+        vera, esiti = pp.marca_da_rimborsare, []
+
+        def chiusa_da_altri(rif):
+            self.assertTrue(pp.marca_cancellata_host(rif), "PREMESSA: l'host chiude per primo")
+            esiti.append(vera(rif))
+            return esiti[-1]
+        rif, _pl, s, c, errori = self._tardivo_su_stanza_presa(
+            "2026-09-16", "2026-09-18", "pi_g11v2_c", chiusa_da_altri)
+        self.assertEqual([False], esiti, "PREMESSA: la marcatura vera rifiuta un 'cancellata_host'")
+        self.assertEqual("cancellata_host", pp.info(rif)["stato"])
+        self.assertEqual(200, s, "prenotazione gia' chiusa: un 503 la fa ritentare per niente: "
+                                 "%r" % (c,))
+        self.assertEqual([], [e for e in errori if "marcatura_rimborso_fallita" in e])
+
+    def _in_struttura(self, acceso):
+        """PAGA_STRUTTURA_ATTIVO acceso o spento per una prova; ritorna come rimetterlo."""
+        import os
+        prec = os.environ.get("PAGA_STRUTTURA_ATTIVO")
+        if acceso:
+            os.environ["PAGA_STRUTTURA_ATTIVO"] = "1"
+
+        def rimetti():
+            if prec is None:
+                os.environ.pop("PAGA_STRUTTURA_ATTIVO", None)
+            else:
+                os.environ["PAGA_STRUTTURA_ATTIVO"] = prec
+        return rimetti
+
+    def test_g11v2_gia_segnata_da_rimborsare_nessun_allarme_ne_ritentativo(self):
+        """Come sopra col segno gia' scritto ('rimborsato'): la marcatura risponde False ma lo
+        stato e' quello giusto, quindi niente ERROR e niente 503. Online e anticipo."""
+        pp = self.sys.pagamenti_pendenti
+        vera = pp.marca_da_rimborsare
+
+        def gia_segnata(rif):
+            self.assertTrue(vera(rif), "PREMESSA: il segno si scrive")
+            return False
+        for n, struttura in enumerate((False, True)):
+            with self.subTest(in_struttura=struttura):
+                rimetti = self._in_struttura(struttura)
+                try:
+                    rif, _pl, s, c, errori = self._tardivo_su_stanza_presa(
+                        "2026-09-0%d" % (2 + 3 * n), "2026-09-0%d" % (4 + 3 * n),
+                        "pi_g11v2_e%d" % n, gia_segnata, in_struttura=struttura)
+                finally:
+                    rimetti()
+                self.assertEqual("rimborsato", pp.info(rif)["stato"])
+                self.assertEqual(200, s, "segno gia' scritto: un 503 la fa ritentare per niente: "
+                                         "%r" % (c,))
+                self.assertEqual([], [e for e in errori if "marcatura_rimborso_fallita" in e])
+
+    def test_g11v2_chiusa_prima_del_ritentativo_nessuna_seconda_riga(self):
+        """code-review 7/12 (Important): col 503 la prenotazione resta 'pagato' fino al
+        ritentativo, e la riga del rimborso tardivo e' gia' nel giornale. Se nel frattempo una
+        persona la chiude (admin, host), il ritentativo passava dal ramo «non confermabile» e
+        scriveva una SECONDA riga di rimborso pieno per lo stesso pagamento. Online e anticipo."""
+        import sqlite3
+
+        def esplode(rif):
+            raise sqlite3.OperationalError("database is locked")
+        pp = self.sys.pagamenti_pendenti
+        for n, struttura in enumerate((False, True)):
+            with self.subTest(in_struttura=struttura):
+                rimetti = self._in_struttura(struttura)
+                try:
+                    rif, pl, s, c, _e = self._tardivo_su_stanza_presa(
+                        "2026-09-2%d" % (3 + 3 * n), "2026-09-2%d" % (5 + 3 * n),
+                        "pi_g11v2_f%d" % n, esplode, in_struttura=struttura)
+                    self.assertEqual(503, s, "PREMESSA: %r" % (c,))
+                    self.assertTrue(pp.marca_da_rimborsare(rif),
+                                    "PREMESSA: un'altra decisione la chiude prima del ritentativo")
+                    s2, c2 = self._ritenta(pl)
+                finally:
+                    rimetti()
+                self.assertEqual(200, s2, c2)
+                righe = [m for m in self.sys.finanza.movimenti(rif) if m.get("tipo") == "rimborso"]
+                self.assertEqual(1, len(righe), "DUE RIGHE DI RIMBORSO per un solo pagamento: %r"
+                                 % (righe,))
+
+    def test_g11v2_anticipo_tardivo_con_la_marcatura_esplosa_non_risponde_gestito(self):
+        import os
+        import sqlite3
+
+        def esplode(rif):
+            raise sqlite3.OperationalError("database is locked")
+        prec = os.environ.get("PAGA_STRUTTURA_ATTIVO")
+        os.environ["PAGA_STRUTTURA_ATTIVO"] = "1"
+        try:
+            rif, pl, s, c, errori = self._tardivo_su_stanza_presa(
+                "2026-09-19", "2026-09-21", "pi_g11v2_d", esplode, in_struttura=True)
+            pp = self.sys.pagamenti_pendenti
+            self.assertEqual("pagato", pp.info(rif)["stato"], "PREMESSA")
+            self.assertEqual(503, s, "anticipo su stanza presa, marcatura fallita e risposta %r: "
+                                     "%r" % (s, c))
+            self.assertTrue([e for e in errori if "marcatura_rimborso_fallita" in e],
+                            "nessun ERROR col suo codice: %r" % (errori,))
+            s2, c2 = self._ritenta(pl)
+            self.assertEqual(200, s2, c2)
+            self.assertEqual("rimborsato", pp.info(rif)["stato"],
+                             "il ritentativo rifa' la strada dell'anticipo tardivo")
+        finally:
+            if prec is None:
+                os.environ.pop("PAGA_STRUTTURA_ATTIVO", None)
+            else:
+                os.environ["PAGA_STRUTTURA_ATTIVO"] = prec
+
     def test_IL_RIMBORSO_ADMIN_DI_UNA_PAGA_IN_STRUTTURA_RESTITUISCE_L_ANTICIPO(self):
         """⛔ DIFETTO VIVO trovato il 18/10 (verifica esterna di Google AI Studio, confermata
         leggendo `_admin_rimborso`): la sorella della STRADA 6, sul pulsante dell'admin. Nella
