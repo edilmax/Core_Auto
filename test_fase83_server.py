@@ -8057,6 +8057,74 @@ class _BancoDelBonificoLegato(_BancoDeiSoldiDelServer):
             self.r._trasferisci_all_host(r["prenotazione_id"], r["host_riceve_cents"])
 
 
+class TestG11v2IlSegnoDaRimborsareNonSparisce(_BancoDelBonificoLegato):
+    """g11-v2 (7/12, «autorizzato»): nel pagamento tardivo su una stanza gia' presa la marcatura
+    «da rimborsare» stava dentro `except Exception: pass`. Qui la strada del BLOCCO SULLA CARTA
+    (le altre in test_admin_rimborso_money, `test_g11v2_*`): sta in questo file perche' e' quello
+    che il giudice della mutazione apre per primo su fase83."""
+
+    def _blocco_tardivo(self, marca):
+        """Blocco sulla carta che arriva dopo la scadenza su una stanza presa da un altro, con
+        `marca` al posto di `marca_da_rimborsare`. Torna (rif, pi, stato, corpo, registro)."""
+        self.pubblica("casa-g11v2")
+        b = self.prenota("casa-g11v2", 20)
+        rif = b["riferimento"]
+        pp = self.sis.pagamenti_pendenti
+        rec = pp.info(rif)
+        pp.scadi(rif)
+        pp.scadenza_finita(rif)
+        self.sis.inventario.rilascia(rec["alloggio_id"], rec["check_in"], rec["check_out"],
+                                     idem_key=(rec.get("idem_key") or ("hold_" + rif)))
+        _deve(getattr(self.sis.inventario.blocca(rec["alloggio_id"], rec["check_in"],
+                                                 rec["check_out"], idem_key="altro_" + rif),
+                      "ok", False), "PREMESSA: dopo il rilascio la stanza era libera")
+        self.sis.stripe = self.stripe
+        pi = "pi_g11v2_blocco"
+        self.stripe.sessioni["cs_" + pi] = ("unpaid", pi)
+        self.stripe.pagamenti[pi] = "requires_capture"
+        pp.marca_da_rimborsare = marca
+        with self.assertLogs("core_auto.server", level="INFO") as log:
+            s, c = self.paga(rif, pi)
+        self.registrati = log.records
+        return rif, pi, s, c, log.output
+
+    def test_g11v2_blocco_tardivo_gia_segnato_nessun_allarme_ne_ritentativo(self):
+        """L'altra direzione (ferrea 10): segno gia' scritto, la marcatura risponde False."""
+        vera = self.sis.pagamenti_pendenti.marca_da_rimborsare
+
+        def gia_segnata(r):
+            _deve(vera(r) is True, "PREMESSA: il segno si scrive")
+            return False
+        rif, pi, s, c, registro = self._blocco_tardivo(gia_segnata)
+        self.assertEqual("rimborsato", self.sis.pagamenti_pendenti.info(rif)["stato"])
+        self.assertEqual([p for p, _k in self.stripe.annulli], [pi])
+        self.assertEqual(200, s, "segno gia' scritto: un 503 la fa ritentare per niente: %r" % (c,))
+        self.assertEqual([], [r for r in registro if "marcatura_rimborso_fallita" in r])
+
+    def test_g11v2_blocco_tardivo_con_la_marcatura_esplosa_non_risponde_gestito(self):
+        import sqlite3
+
+        def esplode(r):
+            raise sqlite3.OperationalError("database is locked")
+        rif, pi, s, c, registro = self._blocco_tardivo(esplode)
+        pp = self.sis.pagamenti_pendenti
+        _deve(pp.info(rif)["stato"] == "pagato", "PREMESSA: la marcatura non e' avvenuta",
+              pp.info(rif))
+        self.assertEqual([p for p, _k in self.stripe.annulli], [pi],
+                         "il blocco sulla carta si annulla comunque")
+        self.assertEqual(503, s, "marcatura fallita e risposta %r: Stripe non ritenta piu' e la "
+                                 "prenotazione resta 'pagato' senza stanza -- %r" % (s, c))
+        self.assertTrue([r for r in registro
+                         if r.startswith("ERROR") and "marcatura_rimborso_fallita" in r],
+                        "nessun ERROR col suo codice: %r" % (registro,))
+        # il giudice della CI (PR #380): senza la traccia dell'eccezione l'ERROR dice «non si
+        # scrive» ma non PERCHE' (archivio bloccato, disco pieno, ...): rimedi opposti
+        self.assertTrue([r for r in self.registrati
+                         if "marcatura_rimborso_fallita" in r.getMessage() and r.exc_info
+                         and r.exc_info[0] is sqlite3.OperationalError],
+                        "l'ERROR della marcatura non porta l'eccezione che l'ha causato")
+
+
 class TestIlBonificoFermatoDalBloccoRiparteAllIncasso(_BancoDelBonificoLegato):
     """DIFETTO A, trovato dalla macchina delle combinazioni dei soldi l'11/10 sera
     (`test_macchina_dei_soldi.py --una "lontano,flessibile,si,piccolo" "subito:tutto_ok"`).

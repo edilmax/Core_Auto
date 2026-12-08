@@ -12662,6 +12662,16 @@ class RouterHTTP:
                     logger.info("pagamento vero su '%s' in stato '%s': la chiusura l'ha gia' reso "
                                 "all'ospite, niente seconda riga", _rif_per_registro(rif), stato)
                     return
+                # g11-v2 (code-review 7/12, «autorizzato»): il pagamento TARDIVO su una stanza presa
+                # ha gia' scritto la SUA riga e ha risposto 503 (segno «da rimborsare» non
+                # scritto); chi ha chiuso la prenotazione prima del ritentativo non la fa rendere
+                # due volte. Guardia: test_admin_rimborso_money, `test_g11v2_chiusa_prima_*`.
+                _fc = getattr(self._sys, "finanza", None)
+                if _fc is not None and any(_fc.esiste_evento(p + str(rif)) for p in
+                                           ("rimborso_tardivo:", "rimborso_anticipo_tardivo:")):
+                    logger.info("pagamento tardivo su '%s' in stato '%s': la sua riga di rimborso "
+                                "c'e' gia', niente seconda riga", _rif_per_registro(rif), stato)
+                    return
                 logger.error("RIMBORSARE: pagamento ricevuto per '%s' in stato '%s' (non "
                              "confermabile: prenotazione cancellata/non approvata). Rimborsare "
                              "manualmente dal dashboard Stripe.",
@@ -12691,7 +12701,8 @@ class RouterHTTP:
             # tassa) lo incassa l'host DI PERSONA -> nessuna tassa da registrare, nessun payout
             # da maturare, nessun escrow. Se tardivo, ri-blocca come l'online (anti-gara).
             if self._rec_in_struttura(rec):
-                self._conferma_struttura(rec, rif, stato)
+                if self._conferma_struttura(rec, rif, stato) is False:
+                    return False        # g11-v2: segno «da rimborsare» non scritto, Stripe ritenta
                 if stato == "scaduto":
                     pp.segna_blocco(rif, pagamento_tardivo="finito")
                 return
@@ -12706,10 +12717,7 @@ class RouterHTTP:
                 if getattr(esito, "ok", False):
                     self._credito_tardivo(rec, rif)
                 if not getattr(esito, "ok", False):
-                    try:
-                        pp.marca_da_rimborsare(rif)
-                    except Exception:
-                        pass
+                    _marcata = self._marca_rimborso_tardivo(pp, rif)     # g11-v2
                     # BLOCCO SULLA CARTA: soldi mai entrati -> annullo, nessuna riga e nessun
                     # «RIMBORSARE» nel registro (un allarme su niente da fare e' un falso
                     # allarme, ferrea 10). Si chiude DOPO la marcatura: il giro orario non
@@ -12717,7 +12725,7 @@ class RouterHTTP:
                     if self._chiudi_blocco(rif, pp.info(rif) or rec):
                         logger.info("pagamento tardivo BLOCCATO su stanza gia' presa - rif '%s': "
                                     "annullato sulla carta", _rif_per_registro(rif))
-                        return
+                        return None if _marcata else False
                     logger.error("RIMBORSARE: pagamento tardivo su stanza già presa - rif '%s' "
                                  "(alloggio %s %s->%s). Il cliente va rimborsato.",
                                  _rif_per_registro(rif), rec.get("alloggio_id"),
@@ -12738,7 +12746,7 @@ class RouterHTTP:
                                    valuta=_dj.get("valuta") or "EUR",
                                    evento_id="rimborso_tardivo:" + str(rif),
                                    causale="rimborso dovuto: pagamento tardivo su stanza presa")
-                    return
+                    return None if _marcata else False
                 # ri-bloccata con successo: i flussi futuri (cancellazione/rimborso) devono
                 # accoppiarsi al blocco ATTIVO -> registro la chiave fresca sul record.
                 try:
@@ -12812,6 +12820,39 @@ class RouterHTTP:
         except Exception:
             return None
 
+    @staticmethod
+    def _marca_rimborso_tardivo(pp, rif):
+        """g11-v2 (7/12, «autorizzato»): il segno «da rimborsare» del pagamento tardivo su una
+        stanza gia' presa. Stava dentro `except Exception: pass` e il suo False non si guardava:
+        la prenotazione restava 'pagato' su una stanza di un altro (la riga del rimborso senza
+        pulsante: manca «date_liberate») e il webhook rispondeva 200, cioe' Stripe non ritentava.
+        True = la prenotazione e' chiusa, segnata adesso o gia' da un'altra decisione (la
+        marcatura non retrocede un 'cancellata_host'). False = ERROR col suo codice, chi chiama
+        risponde 503 e Stripe ritenta: la strada si ripete uguale (il segno `da_finire` resta,
+        il riblocco ha la stessa chiave, la riga del giornale il suo evento).
+        Guardie: test_admin_rimborso_money e test_blocco_carta, `test_g11v2_*`."""
+        try:
+            if pp.marca_da_rimborsare(rif):
+                return True
+            from fase199_invarianti import TERMINALI_NEGATIVI_PRENOTAZIONE
+            stato = (pp.info(rif) or {}).get("stato")
+        except Exception:
+            logger.error("webhook | codice: esito_non_applicato | sottocodice: "
+                         "marcatura_rimborso_fallita | riferimento: %s | messaggio: pagamento "
+                         "tardivo su stanza gia' presa, il segno «da rimborsare» non si scrive o "
+                         "non si rilegge: rispondo 503 perche' Stripe ritenti",
+                         _rif_per_registro(rif), exc_info=True)
+            return False
+        # gli stati chiusi li dice la macchina di fase199, come fa fase162 (code-review 7/12)
+        if stato in TERMINALI_NEGATIVI_PRENOTAZIONE:
+            return True
+        logger.error("webhook | codice: esito_non_applicato | sottocodice: "
+                     "marcatura_rimborso_fallita | riferimento: %s | stato: %s | messaggio: "
+                     "pagamento tardivo su stanza gia' presa, il segno «da rimborsare» e' "
+                     "rifiutato: rispondo 503 perche' Stripe ritenti",
+                     _rif_per_registro(rif), _rif_per_registro(str(stato)))
+        return False
+
     def _rec_in_struttura(self, rec):
         """True se la prenotazione pendente e' 'paga in struttura' (letto dal corpo_json che
         _registra_hold ha salvato). Isolato: dubbio -> False (percorso online standard)."""
@@ -12840,12 +12881,8 @@ class RouterHTTP:
                              "rif '%s' (alloggio %s %s->%s). Rimborsare l'anticipo.",
                              _rif_per_registro(rif), rec.get("alloggio_id"),
                              rec.get("check_in"), rec.get("check_out"))
-                try:
-                    pp = getattr(self._sys, "pagamenti_pendenti", None)
-                    if pp is not None:
-                        pp.marca_da_rimborsare(rif)
-                except Exception:
-                    pass
+                # g11-v2: l'archivio c'e' per forza, la conferma l'ha appena usato
+                _marcata = self._marca_rimborso_tardivo(self._sys.pagamenti_pendenti, rif)
                 # SCATOLA NERA DEL RIMBORSO. ⛔ L'importo è l'ANTICIPO, non il totale: online
                 # è arrivato solo quello, il saldo lo avrebbe incassato l'host di persona.
                 # Restituire il totale renderebbe denaro mai ricevuto — una perdita nostra su
@@ -12860,7 +12897,7 @@ class RouterHTTP:
                                valuta=_dj.get("valuta") or "EUR",
                                evento_id="rimborso_anticipo_tardivo:" + str(rif),
                                causale="rimborso dovuto: anticipo su stanza già presa")
-                return
+                return None if _marcata else False
             try:
                 pp = getattr(self._sys, "pagamenti_pendenti", None)
                 if pp is not None:
