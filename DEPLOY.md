@@ -118,8 +118,11 @@ echo "$(git rev-parse HEAD)" > "PRE_DEPLOY_$(date +%Y%m%d_%H%M%S).commit"
 **Come si torna indietro** (se la verifica del §4 va male):
 ```bash
 docker tag casavip-app:prec casavip-app:latest && \
-docker compose -f docker-compose.casavip.yml up -d --force-recreate app
+docker compose -f docker-compose.casavip.yml up -d --force-recreate app && \
+docker exec casavip_nginx nginx -t && docker exec casavip_nginx nginx -s reload
 ```
+⛔ Anche qui l'app ricreata può prendere un altro indirizzo interno: senza il ricarico di nginx il
+ritorno lascerebbe il sito a 503 (lo stesso difetto del 9/12, vedi «Poi lo scambio»).
 
 ⚠️ **`:prec` va agganciata PRIMA del `build`**, non dopo: dopo il build l'etichetta `:latest`
 punta già alla nuova, e si finirebbe per agganciare il paracadute alla stessa immagine che si
@@ -137,12 +140,25 @@ git pull --ff-only && \
 docker compose -f docker-compose.casavip.yml build app && \
 docker compose -f docker-compose.casavip.yml stop app backup && \
 docker compose -f docker-compose.casavip.yml rm -f app backup && \
-docker compose -f docker-compose.casavip.yml up -d app backup
+docker compose -f docker-compose.casavip.yml up -d app backup && \
+docker exec casavip_nginx nginx -t && docker exec casavip_nginx nginx -s reload
 ```
 
 ⛔ **`up -d app backup`, non `up -d` da solo** (26/11/2026): senza nomi, compose ricrea anche nginx se
 nello stesso invio è cambiata la sua definizione, senza `nginx -t` e senza il suo paracadute. nginx si
 cambia solo con la fase «Solo nginx» qui sotto.
+
+⛔ **E poi nginx si RICARICA** (9/12/2026, passo [2f2]). Nel D17 di `11b6025` il sito ha risposto 503 per
+circa un minuto: `upstream casavip_app` prende l'indirizzo dell'app quando nginx legge la configurazione,
+l'app ricreata era passata da `172.18.0.3` a `172.18.0.2` e nginx bussava ancora al vecchio
+(`connect() failed (111: Connection refused)`). Il ricarico rilegge il nome; la configurazione resta
+quella con cui nginx è nato (il file è montato per inode, vedi sotto), quindi non cambia nginx di nascosto.
+Se `nginx -t` o il ricarico falliscono, lo scambio esce con `NGINX_NON_RICARICATO` e senza «SCAMBIO FATTO»:
+**non si rilancia `scambio`** (ricreerebbe l'app un'altra volta), si riprova solo il ricarico e poi `dopo`.
+⚠️ Limite: `nginx -s reload` manda il segnale e torna subito; che nginx l'abbia applicato lo dicono le
+sonde di `dopo`, che restano obbligatorie.
+Lo sorvegliano `test_LO_SCAMBIO_FA_RILEGGERE_A_NGINX_DOVE_STA_L_APP` e
+`test_SE_NGINX_NON_SI_RICARICA_LO_SCAMBIO_SI_FERMA_E_DICE_PERCHE` in `test_pipeline_ci.py`.
 
 #### Se la connessione cade a metà (27/11/2026)
 

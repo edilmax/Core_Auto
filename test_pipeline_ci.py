@@ -7295,14 +7295,17 @@ class TestNginxSiCambiaSoloDalProtocolloD17(unittest.TestCase):
             os.chmod(p, stat.S_IRWXU)
         return d
 
-    def _finti_scambio(self):
+    def _finti_scambio(self, nginx_t=0, ricarica=0):
         """Gli attrezzi finti dello scambio dell'APP (come `_finti_attrezzi` della classe qui sopra), ma che
-        scrivono le loro chiamate: serve sapere QUALI servizi lo scambio fa ripartire."""
+        scrivono le loro chiamate: serve sapere QUALI servizi lo scambio fa ripartire. `nginx_t` e `ricarica` sono
+        le uscite di `nginx -t` e `nginx -s reload` dentro il contenitore di nginx (9/12/2026)."""
         d = os.path.join(self.dir, "finti")
         os.makedirs(d)
         attrezzi = {
             "git": '#!/bin/sh\necho "git $*" >> chiamate.txt\ncase "$1" in rev-parse) echo abc1234 ;; esac\nexit 0\n',
             "docker": '#!/bin/sh\necho "docker $*" >> chiamate.txt\ncase "$*" in\n'
+                      ' *"nginx -t"*) exit ' + str(nginx_t) + ' ;;\n'
+                      ' *"nginx -s reload"*) exit ' + str(ricarica) + ' ;;\n'
                       ' *casavip-app:latest*) echo sha256:nuova ;;\n'
                       ' *casavip-app:prec*) echo sha256:vecchia ;;\n'
                       ' *Health.Status*) echo healthy ;;\n'
@@ -7585,14 +7588,68 @@ class TestNginxSiCambiaSoloDalProtocolloD17(unittest.TestCase):
         definizione nel compose: niente `nginx -t`, niente paracadute di nginx (code-review del 26/11). Da qui lo
         scambio fa ripartire solo app e backup, e nginx si cambia solo nella sua fase."""
         if not self.sh:
-            with io.open(os.path.join(self.RADICE, "deploy", "protocollo_d17.sh"), encoding="utf-8") as f:
-                testo = f.read()
-            scambio = testo.split('if [ "$FASE" = "scambio" ]', 1)[1].split("\nfi\n", 1)[0]
-            return self.assertIn("$C up -d app backup", scambio)
+            return self.assertIn("$C up -d app backup", self._scambio_eseguito())
         uscita, testo, chiamate, _registri, _pre = self._lancia(self._finti_scambio(), fase="scambio")
         self.assertEqual(uscita, 0, testo[-800:])
         self.assertEqual([c for c in chiamate if " up -d" in c],
                          ["docker compose -f docker-compose.casavip.yml up -d app backup"])
+
+    # la riga del passo [2f2] che le due guardie qui sotto cercano nel ramo senza `sh`
+    RICARICO = "if ! { docker exec casavip_nginx nginx -t && docker exec casavip_nginx nginx -s reload; }; then"
+
+    def _scambio_eseguito(self):
+        """Le righe ESEGUIBILI della fase `scambio`, senza commenti ne' `echo` (S6: una guardia sul sorgente non si
+        deve far bastare la stessa parola scritta in un messaggio)."""
+        with io.open(os.path.join(self.RADICE, "deploy", "protocollo_d17.sh"), encoding="utf-8") as f:
+            scambio = f.read().split('if [ "$FASE" = "scambio" ]', 1)[1].split("\nfi\n", 1)[0]
+        return [r.strip() for r in scambio.splitlines() if r.strip() and not r.strip().startswith(("#", "echo "))]
+
+    def test_LO_SCAMBIO_FA_RILEGGERE_A_NGINX_DOVE_STA_L_APP(self):
+        """⛔ 9/12/2026, D17 di 11b6025: subito dopo `scambio` il sito ha risposto 503 per circa un minuto. Il blocco
+        `upstream casavip_app` di nginx risolve il nome quando nginx legge la configurazione (nginx.org,
+        ngx_http_upstream_module: per seguire i cambi d'indirizzo serve il parametro `resolve`, che noi non usiamo);
+        l'app ricreata aveva preso un altro indirizzo della rete interna (prima 172.18.0.3, poi 172.18.0.2) e nginx
+        bussava ancora al vecchio: «connect() failed (111: Connection refused) ... upstream:
+        http://172.18.0.3:8080». L'hanno visto le sonde di `dopo`; riparato a mano con `nginx -s reload`. Da qui lo
+        scambio, dopo aver rimesso su l'app, prova la configurazione e chiede a nginx di rileggerla (HUP:
+        nginx.org/en/docs/control.html, i vecchi worker finiscono le richieste in corso). nginx NON si ricrea e non
+        si riavvia: la sua definizione si cambia solo nella fase `nginx`."""
+        if not self.sh:
+            righe = self._scambio_eseguito()
+            return self.assertLess(righe.index("$C up -d app backup"), righe.index(self.RICARICO))
+        uscita, testo, chiamate, registri, _pre = self._lancia(self._finti_scambio(), fase="scambio")
+        self.assertEqual(uscita, 0, testo[-800:])
+        i_up = self._indice(chiamate, " up -d app backup")
+        i_t = self._indice(chiamate, "docker exec casavip_nginx nginx -t")
+        i_r = self._indice(chiamate, "docker exec casavip_nginx nginx -s reload")
+        self.assertLess(i_up, i_t, chiamate)
+        self.assertLess(i_t, i_r, chiamate)
+        self.assertEqual([c for c in chiamate if "nginx" in c and not c.startswith("docker exec casavip_nginx nginx ")],
+                         [], "nginx si ricarica e basta: niente ricreazione ne' riavvio nello scambio")
+        self.assertEqual(len(registri), 1, testo[-300:])
+        self.assertIn("SCAMBIO FATTO", registri[0])
+
+    def test_SE_NGINX_NON_SI_RICARICA_LO_SCAMBIO_SI_FERMA_E_DICE_PERCHE(self):
+        """L'altra direzione (regola ferrea 10), e i due rami difensivi provati da soli (D19). Se `nginx -t` boccia la
+        configurazione, il ricarico non si chiede (nginx la rifiuterebbe e resterebbe con quella vecchia:
+        control.html); se il ricarico fallisce, nginx puo' ancora bussare al vecchio indirizzo. In tutt'e due i
+        casi il sito puo' rispondere 503: lo scambio esce diverso da 0, dice PERCHE' e niente «SCAMBIO FATTO»."""
+        if not self.sh:
+            righe = self._scambio_eseguito()
+            i = righe.index(self.RICARICO)
+            return self.assertEqual(righe[i + 1:i + 3], ["exit 1", "fi"])
+        for nginx_t, ricarica in ((1, 0), (0, 1)):
+            with self.subTest(nginx_t=nginx_t, ricarica=ricarica):
+                shutil.rmtree(self.dir, ignore_errors=True)   # ogni caso riparte da una cartella vuota
+                os.makedirs(self.dir)
+                uscita, testo, chiamate, registri, _pre = self._lancia(
+                    self._finti_scambio(nginx_t=nginx_t, ricarica=ricarica), fase="scambio")
+                self.assertNotEqual(uscita, 0, testo[-800:])
+                self.assertIn("NGINX_NON_RICARICATO", testo, testo[-800:])
+                self.assertEqual(any("nginx -s reload" in c for c in chiamate), nginx_t == 0, chiamate)
+                self.assertEqual(len(registri), 1, testo[-300:])
+                self.assertNotIn("SCAMBIO FATTO", registri[0])
+                self.assertRegex(registri[0], r"USCITA=[1-9]")
 
 
 class _GuardieSugliAttrezziDelLavoro(unittest.TestCase):
