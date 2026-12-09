@@ -504,7 +504,7 @@ class ProviderConnect:
                        for r in (p.get("failure_balance_transaction") for p in dentro)}
             if not all(isinstance(r, str) and r.startswith("txn_") for r in ritorni):
                 break
-            campo, cerca = "id", ritorni
+            campo, cerca = "id", {str(r) for r in ritorni}
         if falliti:
             p = falliti[0]
             return dict(esito, stato="fallito", payout=str(p["id"]),
