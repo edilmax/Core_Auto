@@ -128,7 +128,7 @@ CHI_SCRIVE_UN_DOVUTO = ("ospite_cancella", "host_cancella", "admin_rimborso",
 GIRO_ORARIO_COPIATO = ("_ritenta_bonifici_fermi", "_incassa_blocchi", "_subentro_per_disaccordo",
                        "_sblocca_garanzie_scadute",
                        "_pulizia_uploads_se_ora", "_conservazione_se_ora",
-                       "_riscuoti_carta_se_ora", "sleep")
+                       "_riscuoti_carta_se_ora", "_segui_bonifici_in_viaggio", "sleep")
 
 NON_GUARDA = (
     "UNA prenotazione per corsa, un host, un annuncio a Roma, in euro: le penali dell'host che "
@@ -588,6 +588,7 @@ class Corsa:
         r._pulizia_uploads_se_ora()
         r._conservazione_se_ora()
         r._riscuoti_carta_se_ora()
+        r._segui_bonifici_in_viaggio()               # B1 (9/12): la rete finta non ha versamenti
         P["server"].sweep_hold_una_passata(sis, r)
 
     # ── i gesti ──

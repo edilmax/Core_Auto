@@ -399,6 +399,127 @@ class ProviderConnect:
                                          "valuta": str(t.get("currency") or "").lower(),
                                          "stornato": stornato}}
 
+    PAYOUTS = "https://api.stripe.com/v1/payouts"
+    MOVIMENTI = "https://api.stripe.com/v1/balance_transactions"
+    # docs.stripe.com/api/payouts/object (letta il 9/12/2026): un versamento passa a `failed` o
+    # `canceled` «within 5 business days», e «Some payouts that fail might initially show as
+    # `paid`, then change to `failed`». Cinque giorni lavorativi con le feste fanno fino a nove di
+    # calendario: prima di dieci un 'paid' e' ancora in viaggio.
+    GIORNI_ESITO_PAYOUT = 10
+
+    def _lista(self, url: str, q: Dict[str, str], conto: str = "") -> List[Dict[str, Any]]:
+        """Tutte le pagine di una lista di Stripe (al massimo PAGINE_MASSIME), sul conto
+        dell'host se `conto`. Solleva se la risposta non e' una lista: chi chiama dice «non so»."""
+        h = {"Authorization": "Bearer " + self._key}
+        if conto:
+            h["Stripe-Account"] = conto
+        tutti: List[Dict[str, Any]] = []
+        dopo = ""
+        for _ in range(self.PAGINE_MASSIME):
+            r = self._fetch_get(url + "?" + urllib.parse.urlencode(
+                dict(q, limit="100", **({"starting_after": dopo} if dopo else {}))), h)
+            dati = r.get("data") if isinstance(r, dict) else None
+            if not (isinstance(dati, list) and all(isinstance(x, dict) and x.get("id")
+                                                   for x in dati)):
+                raise ValueError("risposta_inattesa: " + _in_breve(r))
+            tutti += dati
+            if r.get("has_more") is not True:
+                return tutti
+            if not dati:
+                raise ValueError("risposta_inattesa: has_more senza elementi")
+            dopo = str(dati[-1]["id"])
+        raise ValueError("oltre %d pagine" % self.PAGINE_MASSIME)
+
+    def stato_versamento(self, account_id: str, riferimento: str,
+                         ora: Optional[float] = None) -> Dict[str, str]:
+        """B1 (9/12/2026, «autorizzato»): IL BONIFICO ALL'HOST E' ARRIVATO IN BANCA? Solo GET.
+        Il bonifico (transfer) arriva sul conto Stripe dell'host come pagamento
+        (`destination_payment`: «the ID of the payment that the destination account received for
+        the transfer», docs.stripe.com/api/transfers/object); il versamento dell'host alla sua
+        banca (payout, sul suo conto: header Stripe-Account) lo contiene fra i suoi movimenti
+        (`GET /v1/balance_transactions?payout=`, «For automatic Stripe payouts only», reference
+        di balance_transactions, letta il 9/12/2026). Misurato su Stripe LIVE il 9/12: tr 412 ->
+        py -> po 'paid'. -> {'stato', 'motivo', 'bonifico', 'payout'}, stato:
+          'arrivato'   in un versamento 'paid' da almeno GIORNI_ESITO_PAYOUT giorni;
+          'in_viaggio' in un versamento pending/in_transit/paid recente, o ancora nel saldo
+                       dell'host (sotto il minimo dei versamenti: gli 0,11 del 9/11);
+          'fallito'    solo in versamenti failed/canceled (il codice di Stripe nel motivo);
+          'stornato'   il bonifico e' tornato indietro, anche in parte;
+          ''           NON SO (Stripe non risponde, nessun bonifico su Stripe, un versamento che
+                       non si puo' aprire): chi chiama non cambia niente. Mai solleva."""
+        vuoto = {"stato": "", "motivo": "", "bonifico": "", "payout": ""}
+        if not (self._key and isinstance(account_id, str) and account_id.startswith("acct_")
+                and isinstance(riferimento, str) and riferimento):
+            return dict(vuoto, motivo="argomenti_non_validi")
+        letto = self.bonifico_di(account_id, riferimento)
+        if not letto.get("ok"):
+            return dict(vuoto, motivo=str(letto.get("motivo") or "bonifico illeggibile"))
+        b = letto.get("bonifico")
+        if b is None:
+            return dict(vuoto, motivo="nessun_bonifico_su_stripe")
+        esito = dict(vuoto, bonifico=b["id"])
+        try:
+            t = self._fetch_get(self.TRANSFERS + "/" + urllib.parse.quote(b["id"]),
+                                {"Authorization": "Bearer " + self._key})
+            t = t if isinstance(t, dict) else {}
+            stornati = t.get("amount_reversed")
+            if b["stornato"] or t.get("reversed") is True or _intero_pos(stornati):
+                return dict(esito, stato="stornato", motivo="bonifico stornato da Stripe: %s su %s"
+                            % (stornati, t.get("amount")))
+            py, creato = t.get("destination_payment"), t.get("created")
+            if not (isinstance(py, str) and py.startswith("py_") and _intero_pos(creato)):
+                return dict(esito, motivo="bonifico senza pagamento sul conto dell'host: "
+                            + _in_breve(t))
+            letti, chiusi, falliti_ciechi = [], [], []
+            for p in self._lista(self.PAYOUTS, {"created[gte]": str(creato)}, account_id):
+                if p.get("reconciliation_status") == "completed":
+                    letti.append((p, self._lista(self.MOVIMENTI, {"payout": str(p["id"])},
+                                                 account_id)))
+                elif p.get("status") in ("failed", "canceled"):
+                    falliti_ciechi.append(p)          # fallito, movimenti non elencati
+                else:
+                    chiusi.append(str(p["id"]))      # i suoi movimenti non si leggono (ancora)
+        except Exception as exc:
+            return dict(esito, motivo=_motivo_errore(exc))
+        adesso = int(time.time() if ora is None else ora)
+        # Si cerca il py; se e' solo in versamenti falliti, i soldi tornati nel saldo hanno un
+        # movimento loro (`failure_balance_transaction`) e si cerca quello, e cosi' via.
+        campo, cerca, falliti = "source", {py}, []
+        for _ in range(self.PAGINE_MASSIME):
+            dentro = [p for p, movimenti in letti
+                      if any(m.get(campo) in cerca for m in movimenti)]
+            for p in dentro:
+                if p.get("status") == "paid" and _intero_pos(p.get("arrival_date")) and (
+                        adesso - int(p["arrival_date"]) >= self.GIORNI_ESITO_PAYOUT * 86400):
+                    return dict(esito, stato="arrivato", payout=str(p["id"]),
+                                motivo="versamento in banca 'paid'")
+            for p in dentro:
+                if p.get("status") not in ("failed", "canceled"):
+                    return dict(esito, stato="in_viaggio", payout=str(p["id"]),
+                                motivo="versamento %s" % p.get("status"))
+            if not dentro:
+                break
+            falliti = dentro
+            ritorni = {(r.get("id") if isinstance(r, dict) else r)
+                       for r in (p.get("failure_balance_transaction") for p in dentro)}
+            if not all(isinstance(r, str) and r.startswith("txn_") for r in ritorni):
+                break
+            campo, cerca = "id", ritorni
+        if falliti:
+            p = falliti[0]
+            return dict(esito, stato="fallito", payout=str(p["id"]),
+                        motivo="versamento %s, codice %s" % (p.get("status"),
+                                                              p.get("failure_code") or "-"))
+        if falliti_ciechi:
+            return dict(esito, stato="fallito", payout=str(falliti_ciechi[0]["id"]),
+                        motivo="versamento %s senza elenco dei movimenti, codice %s: forse "
+                        "conteneva questo bonifico" % (", ".join(str(p["id"]) for p in falliti_ciechi),
+                                                      falliti_ciechi[0].get("failure_code") or "-"))
+        if chiusi:
+            return dict(esito, motivo="versamenti senza elenco dei movimenti: "
+                        + ", ".join(chiusi))
+        return dict(esito, stato="in_viaggio", motivo="nel saldo dell'host, in nessun versamento")
+
     def _fetch_reale(self, url: str, body: bytes,
                      headers: Dict[str, str]) -> Dict[str, Any]:  # pragma: no cover
         import urllib.request
