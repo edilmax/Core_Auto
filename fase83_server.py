@@ -9331,7 +9331,13 @@ class RouterHTTP:
             try:
                 gz.annulla(ref)
             except Exception:
-                pass
+                # g11-v2-v2 (8/12, «autorizzato»): era `pass`. Soldi non ne muove (il bonifico paga
+                # solo 'pagato'), ma la garanzia resta aperta e lo si deve sapere (ferrea 9).
+                # Guardia: test_fase83_server, `test_g11v2v2_*`.
+                logger.error("host cancella | codice: garanzia_non_chiusa | riferimento: %s | "
+                             "messaggio: la garanzia resta aperta su una prenotazione cancellata "
+                             "dall'host: la ritenta il giro orario, se l'errore si ripete "
+                             "chiuderla a mano", _rif_per_registro(ref), exc_info=True)
         if not pagata:
             return
         # BLOCCO SULLA CARTA: cancellazione dell'host = tutto all'ospite -> si ANNULLA, e senza
@@ -12818,6 +12824,15 @@ class RouterHTTP:
             return inv.blocca(rec["alloggio_id"], rec["check_in"], rec["check_out"],
                               idem_key=idem, origine=origine)
         except Exception:
+            # g11-v2-v3 (8/12, «autorizzato»): era `return None` senza riga: un inventario guasto
+            # si leggeva «stanza gia' presa» e l'ospite veniva rimborsato senza la causa. La strada
+            # resta quella (rimborso subito: niente date libere su una 'pagato', niente pagamento
+            # senza uscita se il guasto dura piu' dei ritentativi di Stripe -- code-review 8/12),
+            # ma la causa ora si legge. Guardia: test_fase83_server, `test_g11v2v3_*`.
+            logger.error("webhook | codice: riblocco_fallito | riferimento: %s | messaggio: "
+                         "l'inventario non risponde sul riblocco del pagamento tardivo: si "
+                         "tratta come stanza gia' presa (rimborso)", _rif_per_registro(idem),
+                         exc_info=True)
             return None
 
     @staticmethod

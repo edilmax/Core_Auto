@@ -4244,6 +4244,30 @@ class TestLaCancellazioneDellHostArrivaSempreInFondo(_BancoOffset):
         self.assertIn(fase83_server._rif_per_registro(chiamate[0]), tracce[0].getMessage(),
                       "l'allarme non dice QUALE prenotazione e' rimasta indietro (ferrea 9)")
 
+    def test_g11v2v2_la_garanzia_che_non_si_chiude_lo_dice(self):
+        """g11-v2-v2 (8/12, «autorizzato»; variant-analysis di g11-v2): nei passi dopo il CAS
+        'cancellata_host' la chiusura della garanzia stava dentro `except Exception: pass`. Soldi
+        non ne muove (il bonifico paga solo 'pagato'), ma un archivio guasto spariva senza riga:
+        la garanzia restava aperta e nessuno lo sapeva (ferrea 9). La cancellazione va in fondo."""
+        import sqlite3
+        rif = self._prenota_paga()
+
+        def esplode(r):
+            raise sqlite3.OperationalError("database is locked")
+        self.sis.garanzia.annulla = esplode
+        with self.assertLogs("core_auto.server", level="WARNING") as registro:
+            s, c = self._cancella(rif)
+        self.assertEqual(200, s, c)
+        self.assertEqual("cancellata_host", self.sis.pagamenti_pendenti.info(rif)["stato"])
+        tracce = [r for r in registro.records
+                  if r.levelname == "ERROR" and "garanzia_non_chiusa" in r.getMessage()]
+        self.assertEqual(1, len(tracce), "garanzia non chiusa e nessun ERROR col suo codice: %r"
+                         % ([r.getMessage() for r in registro.records],))
+        ei = tracce[0].exc_info
+        self.assertTrue(isinstance(ei, tuple) and ei[0] is sqlite3.OperationalError,
+                        "l'ERROR non porta l'eccezione: %r" % (ei,))
+        self.assertIn(fase83_server._rif_per_registro(rif), tracce[0].getMessage())
+
 
 class TestLeLettureDellaRipresaDellaCancellazione(unittest.TestCase):
     """VOCE 137: le due letture con cui lo sweeper decide se toccare una 'cancellata_host', ogni
@@ -12094,6 +12118,30 @@ class TestPR315PezzoTreLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
         self.assertIsNone(RouterHTTP._riblocca_tardivo(self._Inv("occupato", guasto=True),
                                                        dict(rec, idem_key="hold_R"),
                                                        "reblock:R", "x"))
+
+    def test_g11v2v3_inventario_guasto_sul_riblocco_lascia_la_causa(self):
+        """g11-v2-v3 (8/12, «autorizzato»; silent-failure-hunter su g11-v2): `_riblocca_tardivo`
+        faceva `except Exception: return None` senza riga. Un inventario guasto si legge ancora
+        «stanza gia' presa» e porta al rimborso (la code-review dell'8/12 ha mostrato che
+        ritentare lasciava date libere su una 'pagato' e un pagamento senza uscita se il guasto
+        dura), ma ora l'ERROR col suo codice porta la causa."""
+        b = self._banco_di(_thc.TestGaraSweeperConferma)
+        b._scaduto_con_corpo("R316Z", {"host_id": "h_race", "netto_host_cents": 1000,
+                                       "valuta": "EUR"})
+
+        def guasto(*a, **k):
+            raise sqlite3.OperationalError("database is locked")
+        b.sys.inventario.blocca = guasto
+        with self.assertLogs("core_auto.server", level="WARNING") as registro:
+            b.r._conferma_pagamento("R316Z")
+        self.assertEqual("rimborsato", b.pp.info("R316Z")["stato"],
+                         "PREMESSA: la strada resta quella della stanza gia' presa")
+        tracce = [r for r in registro.records if r.levelname == "ERROR"
+                  and "codice: riblocco_fallito" in r.getMessage()]
+        self.assertEqual(1, len(tracce), "inventario guasto e nessun ERROR col suo codice: %r"
+                         % (registro.output,))
+        self.assertTrue(tracce[0].exc_info and tracce[0].exc_info[0] is sqlite3.OperationalError,
+                        "l'ERROR non porta l'eccezione: %r" % (tracce[0].exc_info,))
 
     def test_RV3_senza_cambio_il_grido_dice_quanto_e_in_che_moneta(self):
         b = self._banco_di(_trg.TestIRegaliNonSuperanoLaCommissione)
