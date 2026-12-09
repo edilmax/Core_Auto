@@ -246,6 +246,20 @@ if [ "$FASE" = "scambio" ]; then
   echo "  :latest  $NUOVA"
 
   echo
+  echo "=== [2f2] NGINX RILEGGE DOVE STA L'APP (si ricarica, non si ricrea)"
+  # (9/12/2026) nginx prende l'indirizzo dell'app quando legge la configurazione: l'app ricreata puo' averne un altro
+  # (sito a 503). Il perche' per esteso: DEPLOY.md, «E poi nginx si RICARICA». Sta dopo [2e] e [2f], sola lettura:
+  # se si esce qui chi legge sa gia' cosa gira. Il gettone resta: :prec punta ancora all'immagine di prima.
+  if ! { docker exec casavip_nginx nginx -t && docker exec casavip_nginx nginx -s reload; }; then
+    echo "NGINX_NON_RICARICATO: nginx puo' bussare ancora al vecchio indirizzo dell'app (sito a 503)."
+    echo "  NON rilanciare 'scambio' (ricreerebbe l'app un'altra volta): si legge l'errore di nginx -t qui sopra,"
+    echo "  si riprova solo: docker exec casavip_nginx nginx -t && docker exec casavip_nginx nginx -s reload"
+    echo "  poi la fase 'dopo'. Il ritorno: DEPLOY.md, «Come si torna indietro»."
+    exit 1
+  fi
+  echo "  OK: configurazione provata, ricarico chiesto (che sia arrivato lo dicono le sonde di 'dopo')"
+
+  echo
   echo "=== [2g] CONSUMO IL GETTONE — vale per UNO scambio, non per la giornata"
   # Se restasse, un secondo deploy piu' tardi passerebbe col paracadute agganciato
   # all'immagine di PRIMA di questo: cioe' di nuovo alla cosa sbagliata, che e' il difetto
