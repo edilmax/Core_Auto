@@ -413,5 +413,160 @@ class TestFB1LaRitenutaTrattenutaSiSegnaColBonifico(unittest.TestCase):
         self.assertEqual(p.info("p1")["minori"], 7700)
 
 
+class _Raccogli:
+    """Le righe ERROR del registro dei bonifici, anche quando non ce n'e' nessuna (assertLogs
+    di Python 3.9 fallisce sul silenzio, e il silenzio qui va PROVATO, regola ferrea 10)."""
+
+    def __enter__(self):
+        import logging
+        self.righe = []
+        raccolta = self.righe
+
+        class _H(logging.Handler):
+            def emit(self, rec):
+                if rec.levelno >= logging.ERROR:
+                    raccolta.append(rec.getMessage())
+
+        self._h, self._log = _H(), logging.getLogger("core_auto.payout_dashboard")
+        self._log.addHandler(self._h)
+        # il raccoglitore prova di essere ACCESO, o un silenzio qui non direbbe niente
+        # (un `logging.disable` lasciato da un'altra prova lo renderebbe sordo)
+        self._log.error("controllo del raccoglitore")
+        if raccolta != ["controllo del raccoglitore"]:
+            self._log.removeHandler(self._h)
+            raise AssertionError("raccoglitore sordo: %r" % raccolta)
+        raccolta.clear()
+        return self
+
+    def __exit__(self, *a):
+        self._log.removeHandler(self._h)
+
+
+class TestB2IlBonificoTrattenutoGridaSubito(unittest.TestCase):
+    """B2 (10/12, decisione del fondatore del 9/12: «se e' istantaneo e' meglio perche' uno lo
+    sa ... e provvede, anche manualmente»). Un bonifico all'host che diventa 'trattenuto' scrive
+    UNA riga ERROR col codice nel momento in cui succede: il watchdog legge gli ERROR ogni 10
+    minuti e li manda su Telegram (fase178.errori_freschi). Prima lo dicevano solo alcuni dei
+    punti di fase83 che lo fermano; il posto unico e' la transizione, qui."""
+
+    def _riga(self, p, rif, verso):
+        with _Raccogli() as r:
+            esito = p.aggiorna_stato(rif, verso)
+        return esito, r.righe
+
+    def test_da_maturato_a_trattenuto_una_riga_col_codice_e_l_importo(self):
+        p = pd()
+        p.registra_maturato("R1", "h1", 41200, "EUR")
+        esito, righe = self._riga(p, "R1", "trattenuto")
+        self.assertIs(esito, True)
+        self.assertEqual(len(righe), 1, righe)
+        for pezzo in ("BONIFICO TRATTENUTO | RIF: R1 | 41200 EUR | host: h1 | era: maturato",
+                      "codice: payout_trattenuto |"):
+            self.assertIn(pezzo, righe[0])
+
+    def test_da_in_attesa_a_trattenuto_grida_uguale(self):
+        p = pd()
+        p.registra_in_attesa("R2", "h1", 500, "EUR")
+        esito, righe = self._riga(p, "R2", "trattenuto")
+        self.assertIs(esito, True)
+        self.assertEqual(len(righe), 1, righe)
+        self.assertIn("codice: payout_trattenuto |", righe[0])
+        self.assertIn("era: in_attesa", righe[0])
+
+    def test_gia_partito_verso_l_host_ha_il_suo_codice(self):
+        p = pd()
+        p.registra_maturato("R3", "h1", 900, "EUR")
+        p.aggiorna_stato("R3", "in_transito")
+        esito, righe = self._riga(p, "R3", "trattenuto")
+        self.assertIs(esito, True)
+        self.assertEqual(len(righe), 1, righe)
+        self.assertIn("BONIFICO PARTITO E TRATTENUTO | RIF: R3 | 900 EUR", righe[0])
+        self.assertIn("codice: payout_trattenuto_gia_partito |", righe[0])
+        self.assertIn("era: in_transito", righe[0])
+
+    def test_su_telegram_arrivano_riferimento_e_importo(self):
+        """Il watchdog manda i primi 160 caratteri della riga del registro, col prefisso di
+        main_casavip davanti (fase178.errori_freschi): riferimento e importo devono starci."""
+        rif = "163409893d66e3edde6a9c62"                 # lunghezza di un riferimento vero
+        for prima in ("maturato", "in_transito"):
+            p = pd()
+            p.registra_maturato(rif, "h_17a6ce057d83c49b", 41200, "EUR")
+            if prima == "in_transito":
+                p.aggiorna_stato(rif, "in_transito")
+            _, righe = self._riga(p, rif, "trattenuto")
+            riga = "2026-12-10 10:00:00,123 ERROR core_auto.payout_dashboard " + righe[0]
+            self.assertIn("RIF: %s | 41200 EUR" % rif, riga.strip()[:160], prima)
+
+    def test_un_riferimento_illeggibile_ha_un_nome_non_il_vuoto(self):
+        p = pd()
+        p.registra_maturato("€€€", "h1", 900, "EUR")
+        _, righe = self._riga(p, "€€€", "trattenuto")
+        self.assertIn("RIF: riferimento_vuoto_o_illeggibile |", righe[0])
+
+    def test_un_allarme_che_si_rompe_non_fa_sembrare_non_fermato_il_bonifico(self):
+        """D19: lo stato impossibile si costruisce a mano. La riga e' gia' 'trattenuto':
+        se l'allarme esplode, chi chiama deve leggere True, o crede di doverla fermare a mano
+        (fase83 scrive «bonifico_non_trattenuto»)."""
+        p = pd()
+        p.registra_maturato("R10", "h1", 900, "EUR")
+
+        def esplode(*_a):
+            raise RuntimeError("info rotto")
+        p.info = esplode
+        self.assertIs(p.aggiorna_stato("R10", "trattenuto"), True)
+        self.assertEqual(p.stato_di("R10"), "trattenuto")
+
+    def test_tace_sulle_transizioni_sane(self):
+        p = pd()
+        p.registra_in_attesa("R4", "h1", 900, "EUR")
+        with _Raccogli() as r:
+            self.assertIs(p.aggiorna_stato("R4", "maturato"), True)
+            self.assertIs(p.aggiorna_stato("R4", "in_transito"), True)
+            self.assertIs(p.aggiorna_stato("R4", "pagato"), True)
+        self.assertEqual(r.righe, [])
+
+    def test_tace_quando_lo_sblocco_fa_ripartire_il_bonifico(self):
+        p = pd()
+        p.registra_maturato("R5", "h1", 900, "EUR")
+        p.aggiorna_stato("R5", "trattenuto")
+        esito, righe = self._riga(p, "R5", "in_transito")
+        self.assertIs(esito, True)
+        self.assertEqual(righe, [])
+
+    def test_una_volta_sola_e_mai_su_una_transizione_rifiutata(self):
+        p = pd()
+        p.registra_maturato("R6", "h1", 900, "EUR")
+        p.aggiorna_stato("R6", "trattenuto")
+        esito, righe = self._riga(p, "R6", "trattenuto")       # gia' trattenuto
+        self.assertEqual((esito, righe), (False, []))
+        p.registra_maturato("R7", "h1", 900, "EUR")
+        p.aggiorna_stato("R7", "in_transito")
+        p.aggiorna_stato("R7", "pagato")
+        esito, righe = self._riga(p, "R7", "trattenuto")       # pagato e' la fine
+        self.assertEqual((esito, righe), (False, []))
+        esito, righe = self._riga(p, "NON_ESISTE", "trattenuto")
+        self.assertEqual((esito, righe), (False, []))
+
+    def test_tace_se_un_altro_ha_cambiato_lo_stato_nel_frattempo(self):
+        p = pd()
+        p.registra_maturato("R8", "h1", 900, "EUR")
+        vero = p._apri
+        p._apri = lambda: _ConnConGara(vero(), lambda con: con.execute(
+            "UPDATE payout SET stato='in_transito' WHERE prenotazione_id='R8'"))
+        esito, righe = self._riga(p, "R8", "trattenuto")
+        p._apri = vero
+        self.assertEqual((esito, righe), (False, []))
+
+    def test_il_riferimento_non_puo_scrivere_righe_finte_nel_registro(self):
+        p = pd()
+        rif = "R9\n2026-12-10 00:00:00 ERROR finto"
+        p.registra_maturato(rif, "h1", 900, "EUR")
+        esito, righe = self._riga(p, rif, "trattenuto")
+        self.assertIs(esito, True)
+        self.assertEqual(len(righe), 1, righe)
+        self.assertNotIn("\n", righe[0])
+        self.assertIn("RIF: R92026-12-1000:00:00ERRORfinto", righe[0])
+
+
 if __name__ == "__main__":
     unittest.main()

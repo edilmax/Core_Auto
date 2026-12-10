@@ -682,6 +682,105 @@ class TestBonificoFermoEOrfano(_Base):
         self.assertFalse(rep["pulito"])
         self.assertIn("bonifico_fermo", rep["anomalie"])
 
+    def _in_viaggio_da(self, rif, giorni, stato="in_transito"):
+        e = self.sys.registro_host.registra("%s@g.it" % rif, "password1", accetta_termini=True)
+        self.assertTrue(getattr(e, "ok", False), "registrazione host fallita: %r" % e)
+        pay = self.sys.payout
+        pay.registra_maturato(rif, e.host_id, 11, "EUR")
+        self.assertIs(pay.aggiorna_stato(rif, "in_transito"), True)
+        if stato == "pagato":
+            self.assertIs(pay.aggiorna_stato(rif, "pagato"), True)
+        con = pay._apri()
+        with con:
+            con.execute("UPDATE payout SET ts=? WHERE prenotazione_id=?",
+                        (self.now - giorni * 86400, rif))
+        con.close()
+
+    def test_B2_bonifico_partito_e_mai_arrivato_e_un_allarme(self):
+        """B2 (10/12). Il caso vero: 0,11 EUR partiti il 9/11 e da 30 giorni fermi nel saldo
+        dell'host su Stripe, in nessun versamento (letto il 9/12, solo GET). Il giro orario di
+        B1 lo porta in 'pagato' solo quando arriva in banca: se non arriva mai resta
+        'in_transito', e prima di B2 nessuno lo diceva."""
+        self._in_viaggio_da("pren-0-11", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 1)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertFalse(rep["pulito"])
+        righe = rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []
+        self.assertEqual([(r["prenotazione_id"], r["giorni_in_viaggio"]) for r in righe],
+                         [("pren-0-11", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 1)])
+        self.assertIn("bonifico_in_viaggio_senza_esito", G._TITOLI)
+        import html
+        self.assertIn(html.escape(G._TITOLI["bonifico_in_viaggio_senza_esito"]),
+                      G.riassunto_html(rep))
+
+    def test_B2_un_bonifico_in_viaggio_da_poco_NON_allarma(self):
+        self._in_viaggio_da("pren-fresca", G.GIORNI_IN_VIAGGIO_SENZA_ESITO - 1)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertNotIn("bonifico_in_viaggio_senza_esito", rep["anomalie"])
+
+    def test_B2_un_bonifico_arrivato_non_allarma_mai(self):
+        self._in_viaggio_da("pren-arrivata", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 30, "pagato")
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertNotIn("bonifico_in_viaggio_senza_esito", rep["anomalie"])
+
+    def test_B2_la_soglia_lascia_a_Stripe_il_tempo_di_dire_arrivato(self):
+        """B1 scrive 'pagato' solo GIORNI_ESITO_PAYOUT giorni dopo l'arrivo del versamento
+        (un versamento puo' passare da paid a failed), e il versamento arriva qualche giorno
+        dopo il bonifico (misurato: 4/11 -> 9/11). Una soglia piu' corta griderebbe su ogni
+        bonifico sano (regola ferrea 10)."""
+        from fase101_stripe_connect import ProviderConnect
+        self.assertGreaterEqual(G.GIORNI_IN_VIAGGIO_SENZA_ESITO,
+                                ProviderConnect.GIORNI_ESITO_PAYOUT + 7)
+
+    def test_B2_un_bonifico_pagato_A_MANO_non_allarma(self):
+        """Revisione del 10/12 sera (code-review): «Lo pago io a mano» (R1) porta il bonifico in
+        'in_transito' e lo paga una persona dalla banca, fuori da Stripe: B1 non lo vede mai
+        arrivare e nessuno lo porta in 'pagato'. Senza questa esclusione, dopo la soglia, il
+        guardiano griderebbe ogni giorno «mai arrivato» su un bonifico pagato (regola ferrea 10).
+        La riga del giornale e' la stessa che scrive `_bonifico_a_mano`, causale compresa."""
+        self._in_viaggio_da("pren-a-mano", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 30)
+        self.assertIsNotNone(self.sys.finanza.movimento(
+            tipo="payout_host", riferimento="pren-a-mano", soggetto="host:h", importo_cents=11,
+            valuta="EUR", causale=self._causale_a_mano_di_fase83(), evento_id=None),
+            "premessa non valida: la riga del giornale non e' stata scritta")
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertNotIn("bonifico_in_viaggio_senza_esito", rep["anomalie"])
+
+    def test_B2_un_bonifico_Connect_col_giornale_allarma_lo_stesso(self):
+        """L'altra direzione: la riga 'payout_host' di un bonifico partito su Stripe non basta a
+        zittire l'allarme, conta solo la presa in carico a mano."""
+        self._in_viaggio_da("pren-connect", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 30)
+        self.assertIsNotNone(self.sys.finanza.movimento(
+            tipo="payout_host", riferimento="pren-connect", soggetto="host:h", importo_cents=11,
+            valuta="EUR", causale="bonifico all'host via Stripe Connect", evento_id=None),
+            "premessa non valida: la riga del giornale non e' stata scritta")
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        righe = rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []
+        self.assertEqual([r["prenotazione_id"] for r in righe], ["pren-connect"])
+
+    @staticmethod
+    def _causale_a_mano_di_fase83():
+        """La causale che `_bonifico_a_mano` passa DAVVERO al giornale, letta dal codice
+        eseguibile (ast, non i commenti): se fase83 la cambia, queste prove la seguono, e la
+        guardia sotto dice se il guardiano la riconosce ancora."""
+        import ast
+        import os
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fase83_server.py"),
+                  encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        for nodo in ast.walk(albero):
+            if isinstance(nodo, ast.FunctionDef) and nodo.name == "_bonifico_a_mano":
+                for chiamata in ast.walk(nodo):
+                    if isinstance(chiamata, ast.Call) and getattr(chiamata.func, "attr", "") \
+                            == "_giornale":
+                        for kw in chiamata.keywords:
+                            if kw.arg == "causale":
+                                return ast.literal_eval(kw.value)
+        raise AssertionError("misura non valida: in fase83 `_bonifico_a_mano` non scrive piu' "
+                             "nel giornale con una causale")
+
+    def test_B2_il_guardiano_riconosce_la_causale_di_fase83(self):
+        self.assertTrue(self._causale_a_mano_di_fase83().startswith(G.CAUSALE_BONIFICO_A_MANO))
+
     def test_payout_a_host_inesistente_e_ORFANO(self):
         # payout dovuto a un host che NON e' nel registro -> residuo di cancellazione
         self.sys.payout.registra_maturato("pren-orfana", "host_fantasma", 40000, "EUR")

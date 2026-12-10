@@ -46,6 +46,13 @@ logger = logging.getLogger("core_auto.guardiano")
 # Soglie: oltre queste, uno stato e' "impossibile" e va segnalato.
 GRAZIA_ESCROW_ORE = 48          # un escrow gia' scaduto da 2 giorni non dovrebbe esistere
 GIORNI_PAYOUT_FERMO = 7         # un bonifico 'maturato' fermo da una settimana e' bloccato
+GIORNI_IN_VIAGGIO_SENZA_ESITO = 21  # B2 (10/12): partito e mai dato per arrivato. B1 scrive
+#                                 'pagato' solo GIORNI_ESITO_PAYOUT giorni (fase101) dopo
+#                                 l'arrivo del versamento, che arriva qualche giorno dopo il
+#                                 bonifico: piu' corta, griderebbe su ogni bonifico sano
+CAUSALE_BONIFICO_A_MANO = "bonifico A MANO"  # inizio della causale che fase83 `_bonifico_a_mano`
+#                                 scrive nel giornale: quel bonifico lo paga una persona fuori
+#                                 da Stripe, B1 non lo vede arrivare (guardia in test_guardiano)
 GRAZIA_HOLD_ORE = 1             # una notte occupata senza prenotazione da >1h e' una STANZA FANTASMA
 GIORNI_RICONCILIAZIONE = 30     # finestra del confronto con Stripe
 ORE_MARCA_FERMA = 48            # prove legali non piu' datate da un terzo: 2 giri giornalieri saltati
@@ -138,16 +145,29 @@ def _escrow_bloccati(sistema: Any, ora_ts: int, grazia_ore: int) -> List[Dict[st
     return gar.aperte_scadute(ora_ts=ora_ts, grazia_ore=grazia_ore)
 
 
+def _preso_a_mano(sistema: Any, rif: Any) -> bool:
+    """«Lo pago io a mano» (R1): la riga 'payout_host' con la causale di `_bonifico_a_mano`.
+    Niente except: un giornale guasto lo registra `_prova` come controllo CIECO."""
+    fc = getattr(sistema, "finanza", None)
+    return fc is not None and any(
+        (m.get("tipo") or "") == "payout_host"
+        and str(m.get("causale") or "").startswith(CAUSALE_BONIFICO_A_MANO)
+        for m in fc.movimenti(str(rif)))
+
+
 def _payout_anomali(sistema: Any, ora_ts: int, giorni_fermo: int
                     ) -> Dict[str, List[Dict[str, Any]]]:
-    """Bonifici fermi da troppo tempo e bonifici il cui host non esiste piu'."""
+    """Bonifici fermi da troppo tempo, partiti e mai arrivati, e il cui host non esiste piu'."""
     pay = getattr(sistema, "payout", None)
     reg = getattr(sistema, "registro_host", None)
     fermi: List[Dict[str, Any]] = []
     orfani: List[Dict[str, Any]] = []
+    in_viaggio: List[Dict[str, Any]] = []
     if pay is None or not hasattr(pay, "tutti"):
-        return {"bonifico_fermo": fermi, "payout_orfano": orfani}
+        return {"bonifico_fermo": fermi, "payout_orfano": orfani,
+                "bonifico_in_viaggio_senza_esito": in_viaggio}
     soglia = ora_ts - max(0, int(giorni_fermo)) * 86400
+    soglia_viaggio = ora_ts - GIORNI_IN_VIAGGIO_SENZA_ESITO * 86400
     righe = pay.tutti(limit=5000)          # errore -> lo registra `_prova` come controllo CIECO
     for r in righe:
         stato = r.get("stato")
@@ -162,7 +182,13 @@ def _payout_anomali(sistema: Any, ora_ts: int, giorni_fermo: int
                 pass
         if stato == "maturato" and int(r.get("ts", 0)) < soglia:
             fermi.append({**r, "giorni_fermo": int((ora_ts - r.get("ts", 0)) / 86400)})
-    return {"bonifico_fermo": fermi, "payout_orfano": orfani}
+        # B2 (10/12): 'in_transito' da troppo = partito e mai arrivato in banca (fermo nel
+        # saldo dell'host, sotto il minimo dei versamenti, o il giro orario di B1 non gira)
+        if stato == "in_transito" and int(r.get("ts", 0)) < soglia_viaggio \
+                and not _preso_a_mano(sistema, r.get("prenotazione_id")):
+            in_viaggio.append({**r, "giorni_in_viaggio": int((ora_ts - r.get("ts", 0)) / 86400)})
+    return {"bonifico_fermo": fermi, "payout_orfano": orfani,
+            "bonifico_in_viaggio_senza_esito": in_viaggio}
 
 
 def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, Any]]]:
@@ -409,6 +435,8 @@ def scansiona(sistema: Any, *, ora: Any = None,
         anomalie["bonifico_fermo"] = pa["bonifico_fermo"]
     if pa.get("payout_orfano"):
         anomalie["payout_orfano"] = pa["payout_orfano"]
+    if pa.get("bonifico_in_viaggio_senza_esito"):
+        anomalie["bonifico_in_viaggio_senza_esito"] = pa["bonifico_in_viaggio_senza_esito"]
 
     sr = _prova(_soldi_su_rimborsata, sistema, ora_ts) or {}
     if sr.get("payout_su_rimborsata"):
@@ -469,6 +497,8 @@ _TITOLI = {
     "escrow_bloccato": "Escrow bloccati (soldi ospite non rilasciati)",
     "bonifico_fermo": "Bonifici dovuti all'host, fermi da troppo tempo",
     "payout_orfano": "Bonifici dovuti a un host che non esiste piu'",
+    "bonifico_in_viaggio_senza_esito": "Bonifici partiti verso l'host e mai arrivati in banca "
+                                       "(fermi nel saldo Stripe dell'host o non seguiti)",
     "payout_su_rimborsata": "Bonifico verso l'host per una prenotazione RIMBORSATA/annullata (perdita)",
     "escrow_su_rimborsata": "Escrow che sta per pagare l'host di una prenotazione RIMBORSATA (perdita)",
     "cambio_valuta_fermo": "Cambio valuta (OXR) fermo: la stima «≈ nella tua moneta» non si aggiorna",
