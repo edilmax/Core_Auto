@@ -9080,6 +9080,77 @@ class RouterHTTP:
             logger.info("BONIFICI FERMI RITENTATI DAL GIRO ORARIO | %d", ritentati)
         return ritentati
 
+    def _segui_bonifici_in_viaggio(self):
+        """B1 (9/12/2026, «autorizzato»). Un bonifico partito restava 'in_transito' per sempre
+        («in produzione nessuno scrive 'pagato'», `_rimborsi_dovuti`), e uno che non arrivava in
+        banca non lo diceva nessuno. Il giro orario chiede a Stripe, in sola lettura
+        (fase101 `stato_versamento`), dove sono i soldi di ogni 'in_transito':
+          arrivato in banca -> 'pagato' (fase131 ammette in_transito -> pagato);
+          fallito o stornato -> ERROR SUBITO col codice e lo stato resta (decisione del fondatore
+            9/12: «se e' istantaneo e' meglio perche' uno lo sa ... e provvede, anche
+            manualmente»); nessuno stato nuovo inventato;
+          ancora in viaggio, o non si sa -> niente.
+        Arrivato su una prenotazione rimborsata o cancellata dall'host: resta 'in_transito' e
+        grida, perche' il guardiano (fase186, controllo 5) segue gli 'in_transito' e tace sui
+        'pagato'. Senza conto Stripe (preso in carico a mano, R1) non si chiede niente. Stripe si
+        legge fuori dal lucchetto (rete), lo stato si scrive dentro. Un errore su un bonifico non
+        ferma gli altri. -> quanti sono diventati 'pagato'."""
+        pd = getattr(self._sys, "payout", None)
+        leggi = getattr(getattr(self._sys, "connect", None), "stato_versamento", None)
+        if pd is None or leggi is None:
+            return 0
+        reg = getattr(self._sys, "registro_host", None)
+        pp = getattr(self._sys, "pagamenti_pendenti", None)
+        arrivati = 0
+        for r in pd.tutti(stato="in_transito"):
+            rif = r["prenotazione_id"]
+            try:
+                host_id = r.get("host_id", "")
+                acct = ((reg.info_host(host_id) if reg is not None else None)
+                        or {}).get("stripe_account_id", "")
+                if not acct:
+                    continue
+                esito = leggi(acct, str(rif)) or {}
+                stato = esito.get("stato")
+                importo = self._fmt_importo(int(r.get("minori") or 0), r.get("valuta") or "EUR")
+                if stato in ("fallito", "stornato"):
+                    logger.error("BONIFICO ALL'HOST %s | codice: %s | RIF: %s | HOST_ID: %s | "
+                                 "IMPORTO: %s | bonifico %s, versamento %s | messaggio: %s | i soldi "
+                                 "potrebbero NON essere nella banca dell'host: guardare su Stripe e "
+                                 "sistemare, anche a mano",
+                                 "NON ARRIVATO" if stato == "fallito" else "STORNATO", stato,
+                                 _rif_per_registro(rif), _testo_per_registro(host_id), importo,
+                                 esito.get("bonifico") or "-", esito.get("payout") or "-",
+                                 _testo_per_registro(esito.get("motivo") or "-"))
+                    continue
+                if stato != "arrivato":
+                    continue
+                with _BONIFICI_LOCK:
+                    scritto = pd.aggiorna_stato(rif, "pagato")
+                if scritto is not True:
+                    logger.error("BONIFICO ARRIVATO MA NON SEGNATO | codice: registro_non_aggiornato "
+                                 "| RIF: %s | versamento %s | messaggio: Stripe dice arrivato in "
+                                 "banca, il registro dei bonifici non passa a 'pagato'",
+                                 _rif_per_registro(rif), esito.get("payout") or "-")
+                    continue
+                # Una volta sola, al passaggio: da 'pagato' lo segue il guardiano (fase186, 5).
+                chiusa = str(((pp.info(rif) if pp is not None else None) or {}).get("stato") or "")
+                if chiusa in ("rimborsato", "cancellata_host"):
+                    logger.error("BONIFICO ARRIVATO SU PRENOTAZIONE CHIUSA | codice: arrivato_su_%s "
+                                 "| RIF: %s | HOST_ID: %s | IMPORTO: %s | versamento %s | messaggio: "
+                                 "l'host ha in banca i soldi di una prenotazione chiusa a suo "
+                                 "sfavore: da recuperare", chiusa, _rif_per_registro(rif),
+                                 _testo_per_registro(host_id), importo, esito.get("payout") or "-")
+                arrivati += 1
+                logger.info("BONIFICO ARRIVATO IN BANCA | RIF: %s | HOST_ID: %s | IMPORTO: %s | "
+                            "bonifico %s, versamento %s", _rif_per_registro(rif),
+                            _testo_per_registro(host_id), importo, esito.get("bonifico") or "-",
+                            esito.get("payout") or "-")
+            except Exception:
+                logger.warning("BONIFICO IN VIAGGIO NON SEGUITO (ISOLATO) | RIF: %s",
+                               _rif_per_registro(rif), exc_info=True)
+        return arrivati
+
     def _addebito_del_pagamento(self, rec):
         """L'id dell'addebito dell'ospite (ch_/py_) per il bonifico legato, letto da Stripe dal
         pagamento salvato sulla prenotazione (`stripe_pi`, anche quello del blocco sulla carta).
@@ -17120,6 +17191,15 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
                     router._riscuoti_carta_se_ora()     # Scatto ③ (gated SCATTO3_ATTIVO)
                 except Exception:
                     logger.warning("sweep carta off-session fallito (ignorato)", exc_info=True)
+                try:
+                    # B1 (9/12, «autorizzato»): dove sono i soldi dei bonifici gia' partiti
+                    # (Stripe, sola lettura): arrivati -> 'pagato', falliti -> ERROR subito.
+                    # PER ULTIMO: legge Stripe (15 s a lettura), e i passi a tempo qui sopra
+                    # (incassi dei blocchi, rilascio delle garanzie) non lo aspettano.
+                    router._segui_bonifici_in_viaggio()
+                except Exception:
+                    logger.error("giro dei bonifici in viaggio fallito (thread TENUTO VIVO)",
+                                 exc_info=True)
                 __import__("time").sleep(3600)
         _th.Thread(target=_tick_garanzia, daemon=True).start()
 
