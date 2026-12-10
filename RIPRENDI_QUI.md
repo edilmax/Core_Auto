@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 1ac431d
+CONSEGNE AGGIORNATE A: ad89766
+
+- AGGIORNAMENTO 10/12 tarda mattina (stessa chat): NGINX IN PRODUZIONE (PR #385 unita -> ad89766; VPS `protocollo_d17.sh nginx` USCITA=0, nginx gira sha256:05bbdd39..., `dopo` «controlli: 190 · VIOLAZIONI: 0», `nginx -v` 1.31.11). Giro manuale 48530643006: `avvisi` verde; ZAP rossa per «Connect timed out» (nessuna sua richiesta nel registro di nginx), rilanciata. B1 DIVISO PER IL TEMPO DELLA CI: la PR #384 (51 punti di mutazione, 26 in fase101 coi sorveglianti da 1060 s sul PC, 25 in fase83 da 664 s) ha passato i 300 minuti del job `caselle` nel passo del diff. QUESTO RAMO = B1a: solo `fase101_stripe_connect.py` e `test_fase101_stripe_connect.py` presi interi da 8c018e7 (sha256 senza CR di fase101 = 917e9607..., uguale a 8c018e7), 26 punti. Le 7 caselle scadute per fase101 rimisurate qui (money_float, mypy, percorso_ruoli coerenza, rimborso_scritto, soldi, webhook, tla: tutte uscita 0), cricchetto «nessuna casella persa». `stato_versamento` qui non lo chiama ancora nessuno: lo collegano al giro orario e al guardiano B1b (fase83, fase186, test_fase83_server, test_guardiano_soldi_rimborsata, test_macchina_dei_soldi, da 8c018e7) e poi B2 (worktree Desktop\Core_Auto_wt_b2, verificato: 10 rossi sul vecchio, 87 OK). La PR #384 si chiude senza unirla quando B1b e' aperta.
 
 - AGGIORNAMENTO 10/12 mattina (chat nuova dopo il riavvio del PC delle 04:33): nginx 1.31.10 -> 1.31.11 (ramo `sicurezza-nginx-13111-20261210`, worktree Desktop\Core_Auto_wt_nginx1311). nginx.org letto il 10/12: CHANGES «Changes with nginx 1.31.11 09 Dec 2026», sei falle (CVE-2026-137663, -141128, -141132, -141133, -141135, -141138), security_advisories «Not vulnerable: 1.31.11+, 1.30.9+» per tutte e sei. Docker Hub: 1.31.11-alpine indice sha256:05bbdd39... (last_updated 9/12 22:56 UTC). Guardia `test_nginx_non_torna_sotto_la_versione_che_chiude_le_falle_note` col pavimento a 1.31.11/1.30.9 vista ROSSA sulla 1.31.10 («(1, 31, 10) not greater than or equal to (1, 31, 11)»), poi verde. Sul server (sito non toccato): `docker pull` dell'impronta, `nginx -t` con la nostra conf, i certificati e la rete bookinvip_interna: «nginx/1.31.11 ... test is successful», uscita 0. Prove: 6 moduli che leggono il compose Ran 680 OK; cricchetto ruff e bandit ok. DOPO L'UNIONE: pull sul VPS + `protocollo_d17.sh nginx` (ha il suo `nginx -t` e il ritorno) + `dopo`, poi il giro manuale (`avvisi` e ZAP) letto INTERO. Mutazione del blocco 2 (wt_lista, finita alle 02:20): 544 provati, 0 sopravvissuti, 2 NON DETERMINABILI (fase203 r261 e r262, «i test non hanno finito in tempo», PC carico): i due mutanti rifatti a mano nello scratchpad sono uccisi in meno di 1 s da test_fase203 (test_rimuovi e test_rimuovi_con_un_identificativo_non_testuale...): la casella resta False finche' un giro intero non la rimisura. PR #384 (B1): 15 job verdi, `caselle` annullato al tetto di 300 minuti (passo «Mutazione sulle righe cambiate», nessuna riga stampata in 5 ore: le altre PR ci mettevano 10-40 minuti), quindi gate rosso: in misura sul PC (mutazione `--diff 1ac431d` staccata con python -u).
 
@@ -6893,7 +6895,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8629 test
+SUITE ATTUALE: Ran 8648 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

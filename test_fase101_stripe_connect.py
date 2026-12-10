@@ -792,5 +792,263 @@ class TestF18UnaRispostaInattesaDeiBonificiNonPortaIDatiNelRegistro(unittest.Tes
                              "nessun motivo deve copiare l'oggetto intero")
 
 
+class _StripeDeiVersamenti:
+    """Stripe finto per B1 (9/12): il bonifico della piattaforma (transfer) arriva sul conto
+    dell'host come pagamento `py_` (`destination_payment`), e il versamento dell'host alla sua
+    banca (payout, letto col header Stripe-Account) lo contiene fra i suoi movimenti
+    (`GET /v1/balance_transactions?payout=`). Forme prese dalle letture vere su Stripe LIVE del
+    9/12 (tr 412 -> py -> po paid) e da docs.stripe.com/api/payouts/object e
+    /api/balance_transactions/list (lette il 9/12/2026). `pagine_bt` = movimenti per pagina."""
+
+    ACCT = "acct_HOST"
+
+    def __init__(self, transfer=None, payouts=(), movimenti=None, guasti=(), pagine_bt=100):
+        self.transfer = transfer
+        self.payouts = [dict(p) for p in payouts]
+        self.movimenti = dict(movimenti or {})
+        self.guasti = set(guasti)
+        self.pagine_bt = pagine_bt
+        self.chiamate = []
+
+    def __call__(self, url, body, headers):
+        if body is not None:
+            raise AssertionError("B1 e' SOLA LETTURA: nessun POST verso Stripe")
+        u = urllib.parse.urlsplit(url)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        self.chiamate.append((u.path, q, headers.get("Stripe-Account")))
+        for g in self.guasti:
+            if u.path.startswith(g):
+                raise TimeoutError("The read operation timed out")
+        if u.path == "/v1/transfers":
+            dati = [self.transfer] if self.transfer and q.get("destination") == self.ACCT else []
+            return {"object": "list", "data": [dict(t) for t in dati], "has_more": False}
+        if u.path.startswith("/v1/transfers/"):
+            return dict(self.transfer)
+        if u.path == "/v1/payouts":
+            da = int(q.get("created[gte]", "0"))
+            dati = [p for p in self.payouts if p["created"] >= da]
+            return {"object": "list", "data": dati, "has_more": False}
+        if u.path == "/v1/balance_transactions":
+            tutti = self.movimenti.get(q.get("payout"), [])
+            da = [m["id"] for m in tutti].index(q["starting_after"]) + 1 \
+                if "starting_after" in q else 0
+            pagina = tutti[da:da + min(int(q.get("limit", "10")), self.pagine_bt)]
+            return {"object": "list", "data": pagina, "has_more": da + len(pagina) < len(tutti)}
+        raise AssertionError("chiamata inattesa: " + url)
+
+
+class TestB1_IlBonificoAllHostSiSegueFinoInBanca(unittest.TestCase):
+    """B1 (9/12, «autorizzato» del fondatore nella chat 1023ef53). Il bonifico all'host restava
+    'in_transito' per sempre (fase83: «in produzione nessuno scrive 'pagato'»): misurato il 9/12
+    su Stripe LIVE, i 412 del 4/11 erano ARRIVATI in banca il 9/11 e da noi dicevano ancora «in
+    viaggio»; e un versamento FALLITO non lo avrebbe detto nessuno. `stato_versamento` lo legge
+    da Stripe, solo GET. ⛔ docs.stripe.com/api/payouts/object: «Some payouts that fail might
+    initially show as `paid`, then change to `failed`» (entro 5 giorni lavorativi): un 'paid'
+    recente NON e' ancora «arrivato»."""
+
+    ORA = calendar.timegm((2026, 12, 9, 12, 0, 0))
+    GIORNO = 86400
+    PY = "py_DELLHOST"
+
+    def _tr(self, **altro):
+        t = {"id": "tr_1", "object": "transfer", "amount": 412, "currency": "eur",
+             "destination": _StripeDeiVersamenti.ACCT, "metadata": {"riferimento": "RIF1"},
+             "reversed": False, "amount_reversed": 0, "destination_payment": self.PY,
+             "created": self.ORA - 40 * self.GIORNO}
+        t.update(altro)
+        return t
+
+    def _po(self, pid, stato, arrivo_giorni_fa, **altro):
+        p = {"id": pid, "object": "payout", "amount": 412, "currency": "eur", "status": stato,
+             "automatic": True, "reconciliation_status": "completed",
+             "arrival_date": self.ORA - arrivo_giorni_fa * self.GIORNO,
+             "created": self.ORA - (arrivo_giorni_fa + 1) * self.GIORNO, "failure_code": None}
+        p.update(altro)
+        return p
+
+    @staticmethod
+    def _mov(*sorgenti):
+        return [{"id": "txn_%d" % i, "object": "balance_transaction", "type": "payment",
+                 "source": s} for i, s in enumerate(sorgenti)]
+
+    def _stato(self, stripe):
+        c = ProviderConnect(CHIAVE_FINTA, fetch=stripe)
+        return c.stato_versamento(_StripeDeiVersamenti.ACCT, "RIF1", ora=self.ORA)
+
+    def test_arrivato_in_banca_da_piu_di_una_settimana(self):
+        s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12)],
+                                 {"po_1": self._mov("py_ALTRO", self.PY)})
+        r = self._stato(s)
+        self.assertEqual(r["stato"], "arrivato", r)
+        self.assertEqual(r["payout"], "po_1")
+        self.assertEqual(r["bonifico"], "tr_1")
+
+    def test_pagato_da_poco_resta_in_viaggio(self):
+        """Stripe: un 'paid' puo' diventare 'failed' nei giorni dopo. Due giorni non bastano."""
+        s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 2)],
+                                 {"po_1": self._mov(self.PY)})
+        self.assertEqual(self._stato(s)["stato"], "in_viaggio")
+
+    def test_il_confine_dei_giorni_di_attesa(self):
+        attesa = ProviderConnect.GIORNI_ESITO_PAYOUT * self.GIORNO
+        for arrivo, atteso in ((self.ORA - attesa, "arrivato"),
+                               (self.ORA - attesa + 1, "in_viaggio")):
+            with self.subTest(atteso):
+                s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 0,
+                                                               arrival_date=arrivo)],
+                                         {"po_1": self._mov(self.PY)})
+                self.assertEqual(self._stato(s)["stato"], atteso)
+        self.assertGreaterEqual(ProviderConnect.GIORNI_ESITO_PAYOUT, 7,
+                                "meno di 5 giorni lavorativi: un 'paid' puo' ancora fallire")
+
+    def test_in_volo_verso_la_banca_e_in_viaggio(self):
+        for stato in ("pending", "in_transit"):
+            with self.subTest(stato):
+                s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", stato, 0)],
+                                         {"po_1": self._mov(self.PY)})
+                self.assertEqual(self._stato(s)["stato"], "in_viaggio")
+
+    def test_versamento_fallito_o_annullato_e_fallito_col_codice(self):
+        for stato in ("failed", "canceled"):
+            with self.subTest(stato):
+                s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", stato, 12,
+                                                               failure_code="account_closed")],
+                                         {"po_1": self._mov(self.PY)})
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "fallito", r)
+                self.assertEqual(r["payout"], "po_1")
+                self.assertIn("account_closed", r["motivo"])
+
+    def test_un_versamento_arrivato_vince_su_uno_fallito(self):
+        s = _StripeDeiVersamenti(self._tr(), [self._po("po_2", "paid", 11),
+                                              self._po("po_1", "failed", 20)],
+                                 {"po_1": self._mov(self.PY), "po_2": self._mov(self.PY)})
+        self.assertEqual(self._stato(s)["stato"], "arrivato")
+
+    def test_fallito_e_poi_ripartito_si_segue_fino_in_banca(self):
+        """Revisione del 9/12: quando un versamento fallisce i soldi tornano nel saldo con un
+        movimento suo («returns the funds from the failed payout back in your balance»,
+        `failure_balance_transaction`, docs.stripe.com/api/payouts/object): il versamento dopo
+        contiene QUEL movimento, non il py. Senza seguirlo, 'fallito' per sempre."""
+        for stato_dopo, arrivo, atteso in (("paid", 11, "arrivato"), ("pending", 0, "in_viaggio"),
+                                           ("paid", 1, "in_viaggio")):
+            with self.subTest(stato_dopo=stato_dopo, arrivo=arrivo):
+                s = _StripeDeiVersamenti(
+                    self._tr(),
+                    [self._po("po_2", stato_dopo, arrivo),
+                     self._po("po_1", "failed", 20, failure_code="account_closed",
+                              failure_balance_transaction="txn_RITORNO")],
+                    {"po_1": self._mov(self.PY),
+                     "po_2": [{"id": "txn_RITORNO", "type": "payout_failure", "source": "po_1"}]})
+                r = self._stato(s)
+                self.assertEqual(r["stato"], atteso, r)
+                self.assertEqual(r["payout"], "po_2")
+
+    def test_fallito_coi_soldi_ancora_nel_saldo_e_fallito(self):
+        for ritorno in ("txn_RITORNO", {"id": "txn_RITORNO"}, None):
+            with self.subTest(ritorno=ritorno):
+                s = _StripeDeiVersamenti(self._tr(), [self._po(
+                    "po_1", "failed", 20, failure_code="account_closed",
+                    failure_balance_transaction=ritorno)], {"po_1": self._mov(self.PY)})
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "fallito", r)
+                self.assertIn("account_closed", r["motivo"])
+
+    def test_un_versamento_fallito_senza_elenco_grida_se_il_bonifico_non_si_trova(self):
+        """Revisione del 9/12: un versamento fallito di cui Stripe non elenca i movimenti non si
+        scarta: se il bonifico non e' in nessun altro, puo' essere li' -> allarme (fondatore 9/12:
+        «noi siamo per cose serie»). Se il bonifico e' arrivato altrove, tace."""
+        fallito = self._po("po_9", "failed", 15, reconciliation_status="not_applicable",
+                           failure_code="no_account")
+        r = self._stato(_StripeDeiVersamenti(self._tr(), [fallito], {}))
+        self.assertEqual(r["stato"], "fallito", r)
+        self.assertIn("po_9", r["motivo"])
+        r = self._stato(_StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12), fallito],
+                                             {"po_1": self._mov(self.PY)}))
+        self.assertEqual(r["stato"], "arrivato", r)
+
+    def test_lo_storno_dice_quanto(self):
+        r = self._stato(_StripeDeiVersamenti(self._tr(amount_reversed=100)))
+        self.assertEqual(r["stato"], "stornato", r)
+        self.assertIn("100 su 412", r["motivo"])
+
+    def test_bonifico_stornato_senza_leggere_i_versamenti(self):
+        for altro in ({"reversed": True, "amount_reversed": 412}, {"amount_reversed": 100}):
+            with self.subTest(altro):
+                s = _StripeDeiVersamenti(self._tr(**altro), [self._po("po_1", "paid", 12)],
+                                         {"po_1": self._mov(self.PY)})
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "stornato", r)
+                self.assertNotIn("/v1/payouts", [c[0] for c in s.chiamate])
+
+    def test_fermo_nel_saldo_dell_host_e_in_viaggio(self):
+        """Gli 0,11 del 9/11: sotto il minimo di 1 EUR restano nel saldo, in nessun payout."""
+        s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12)],
+                                 {"po_1": self._mov("py_ALTRO")})
+        r = self._stato(s)
+        self.assertEqual(r["stato"], "in_viaggio", r)
+        self.assertEqual(r["payout"], "")
+
+    def test_un_versamento_che_non_si_puo_aprire_e_non_so(self):
+        """`payout=` vale solo per i versamenti AUTOMATICI (reference di balance_transactions):
+        con uno illeggibile, «in nessun versamento» non e' dimostrato."""
+        for ric in ("not_applicable", "in_progress"):
+            with self.subTest(ric):
+                s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12,
+                                                               reconciliation_status=ric)],
+                                         {"po_1": self._mov(self.PY)})
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "", r)
+                self.assertIn("po_1", r["motivo"])
+
+    def test_stripe_che_non_risponde_e_non_so_e_non_solleva(self):
+        for guasto in ("/v1/transfers", "/v1/transfers/", "/v1/payouts",
+                       "/v1/balance_transactions"):
+            with self.subTest(guasto):
+                s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12)],
+                                         {"po_1": self._mov(self.PY)}, guasti=[guasto])
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "", r)
+                self.assertTrue(r["motivo"], r)
+
+    def test_nessun_bonifico_su_stripe_e_non_so(self):
+        """Un bonifico preso in carico A MANO (R1) e' 'in_transito' senza transfer."""
+        r = self._stato(_StripeDeiVersamenti(None))
+        self.assertEqual(r["stato"], "")
+        self.assertEqual(r["motivo"], "nessun_bonifico_su_stripe")
+
+    def test_il_bonifico_senza_pagamento_sul_conto_dell_host_e_non_so(self):
+        r = self._stato(_StripeDeiVersamenti(self._tr(destination_payment=None)))
+        self.assertEqual(r["stato"], "", r)
+
+    def test_i_versamenti_si_leggono_sul_conto_dell_host_dal_giorno_del_bonifico(self):
+        s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12)],
+                                 {"po_1": self._mov(self.PY)})
+        self._stato(s)
+        per_via = {}
+        for via, q, conto in s.chiamate:
+            per_via.setdefault(via, []).append((q, conto))
+        self.assertEqual([c for _, c in per_via["/v1/transfers"]], [None],
+                         "il bonifico e' della piattaforma: niente Stripe-Account")
+        (q_po, conto_po), = per_via["/v1/payouts"]
+        self.assertEqual(conto_po, _StripeDeiVersamenti.ACCT)
+        self.assertEqual(q_po.get("created[gte]"), str(self.ORA - 40 * self.GIORNO))
+        (q_bt, conto_bt), = per_via["/v1/balance_transactions"]
+        self.assertEqual(conto_bt, _StripeDeiVersamenti.ACCT)
+        self.assertEqual(q_bt.get("payout"), "po_1")
+
+    def test_i_movimenti_si_leggono_anche_nelle_pagine_dopo(self):
+        s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12)],
+                                 {"po_1": self._mov("py_a", "py_b", "py_c", self.PY)}, pagine_bt=2)
+        self.assertEqual(self._stato(s)["stato"], "arrivato")
+
+    def test_argomenti_non_validi_non_chiamano_stripe(self):
+        s = _StripeDeiVersamenti(self._tr())
+        c = ProviderConnect(CHIAVE_FINTA, fetch=s)
+        for acct, rif in (("", "RIF1"), ("non_un_conto", "RIF1"), (_StripeDeiVersamenti.ACCT, "")):
+            self.assertEqual(c.stato_versamento(acct, rif, ora=self.ORA)["stato"], "")
+        self.assertEqual(s.chiamate, [])
+
+
 if __name__ == "__main__":
     unittest.main()
