@@ -182,6 +182,7 @@ class TestCompose(unittest.TestCase):
         CVE-2026-118899 (ciclo infinito sul corpo della richiesta in TLS 1.3): la nostra conf usa
         `http2 on` e TLS 1.3. Dependabot non l'aveva proposta. Fonti: nginx.org/en/CHANGES e
         security_advisories («Not vulnerable: 1.31.10+, 1.30.8+», lette il 24/11).
+        10/12/2026: pavimento a 1.31.11 / 1.30.9 (sei falle nuove, «Not vulnerable: 1.31.11+, 1.30.9+», lette il 10/12).
         Il pavimento si alza a mano quando esce un avviso nuovo: questa prova impedisce di TORNARE
         indietro, non scopre le falle future (quello e' un limite dichiarato in RIPRENDI)."""
         import re
@@ -194,7 +195,7 @@ class TestCompose(unittest.TestCase):
                              "trovato %r" % img)
         versione = tuple(int(x) for x in m.groups())
         # Per ogni ramo di nginx la prima versione fuori dalle falle note (security_advisories).
-        pavimenti = {(1, 31): (1, 31, 10), (1, 30): (1, 30, 8)}
+        pavimenti = {(1, 31): (1, 31, 11), (1, 30): (1, 30, 9)}
         if versione[:2] > max(pavimenti):
             return  # un ramo piu' nuovo di quelli letti: un aggiornamento, non si blocca
         self.assertIn(versione[:2], pavimenti,

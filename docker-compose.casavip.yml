@@ -78,7 +78,11 @@ services:
     # sul corpo della richiesta in TLS 1.3 CVE-2026-118899), e OpenSSL/libxml2/libxslt dell'immagine
     # (OSV.dev: 11 falle note nelle librerie della 1.31.8, 1 nella 1.31.10). Dependabot NON l'aveva
     # proposta: la PR #337 cambiava solo l'impronta della 1.31.8. Provata sul server con `nginx -t`.
-    image: nginx:1.31.10-alpine@sha256:aceb952b920393b7d0bc7b978927fc283370bea89fb082c6fef0ce18c60f96a9
+    # 10/12/2026: 1.31.11 (9/12) al posto di 1.31.10. Ripara 6 falle (nginx.org CHANGES e security_advisories,
+    # «Not vulnerable: 1.31.11+, 1.30.9+»): sulla nostra strada CVE-2026-141128 (TLS 1.3 keepalive);
+    # CVE-2026-137663 (sotto-richiesta mentre si scarta il corpo) probabilmente no, le altre 4 no
+    # (underscores_in_headers, root/alias con variabili, HTTP/3+OCSP, mp4 non usati). Su Docker Hub dal 9/12 22:56 UTC.
+    image: nginx:1.31.11-alpine@sha256:05bbdd396baa23e1a0d84ea5d8794b5fc2ff3f1039570159041fd859d7fec96e
     container_name: casavip_nginx
     restart: unless-stopped
     depends_on:
