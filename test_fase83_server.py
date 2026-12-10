@@ -9774,6 +9774,214 @@ class TestIlGiroDeiBonificiFermiLasciaLaTraccia(unittest.TestCase):
                         "la riga ERROR del giro dei bonifici fermi non porta l'eccezione")
 
 
+class _ConnectCheLeggeIVersamenti:
+    """Il Connect visto dal giro orario per B1: `stato_versamento` risponde `esiti[rif]` (o
+    solleva, se e' un'eccezione) e ricorda chi ha chiesto. La lettura vera e' provata in
+    `test_fase101_stripe_connect.TestB1_IlBonificoAllHostSiSegueFinoInBanca`."""
+
+    def __init__(self, esiti):
+        self.esiti = esiti
+        self.chiamate = []
+
+    def stato_versamento(self, acct, rif, ora=None):
+        self.chiamate.append((acct, rif))
+        e = self.esiti.get(rif, {"stato": ""})      # i rif dei sotto-casi di prima: non so
+        if isinstance(e, BaseException):
+            raise e
+        return dict({"motivo": "m", "bonifico": "tr_1", "payout": "po_1"}, **e)
+
+
+class TestB1_IlGiroOrarioSegueIlBonificoFinoInBanca(_BancoDeiBonifici):
+    """B1 (9/12, «autorizzato» nella chat 1023ef53). Il bonifico all'host restava 'in_transito'
+    per sempre: «in produzione nessuno scrive 'pagato'» (qui sopra, `_rimborsi_dovuti`). Misurato
+    il 9/12 su Stripe LIVE: i 412 del 4/11 erano in banca dal 9/11. Il giro orario chiede a
+    Stripe (`stato_versamento`, sola lettura) e: arrivato -> 'pagato'; fallito o stornato ->
+    ERROR SUBITO col codice (decisione del fondatore 9/12: «se e' istantaneo e' meglio»), lo
+    stato resta com'e'; non so / ancora in viaggio -> niente."""
+
+    def _in_viaggio(self, **esito):
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_TEST")
+        rif = self._prenota_paga()
+        if self.sis.payout.stato_di(rif) != "maturato":
+            self.fail("premessa: il bonifico doveva essere 'maturato', e' %r"
+                      % self.sis.payout.stato_di(rif))
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "in_transito"), "premessa")
+        self.connect = self.sis.connect = _ConnectCheLeggeIVersamenti({rif: esito})
+        return rif
+
+    def _errori(self, giro=None):
+        with mock.patch.object(fase83_server.logger, "error") as err:
+            n = (giro or self.r._segui_bonifici_in_viaggio)()
+        return n, [c.args[0] % c.args[1:] for c in err.call_args_list]
+
+    def test_arrivato_in_banca_diventa_pagato(self):
+        rif = self._in_viaggio(stato="arrivato")
+        with self.assertLogs("core_auto", level="INFO") as cattura:
+            n = self.r._segui_bonifici_in_viaggio()
+        self.assertEqual(n, 1)
+        self.assertEqual(self.sis.payout.stato_di(rif), "pagato")
+        self.assertEqual(self.connect.chiamate, [("acct_TEST", rif)])
+        self.assertTrue(any("BONIFICO ARRIVATO IN BANCA" in r.getMessage()
+                            for r in cattura.records), cattura.output)
+
+    def test_fallito_o_stornato_grida_subito_e_non_cambia_lo_stato(self):
+        for stato in ("fallito", "stornato"):
+            with self.subTest(stato):
+                rif = self._in_viaggio(stato=stato, motivo="versamento failed, codice "
+                                                          "account_closed")
+                n, errori = self._errori()
+                self.assertEqual(n, 0)
+                self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+                self.assertEqual(len(errori), 1, errori)
+                titolo = {"fallito": "BONIFICO ALL'HOST NON ARRIVATO",
+                          "stornato": "BONIFICO ALL'HOST STORNATO"}[stato]
+                for pezzo in (titolo, "codice: " + stato, "account_closed", "tr_1", "po_1"):
+                    self.assertIn(pezzo, errori[0])
+
+    def test_in_viaggio_o_non_so_tace(self):
+        """Ferrea 10: un allarme tace quando non c'e' niente da dire."""
+        for stato in ("in_viaggio", ""):
+            with self.subTest(stato or "non so"):
+                rif = self._in_viaggio(stato=stato)
+                n, errori = self._errori()
+                self.assertEqual((n, errori), (0, []))
+                self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_arrivato_su_una_prenotazione_rimborsata_grida_una_volta(self):
+        """Arrivato in banca su una prenotazione rimborsata o cancellata dall'host: si scrive la
+        verita' ('pagato') e si grida SUBITO, una volta; poi grida il guardiano ogni giorno
+        (fase186 controllo 5 guarda anche 'pagato' da B1: test_guardiano_soldi_rimborsata)."""
+        for chiusa in ("rimborsato", "cancellata_host"):
+            with self.subTest(chiusa):
+                rif = self._in_viaggio(stato="arrivato")
+                vera = self.sis.pagamenti_pendenti.info
+
+                def _info(r, _v=vera, _c=chiusa):
+                    return dict(_v(r) or {}, stato=_c)
+                with mock.patch.object(self.sis.pagamenti_pendenti, "info", side_effect=_info):
+                    n, errori = self._errori()
+                    self.assertEqual(n, 1)
+                    self.assertEqual(self.sis.payout.stato_di(rif), "pagato")
+                    self.assertEqual(len(errori), 1, errori)
+                    self.assertIn("codice: arrivato_su_" + chiusa, errori[0])
+                    self.assertEqual(self._errori(), (0, []), "il secondo giro grida ancora")
+
+    def test_il_registro_che_non_si_aggiorna_grida(self):
+        rif = self._in_viaggio(stato="arrivato")
+        with mock.patch.object(self.sis.payout, "aggiorna_stato", return_value=False):
+            n, errori = self._errori()
+        self.assertEqual(n, 0)
+        self.assertEqual(len(errori), 1, errori)
+        self.assertIn("codice: registro_non_aggiornato", errori[0])
+        self.assertIn(fase83_server._rif_per_registro(rif), errori[0])
+
+    def test_host_senza_conto_stripe_non_si_chiede(self):
+        """R1: preso in carico A MANO da un host senza Stripe e' 'in_transito' senza bonifico."""
+        rif = self._in_viaggio(stato="arrivato")
+        self.sis.registro_host.imposta_stripe_account(self.hid, "")
+        self.assertEqual(self.r._segui_bonifici_in_viaggio(), 0)
+        self.assertEqual(self.connect.chiamate, [])
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_senza_connect_non_fa_niente(self):
+        self._in_viaggio(stato="arrivato")
+        self.sis.connect = None
+        self.assertEqual(self.r._segui_bonifici_in_viaggio(), 0)
+
+    def test_senza_lettura_o_senza_registro_non_tocca_nemmeno_i_bonifici(self):
+        """Mutazione della PR #387 (10/12): `pd is None or leggi is None` -> `and` sopravviveva.
+        Senza `stato_versamento` il giro non deve nemmeno scorrere i bonifici (con `and` li
+        scorre e chiama None: una riga «NON SEGUITO» per ognuno); senza registro dei bonifici non
+        deve esplodere (con `and` chiama `tutti` su None)."""
+        self._in_viaggio(stato="arrivato")
+        self.sis.connect = object()                    # un Connect senza stato_versamento
+        with mock.patch.object(fase83_server.logger, "warning") as avv:
+            self.assertEqual(self.r._segui_bonifici_in_viaggio(), 0)
+        self.assertEqual(avv.call_args_list, [])
+        self.sis.connect = self.connect
+        self.sis.payout = None
+        self.assertEqual(self.r._segui_bonifici_in_viaggio(), 0)
+        self.assertEqual(self.connect.chiamate, [])
+
+    def test_le_righe_del_registro_portano_bonifico_versamento_e_importo(self):
+        """Mutazione della PR #387 (10/12): sei `or` sopravvivevano perche' nessuna prova leggeva
+        l'importo (da minori + valuta) ne' gli id del bonifico e del versamento nelle righe di
+        ARRIVATO, ARRIVATO SU PRENOTAZIONE CHIUSA e ARRIVATO MA NON SEGNATO. La valuta e' messa
+        diversa da EUR apposta: con `valuta and "EUR"` l'importo diventerebbe in euro."""
+        rif = self._in_viaggio(stato="arrivato", bonifico="tr_B1b", payout="po_B1b")
+        tutti = self.sis.payout.tutti
+        riga, = [x for x in tutti(stato="in_transito") if x["prenotazione_id"] == rif]
+        self.assertGreater(int(riga["minori"]), 0, "premessa: un bonifico senza importo")
+        atteso = self.r._fmt_importo(int(riga["minori"]), "USD")
+        self.assertNotEqual(atteso, self.r._fmt_importo(int(riga["minori"]), "EUR"), "premessa")
+        self.assertNotEqual(atteso, self.r._fmt_importo(0, "USD"), "premessa")
+
+        def _in_dollari(**k):
+            return [dict(x, valuta="USD") for x in tutti(**k)]
+        vera = self.sis.pagamenti_pendenti.info
+        with mock.patch.object(self.sis.payout, "tutti", side_effect=_in_dollari), \
+                mock.patch.object(self.sis.pagamenti_pendenti, "info",
+                                  side_effect=lambda r: dict(vera(r) or {}, stato="rimborsato")), \
+                mock.patch.object(fase83_server.logger, "info") as inf:
+            n, errori = self._errori()
+        self.assertEqual(n, 1)
+        arrivato = [c.args[0] % c.args[1:] for c in inf.call_args_list
+                    if "BONIFICO ARRIVATO IN BANCA" in c.args[0]]
+        self.assertEqual(len(arrivato), 1, inf.call_args_list)
+        self.assertEqual(len(errori), 1, errori)
+        for riga_reg, pezzi in ((arrivato[0], ("tr_B1b", "po_B1b", atteso)),
+                                (errori[0], ("po_B1b", atteso))):
+            for pezzo in pezzi:
+                self.assertIn(pezzo, riga_reg)
+
+        rif2 = self._in_viaggio(stato="arrivato", payout="po_NonSegnato")
+        with mock.patch.object(self.sis.payout, "aggiorna_stato", return_value=False):
+            n, errori = self._errori()
+        self.assertEqual(n, 0)
+        self.assertEqual(len(errori), 1, errori)
+        self.assertIn("po_NonSegnato", errori[0])
+        self.assertIn(fase83_server._rif_per_registro(rif2), errori[0])
+
+    def test_un_bonifico_che_esplode_non_ferma_gli_altri(self):
+        primo = self._in_viaggio(stato="arrivato")
+        secondo = self._prenota_paga()
+        self.assertTrue(self.sis.payout.aggiorna_stato(secondo, "in_transito"))
+        self.connect.esiti[primo] = RuntimeError("Stripe illeggibile")
+        self.connect.esiti[secondo] = {"stato": "arrivato"}
+        with self.assertLogs("core_auto", level="WARNING") as cattura:
+            self.assertEqual(self.r._segui_bonifici_in_viaggio(), 1)
+        self.assertEqual(self.sis.payout.stato_di(secondo), "pagato")
+        self.assertEqual(self.sis.payout.stato_di(primo), "in_transito")
+        righe = [r for r in cattura.records if "BONIFICO IN VIAGGIO NON SEGUITO" in r.getMessage()]
+        self.assertEqual(len(righe), 1, cattura.output)
+        self.assertIsInstance(righe[0].exc_info, tuple, "la riga non porta l'eccezione")
+
+    def test_il_giro_orario_lo_chiama_dentro_il_suo_try(self):
+        import ast
+        with open(fase83_server.__file__, encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        tick, = [n for n in ast.walk(albero)
+                 if isinstance(n, ast.FunctionDef) and n.name == "_tick_garanzia"]
+        prove = [t for t in ast.walk(tick) if isinstance(t, ast.Try)
+                 and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                         and c.func.attr == "_segui_bonifici_in_viaggio"
+                         for s in t.body for c in ast.walk(s))]
+        self.assertEqual(len(prove), 1, "il giro dei bonifici in viaggio non e' nel giro orario")
+        # Revisione del 9/12: legge Stripe (fino a 15 s per lettura): va DOPO i passi a tempo
+        # (incassi dei blocchi sulla carta, rilascio delle garanzie), o un Stripe lento li ritarda.
+        righe = {c.func.attr: c.lineno for c in ast.walk(tick)
+                 if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)}
+        for prima in ("_ritenta_bonifici_fermi", "_incassa_blocchi", "_sblocca_garanzie_scadute",
+                      "_riscuoti_carta_se_ora"):
+            self.assertLess(righe[prima], righe["_segui_bonifici_in_viaggio"], prima)
+        chiamate = [c for h in prove[0].handlers for c in ast.walk(h)
+                    if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                    and c.func.attr == "error"]
+        self.assertEqual(len(chiamate), 1)
+        exc = [k.value for k in chiamate[0].keywords if k.arg == "exc_info"]
+        self.assertTrue(len(exc) == 1 and isinstance(exc[0], ast.Constant) and exc[0].value is True)
+
+
 class TestIlGiroOrarioOperaLaRitenuta(_BancoDellaRitenuta):
     """R3 (21/10): il giro orario chiama `_trasferisci_all_host` senza `penale`, quindi a
     interruttore acceso la ritenuta si opera come al primo tentativo. Sopravviveva il default

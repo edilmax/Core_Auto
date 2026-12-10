@@ -22,7 +22,7 @@ COSA GUARDA, tutto READ-ONLY, senza toccare nulla:
      mai partiti.
   4. PAYOUT ORFANO: una riga di payout il cui host non esiste piu' -> residuo di una
      cancellazione forzata; soldi dovuti a nessuno.
-  5. SOLDI SU PRENOTAZIONE RIMBORSATA: un payout 'maturato'/'in_transito' o un escrow che
+  5. SOLDI SU PRENOTAZIONE RIMBORSATA: un payout 'maturato'/'in_transito'/'pagato' o un escrow che
      sta per auto-rilasciarsi, ma la prenotazione risulta 'rimborsato'/'cancellata_host' ->
      staremmo per pagare l'host di soldi gia' resi all'ospite (la PERDITA PIENA di fase83,
      quando uno dei passi di sicurezza del rimborso e' fallito in isolamento).
@@ -58,9 +58,12 @@ ORE_CAMBIO_FERMO = 26           # cambio valuta (OXR): nessun tasso riuscito da 
 # Una prenotazione in questi stati e' CHIUSA a sfavore dell'host: l'ospite e' stato rimborsato
 # o l'host ha annullato -> nessun soldo deve piu' incamminarsi verso l'host (stati di fase162).
 _STATI_RIMBORSO = ("rimborsato", "cancellata_host")
-# Payout con soldi ANCORA fermabili, in coda o in viaggio verso l'host. 'trattenuto'/'pagato'
-# esclusi di proposito: il primo e' gia' corretto, il secondo e' perdita gia' realizzata.
-_STATI_PAYOUT_VERSO_HOST = ("maturato", "in_transito")
+# Payout in coda, in viaggio o ARRIVATI all'host. 'trattenuto' escluso di proposito: e' gia'
+# corretto. 'pagato' DENTRO da B1 (9/12/2026, «autorizzato»): prima nessuno lo scriveva e ogni
+# bonifico partito restava 'in_transito', cioe' sotto questo controllo per sempre; ora il giro
+# orario porta in 'pagato' quelli arrivati in banca, e una perdita gia' realizzata va recuperata
+# dall'host: si grida lo stesso.
+_STATI_PAYOUT_VERSO_HOST = ("maturato", "in_transito", "pagato")
 
 # «NON HO GUARDATO» non e' «TUTTO A POSTO», e nemmeno un'anomalia: e' un NON ESEGUITO, e va
 # DICHIARATO (sbaglio S7). Senza questo marcatore `_riconciliazione` usciva con None sia

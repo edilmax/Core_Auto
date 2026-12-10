@@ -54,6 +54,9 @@ def _payout(pay, rif, stato, host="host-1"):
     assert pay.registra_maturato(rif, host, 5000, "EUR")
     if stato in ("in_transito", "trattenuto"):
         assert pay.aggiorna_stato(rif, stato), (rif, stato)
+    if stato == "pagato":                       # B1: si arriva a 'pagato' solo da 'in_transito'
+        if not (pay.aggiorna_stato(rif, "in_transito") and pay.aggiorna_stato(rif, stato)):
+            raise AssertionError((rif, stato))
     assert pay.stato_di(rif) == stato, (rif, pay.stato_di(rif), stato)
 
 
@@ -91,6 +94,17 @@ class TestSoldiSuRimborsata(unittest.TestCase):
         rep = G.scansiona(s, ora=CLOCK)
         self.assertIn("payout_su_rimborsata", rep["anomalie"])
         self.assertIn("R2", [r["prenotazione_id"] for r in rep["anomalie"]["payout_su_rimborsata"]])
+
+    def test_payout_PAGATO_su_rimborsata_grida(self):
+        """B1 (9/12): il giro orario porta in 'pagato' i bonifici ARRIVATI in banca. Prima nessuno
+        scriveva 'pagato' e questo controllo, che guardava solo maturato/in_transito, seguiva ogni
+        bonifico per sempre: senza 'pagato' un rimborso all'ospite DOPO l'arrivo restava muto."""
+        s = _sistema()
+        _pendente(s.pagamenti_pendenti, "R4", "rimborsato")
+        _payout(s.payout, "R4", "pagato")
+        rep = G.scansiona(s, ora=CLOCK)
+        self.assertIn("payout_su_rimborsata", rep["anomalie"])
+        self.assertIn("R4", [r["prenotazione_id"] for r in rep["anomalie"]["payout_su_rimborsata"]])
 
     def test_escrow_scaduto_su_rimborsata(self):
         s = _sistema()
