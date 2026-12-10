@@ -4194,7 +4194,7 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 9ad56d8
+CONSEGNE AGGIORNATE A: 9504a5d
 
 - AGGIORNAMENTO 10/12 verso le 13:30 (stessa chat; commit 9ad56d8 delle 13:33, la parola «sera» qui era sbagliata, corretto il 10/12 dalla chat che ha ricontrollato): B2 = il bonifico all'host TRATTENUTO grida SUBITO (decisione del fondatore del 9/12, «noi siamo per cose serie»), ramo `soldi-b2-trattenuto-allarme-20261210` (worktree Desktop\Core_Auto_wt_b2s) SOPRA B1b (e1e170a). File copiati interi dal lavoro della notte (Desktop\Core_Auto_wt_b2, scritto 00:47-00:51 del 10/12, mai committato; la sua base fase186 ha la stessa impronta b5b54e97 di B1b): fase131_payout_dashboard.py (in `aggiorna_stato`, al passaggio a 'trattenuto', UNA riga ERROR con riferimento, importo, host, stato di prima e codice `payout_trattenuto` / `payout_trattenuto_gia_partito`, valori puliti per il registro; isolata: un allarme che si rompe non annulla il fermo), fase186_guardiano.py (anomalia `bonifico_in_viaggio_senza_esito`: 'in_transito' da piu' di 21 giorni; dopo il deploy grida subito su a2c63fd8, gli 0,11 mai arrivati dal 9/11), test_fase131_payout_dashboard.py, test_guardiano.py. Prova rossa rifatta il 10/12 verso le 13: `python -m unittest test_fase131_payout_dashboard test_guardiano` coi test nuovi sopra il codice di e1e170a (copia a parte con `git archive`) = Ran 76, FAILED (failures=4, errors=6), tutti e 10 sulle prove B2; lo stesso comando nel ramo = Ran 76 OK, uscita 0. Il conto della suite col caricatore, dopo la riparazione qui sotto, e' 8676.
   REVISIONE code-review (medium) sul ramo, 10/12 verso le 13, 5 «importanti» ricontrollati sul codice uno per uno:
@@ -6902,7 +6902,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8676 test
+SUITE ATTUALE: Ran 8678 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

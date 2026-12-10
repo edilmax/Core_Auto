@@ -9888,6 +9888,60 @@ class TestB1_IlGiroOrarioSegueIlBonificoFinoInBanca(_BancoDeiBonifici):
         self.sis.connect = None
         self.assertEqual(self.r._segui_bonifici_in_viaggio(), 0)
 
+    def test_senza_lettura_o_senza_registro_non_tocca_nemmeno_i_bonifici(self):
+        """Mutazione della PR #387 (10/12): `pd is None or leggi is None` -> `and` sopravviveva.
+        Senza `stato_versamento` il giro non deve nemmeno scorrere i bonifici (con `and` li
+        scorre e chiama None: una riga «NON SEGUITO» per ognuno); senza registro dei bonifici non
+        deve esplodere (con `and` chiama `tutti` su None)."""
+        self._in_viaggio(stato="arrivato")
+        self.sis.connect = object()                    # un Connect senza stato_versamento
+        with mock.patch.object(fase83_server.logger, "warning") as avv:
+            self.assertEqual(self.r._segui_bonifici_in_viaggio(), 0)
+        self.assertEqual(avv.call_args_list, [])
+        self.sis.connect = self.connect
+        self.sis.payout = None
+        self.assertEqual(self.r._segui_bonifici_in_viaggio(), 0)
+        self.assertEqual(self.connect.chiamate, [])
+
+    def test_le_righe_del_registro_portano_bonifico_versamento_e_importo(self):
+        """Mutazione della PR #387 (10/12): sei `or` sopravvivevano perche' nessuna prova leggeva
+        l'importo (da minori + valuta) ne' gli id del bonifico e del versamento nelle righe di
+        ARRIVATO, ARRIVATO SU PRENOTAZIONE CHIUSA e ARRIVATO MA NON SEGNATO. La valuta e' messa
+        diversa da EUR apposta: con `valuta and "EUR"` l'importo diventerebbe in euro."""
+        rif = self._in_viaggio(stato="arrivato", bonifico="tr_B1b", payout="po_B1b")
+        tutti = self.sis.payout.tutti
+        riga, = [x for x in tutti(stato="in_transito") if x["prenotazione_id"] == rif]
+        self.assertGreater(int(riga["minori"]), 0, "premessa: un bonifico senza importo")
+        atteso = self.r._fmt_importo(int(riga["minori"]), "USD")
+        self.assertNotEqual(atteso, self.r._fmt_importo(int(riga["minori"]), "EUR"), "premessa")
+        self.assertNotEqual(atteso, self.r._fmt_importo(0, "USD"), "premessa")
+
+        def _in_dollari(**k):
+            return [dict(x, valuta="USD") for x in tutti(**k)]
+        vera = self.sis.pagamenti_pendenti.info
+        with mock.patch.object(self.sis.payout, "tutti", side_effect=_in_dollari), \
+                mock.patch.object(self.sis.pagamenti_pendenti, "info",
+                                  side_effect=lambda r: dict(vera(r) or {}, stato="rimborsato")), \
+                mock.patch.object(fase83_server.logger, "info") as inf:
+            n, errori = self._errori()
+        self.assertEqual(n, 1)
+        arrivato = [c.args[0] % c.args[1:] for c in inf.call_args_list
+                    if "BONIFICO ARRIVATO IN BANCA" in c.args[0]]
+        self.assertEqual(len(arrivato), 1, inf.call_args_list)
+        self.assertEqual(len(errori), 1, errori)
+        for riga_reg, pezzi in ((arrivato[0], ("tr_B1b", "po_B1b", atteso)),
+                                (errori[0], ("po_B1b", atteso))):
+            for pezzo in pezzi:
+                self.assertIn(pezzo, riga_reg)
+
+        rif2 = self._in_viaggio(stato="arrivato", payout="po_NonSegnato")
+        with mock.patch.object(self.sis.payout, "aggiorna_stato", return_value=False):
+            n, errori = self._errori()
+        self.assertEqual(n, 0)
+        self.assertEqual(len(errori), 1, errori)
+        self.assertIn("po_NonSegnato", errori[0])
+        self.assertIn(fase83_server._rif_per_registro(rif2), errori[0])
+
     def test_un_bonifico_che_esplode_non_ferma_gli_altri(self):
         primo = self._in_viaggio(stato="arrivato")
         secondo = self._prenota_paga()
