@@ -47,8 +47,10 @@ def _pos(v: Any) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else -1
 
 
-def _per_registro(v: Any) -> str:
-    """Un valore SICURO da scrivere nel registro, con la stessa regola di
+def _rif_per_registro(v: Any) -> str:
+    """Un valore SICURO da scrivere nel registro, con la stessa regola (e lo stesso nome, che la
+    guardia `TestIlCodiceDellHostNonEntraNudoNelRegistro` riconosce come filtro: col nome
+    `_per_registro` era rossa, 10/12) di
     `fase83_server._rif_per_registro` (che questo modulo non puo' importare): la `re.sub` e' la
     difesa vera, la `.replace` la rende visibile a CodeQL (`ReplaceLineBreaksSanitizer`, guardia
     `TestLaPuliziaDelRegistroDEVEESSEREVISIBILEACHIANALIZZA` in test_pipeline_ci)."""
@@ -202,9 +204,9 @@ class PayoutDashboard:
                     logger.error("BONIFICO %s | RIF: %s | %s %s | host: %s | era: %s | codice: %s"
                                  " | non parte: decide una persona (pannello admin)",
                                  "PARTITO E TRATTENUTO" if r[0] == "in_transito"
-                                 else "TRATTENUTO", _per_registro(prenotazione_id),
+                                 else "TRATTENUTO", _rif_per_registro(prenotazione_id),
                                  dati.get("minori", "?"), dati.get("valuta", "?"),
-                                 _per_registro(dati.get("host_id", "?")), r[0],
+                                 _rif_per_registro(dati.get("host_id", "?")), r[0],
                                  "payout_trattenuto_gia_partito" if r[0] == "in_transito"
                                  else "payout_trattenuto")
                 except Exception:
