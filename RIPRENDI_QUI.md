@@ -4194,7 +4194,7 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 28af8ef
+CONSEGNE AGGIORNATE A: e1e170a
 
 - AGGIORNAMENTO 10/12 pomeriggio (stessa chat): B1b = seconda meta' di B1, ramo `soldi-b1b-giro-orario-versamento-20261210` (worktree Desktop\Core_Auto_wt_b1b) SOPRA B1a (28af8ef, PR #386). File presi interi da 8c018e7: fase83_server.py (il giro orario chiede a Stripe con `stato_versamento` dove sono i soldi di ogni bonifico 'in_transito' e lo porta a 'pagato', o grida ERROR se fallito/stornato), fase186_guardiano.py (controllo 5 anche sui 'pagato'), test_fase83_server.py, test_guardiano_soldi_rimborsata.py, test_macchina_dei_soldi.py, REGISTRO_INGEGNERIA.md: l'albero dei file di codice e' identico a 8c018e7 (`git diff 8c018e7` tocca solo compose e test_deploy, cioe' nginx da master). Le 7 caselle scadute per fase83/fase186 rimisurate qui, tutte uscita 0. La PR di B1b si apre SOLO dopo l'unione di B1a (il passo `--diff HEAD^1` deve vedere solo questi 25 punti). Dopo l'unione di B1b: deploy D17 (prima, scambio, dopo: cambia l'immagine dell'app) e al primo giro orario 88190d17 deve diventare 'pagato' con «BONIFICO ARRIVATO IN BANCA». Poi B2 (Desktop\Core_Auto_wt_b2) sopra B1b.
 
@@ -6897,7 +6897,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8658 test
+SUITE ATTUALE: Ran 8660 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo
