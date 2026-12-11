@@ -157,17 +157,14 @@ def _preso_a_mano(sistema: Any, rif: Any) -> bool:
 
 def _payout_anomali(sistema: Any, ora_ts: int, giorni_fermo: int
                     ) -> Dict[str, List[Dict[str, Any]]]:
-    """Bonifici fermi da troppo tempo, partiti e mai arrivati, e il cui host non esiste piu'."""
+    """Bonifici fermi da troppo tempo, e il cui host non esiste piu'."""
     pay = getattr(sistema, "payout", None)
     reg = getattr(sistema, "registro_host", None)
     fermi: List[Dict[str, Any]] = []
     orfani: List[Dict[str, Any]] = []
-    in_viaggio: List[Dict[str, Any]] = []
     if pay is None or not hasattr(pay, "tutti"):
-        return {"bonifico_fermo": fermi, "payout_orfano": orfani,
-                "bonifico_in_viaggio_senza_esito": in_viaggio}
+        return {"bonifico_fermo": fermi, "payout_orfano": orfani}
     soglia = ora_ts - max(0, int(giorni_fermo)) * 86400
-    soglia_viaggio = ora_ts - GIORNI_IN_VIAGGIO_SENZA_ESITO * 86400
     righe = pay.tutti(limit=5000)          # errore -> lo registra `_prova` come controllo CIECO
     for r in righe:
         stato = r.get("stato")
@@ -182,13 +179,23 @@ def _payout_anomali(sistema: Any, ora_ts: int, giorni_fermo: int
                 pass
         if stato == "maturato" and int(r.get("ts", 0)) < soglia:
             fermi.append({**r, "giorni_fermo": int((ora_ts - r.get("ts", 0)) / 86400)})
-        # B2 (10/12): 'in_transito' da troppo = partito e mai arrivato in banca (fermo nel
-        # saldo dell'host, sotto il minimo dei versamenti, o il giro orario di B1 non gira)
-        if stato == "in_transito" and int(r.get("ts", 0)) < soglia_viaggio \
-                and not _preso_a_mano(sistema, r.get("prenotazione_id")):
-            in_viaggio.append({**r, "giorni_in_viaggio": int((ora_ts - r.get("ts", 0)) / 86400)})
-    return {"bonifico_fermo": fermi, "payout_orfano": orfani,
-            "bonifico_in_viaggio_senza_esito": in_viaggio}
+    return {"bonifico_fermo": fermi, "payout_orfano": orfani}
+
+
+def _payout_in_viaggio(sistema: Any, ora_ts: int) -> List[Dict[str, Any]]:
+    """B2 (10/12): 'in_transito' da troppo = partito e mai arrivato in banca (fermo nel saldo
+    dell'host, sotto il minimo dei versamenti, o il giro orario di B1 non gira).
+    Controllo A PARTE (revisione della PR #388, 11/12): legge il giornale (`_preso_a_mano`),
+    e un giornale guasto deve accecare solo lui, non i bonifici fermi e gli orfani; e legge
+    solo gli 'in_transito', o i 'pagato' accumulati da B1 lo spingono fuori dal tetto."""
+    pay = getattr(sistema, "payout", None)
+    if pay is None:                        # un registro senza `tutti` -> CIECO via `_prova`
+        return []
+    soglia = ora_ts - GIORNI_IN_VIAGGIO_SENZA_ESITO * 86400
+    return [{**r, "giorni_in_viaggio": int((ora_ts - r.get("ts", 0)) / 86400)}
+            for r in pay.tutti(stato="in_transito", limit=5000)
+            if int(r.get("ts", 0)) < soglia
+            and not _preso_a_mano(sistema, r.get("prenotazione_id"))]
 
 
 def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, Any]]]:
@@ -435,8 +442,9 @@ def scansiona(sistema: Any, *, ora: Any = None,
         anomalie["bonifico_fermo"] = pa["bonifico_fermo"]
     if pa.get("payout_orfano"):
         anomalie["payout_orfano"] = pa["payout_orfano"]
-    if pa.get("bonifico_in_viaggio_senza_esito"):
-        anomalie["bonifico_in_viaggio_senza_esito"] = pa["bonifico_in_viaggio_senza_esito"]
+    iv = _prova(_payout_in_viaggio, sistema, ora_ts)
+    if iv:
+        anomalie["bonifico_in_viaggio_senza_esito"] = iv
 
     sr = _prova(_soldi_su_rimborsata, sistema, ora_ts) or {}
     if sr.get("payout_su_rimborsata"):

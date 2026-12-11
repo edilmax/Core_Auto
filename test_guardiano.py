@@ -735,6 +735,62 @@ class TestBonificoFermoEOrfano(_Base):
         righe = rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []
         self.assertEqual([r["prenotazione_id"] for r in righe], ["pren-al-confine"])
 
+    def test_B2_un_giornale_guasto_non_acceca_i_controlli_di_prima(self):
+        """Revisione /ship della PR #388 (11/12): `_preso_a_mano` legge il giornale senza
+        except dentro il giro di `_payout_anomali`, e un giornale guasto accecava anche
+        `bonifico_fermo` e `payout_orfano`, che il giornale non lo leggono. Il guasto deve
+        accecare SOLO il controllo nuovo, e dirlo."""
+        self._in_viaggio_da("pren-viaggio", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 1)
+        e = self.sys.registro_host.registra("fermo@g.it", "password1", accetta_termini=True)
+        pay = self.sys.payout
+        pay.registra_maturato("pren-ferma-2", e.host_id, 25000, "EUR")
+        con = pay._apri()
+        with con:
+            con.execute("UPDATE payout SET ts=? WHERE prenotazione_id=?",
+                        (self.now - 20 * 86400, "pren-ferma-2"))
+        con.close()
+
+        class _GiornaleRotto:
+            def movimenti(self, *_a, **_k):
+                raise RuntimeError("giornale guasto")
+        self.sys.finanza = _GiornaleRotto()
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        fermi = rep["anomalie"].get("bonifico_fermo") or []
+        self.assertEqual([r["prenotazione_id"] for r in fermi], ["pren-ferma-2"],
+                         "il giornale guasto ha accecato i bonifici fermi: %r"
+                         % (rep["anomalie"],))
+        ciechi = rep["anomalie"].get("controllo_cieco") or []
+        self.assertNotIn("_payout_anomali", ciechi)
+        self.assertTrue(any("viaggio" in str(c) for c in ciechi),
+                        "il controllo nuovo e' cieco e non lo dice: %r" % (ciechi,))
+
+    def test_B2_un_registro_dei_bonifici_monco_e_cieco_non_pulito(self):
+        """Mutazione sul PC della correzione (11/12): `pay is None or not hasattr(...)` ->
+        `and` sopravviveva. Un registro dei bonifici che non sa elencarli non e' «nessun
+        bonifico in viaggio»: il controllo nuovo si dichiara cieco."""
+        self.sys.payout = object()
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        ciechi = rep["anomalie"].get("controllo_cieco") or []
+        self.assertIn("_payout_in_viaggio", ciechi)
+
+    def test_B2_oltre_5000_righe_vede_ancora_i_bonifici_in_viaggio(self):
+        """Revisione /ship della PR #388 (11/12): `tutti(limit=5000)` su TUTTI gli stati, dai
+        piu' vecchi: dopo 5000 bonifici 'pagato' (B1 li accumula) quelli in viaggio da
+        troppo non entravano piu' nella lettura."""
+        self._in_viaggio_da("pren-dopo-5000", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 1)
+        pay = self.sys.payout
+        vecchio = self.now - 400 * 86400
+        con = pay._apri()
+        with con:
+            con.executemany(
+                "INSERT INTO payout (prenotazione_id, host_id, minori, valuta, stato, ts) "
+                "VALUES (?, 'h_vecchio', 100, 'EUR', 'pagato', ?)",
+                [("vecchia-%05d" % i, vecchio + i) for i in range(5000)])
+        con.close()
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        righe = rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []
+        self.assertEqual([r["prenotazione_id"] for r in righe], ["pren-dopo-5000"])
+
     def test_B2_un_bonifico_arrivato_non_allarma_mai(self):
         self._in_viaggio_da("pren-arrivata", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 30, "pagato")
         rep = G.scansiona(self.sys, ora=lambda: self.now)
