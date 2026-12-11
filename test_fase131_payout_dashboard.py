@@ -513,8 +513,17 @@ class TestB2IlBonificoTrattenutoGridaSubito(unittest.TestCase):
         def esplode(*_a):
             raise RuntimeError("info rotto")
         p.info = esplode
-        self.assertIs(p.aggiorna_stato("R10", "trattenuto"), True)
+        with self.assertLogs("core_auto.payout_dashboard", "WARNING") as cm:
+            self.assertIs(p.aggiorna_stato("R10", "trattenuto"), True)
         self.assertEqual(p.stato_di("R10"), "trattenuto")
+        # il giudice della CI sulla PR #388: `exc_info=True` -> `False` sopravviveva. Il
+        # motivo del guasto deve arrivare nel registro, non solo la frase.
+        rec = [r for r in cm.records if "allarme del bonifico trattenuto non scritto"
+               in r.getMessage()]
+        self.assertEqual(len(rec), 1, [r.getMessage() for r in cm.records])
+        self.assertIsInstance(rec[0].exc_info, tuple,
+                              "exc_info=%r (False non e' un traceback)" % (rec[0].exc_info,))
+        self.assertIsInstance(rec[0].exc_info[1], RuntimeError)
 
     def test_tace_sulle_transizioni_sane(self):
         p = pd()

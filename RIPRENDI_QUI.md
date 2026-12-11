@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 9504a5d
+CONSEGNE AGGIORNATE A: 2c6df07
+
+- AGGIORNAMENTO 11/12 mattina (chat 4b14c334): PR #388 (B2, 2c6df07) ROSSA solo in `caselle` (giro 48662184744, gli altri job verdi, zap e avvisi skipped): «nessuna casella persa», mutazione sul diff 14 provati, 12 uccisi, 2 SOPRAVVISSUTI: fase131_payout_dashboard.py:214 `exc_info=True -> False` (l'avviso dell'allarme che si rompe) e fase186_guardiano.py:187 `< -> <=` (il confine dei giorni in viaggio). Rimedio SOLO prove, produzione non toccata: in test_fase131 la prova dell'allarme che esplode pretende ora nel registro l'avviso con il traceback (RuntimeError); in test_guardiano `test_B2_il_confine_della_soglia_al_secondo` (esattamente alla soglia tace, un secondo oltre grida). Mutanti rifatti a mano con l'editor: `python -m unittest test_guardiano.TestBonificoFermoEOrfano test_fase131_payout_dashboard.TestB2IlBonificoTrattenutoGridaSubito` = Ran 21 FAILED (failures=2), esattamente le due prove nuove; ripristino con sha256 identico (fase131 8C0EC72D..., fase186 292895FE...); poi `python -m unittest test_guardiano test_fase131_payout_dashboard` Ran 80 OK; cricchetto ruff e bandit ok. Caricatore 8679. I due riavvii notturni del PC (10/12 e 11/12 alle 4:29) erano aggiornamenti di Windows: niente perso (lavoro di B2 gia' su GitHub, la mutazione del blocco 2 in wt_lista finita alle 2:20 del 10/12, prima del riavvio).
 
 - AGGIORNAMENTO 10/12 verso le 13:30 (stessa chat; commit 9ad56d8 delle 13:33, la parola «sera» qui era sbagliata, corretto il 10/12 dalla chat che ha ricontrollato): B2 = il bonifico all'host TRATTENUTO grida SUBITO (decisione del fondatore del 9/12, «noi siamo per cose serie»), ramo `soldi-b2-trattenuto-allarme-20261210` (worktree Desktop\Core_Auto_wt_b2s) SOPRA B1b (e1e170a). File copiati interi dal lavoro della notte (Desktop\Core_Auto_wt_b2, scritto 00:47-00:51 del 10/12, mai committato; la sua base fase186 ha la stessa impronta b5b54e97 di B1b): fase131_payout_dashboard.py (in `aggiorna_stato`, al passaggio a 'trattenuto', UNA riga ERROR con riferimento, importo, host, stato di prima e codice `payout_trattenuto` / `payout_trattenuto_gia_partito`, valori puliti per il registro; isolata: un allarme che si rompe non annulla il fermo), fase186_guardiano.py (anomalia `bonifico_in_viaggio_senza_esito`: 'in_transito' da piu' di 21 giorni; dopo il deploy grida subito su a2c63fd8, gli 0,11 mai arrivati dal 9/11), test_fase131_payout_dashboard.py, test_guardiano.py. Prova rossa rifatta il 10/12 verso le 13: `python -m unittest test_fase131_payout_dashboard test_guardiano` coi test nuovi sopra il codice di e1e170a (copia a parte con `git archive`) = Ran 76, FAILED (failures=4, errors=6), tutti e 10 sulle prove B2; lo stesso comando nel ramo = Ran 76 OK, uscita 0. Il conto della suite col caricatore, dopo la riparazione qui sotto, e' 8676.
   REVISIONE code-review (medium) sul ramo, 10/12 verso le 13, 5 «importanti» ricontrollati sul codice uno per uno:
@@ -6902,7 +6904,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8678 test
+SUITE ATTUALE: Ran 8679 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

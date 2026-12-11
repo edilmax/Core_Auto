@@ -717,6 +717,24 @@ class TestBonificoFermoEOrfano(_Base):
         rep = G.scansiona(self.sys, ora=lambda: self.now)
         self.assertNotIn("bonifico_in_viaggio_senza_esito", rep["anomalie"])
 
+    def test_B2_il_confine_della_soglia_al_secondo(self):
+        """Il giudice della CI sulla PR #388: `ts < soglia_viaggio` -> `<=` sopravviveva (le
+        prove stavano a un giorno dal confine). Esattamente alla soglia tace, un secondo
+        oltre grida."""
+        self._in_viaggio_da("pren-al-confine", G.GIORNI_IN_VIAGGIO_SENZA_ESITO)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertNotIn("bonifico_in_viaggio_senza_esito", rep["anomalie"])
+        pay = self.sys.payout
+        con = pay._apri()
+        with con:
+            con.execute("UPDATE payout SET ts=? WHERE prenotazione_id=?",
+                        (self.now - G.GIORNI_IN_VIAGGIO_SENZA_ESITO * 86400 - 1,
+                         "pren-al-confine"))
+        con.close()
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        righe = rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []
+        self.assertEqual([r["prenotazione_id"] for r in righe], ["pren-al-confine"])
+
     def test_B2_un_bonifico_arrivato_non_allarma_mai(self):
         self._in_viaggio_da("pren-arrivata", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 30, "pagato")
         rep = G.scansiona(self.sys, ora=lambda: self.now)
