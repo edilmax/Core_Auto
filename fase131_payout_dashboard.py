@@ -9,6 +9,7 @@ BLINDATO: errore → False/{}; transizioni di stato validate. Orologio iniettabi
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
 from typing import Any, Callable, Dict, List, Optional, cast
@@ -44,6 +45,18 @@ class _ConnCondivisa:
 
 def _pos(v: Any) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else -1
+
+
+def _rif_per_registro(v: Any) -> str:
+    """Un valore SICURO da scrivere nel registro, con la stessa regola (e lo stesso nome, che la
+    guardia `TestIlCodiceDellHostNonEntraNudoNelRegistro` riconosce come filtro: col nome
+    `_per_registro` era rossa, 10/12) di
+    `fase83_server._rif_per_registro` (che questo modulo non puo' importare): la `re.sub` e' la
+    difesa vera, la `.replace` la rende visibile a CodeQL (`ReplaceLineBreaksSanitizer`, guardia
+    `TestLaPuliziaDelRegistroDEVEESSEREVISIBILEACHIANALIZZA` in test_pipeline_ci)."""
+    pulito = re.sub(r"[^A-Za-z0-9:_.-]", "", str(v))[:64]
+    pulito = pulito.replace("\r\n", "").replace("\n", "")
+    return pulito or "riferimento_vuoto_o_illeggibile"
 
 
 def _norm_valuta(v: Any) -> str:
@@ -180,6 +193,25 @@ class PayoutDashboard:
                                   (nuovo, self._now(), str(prenotazione_id), r[0]))
                 if cur.rowcount != 1:
                     return False
+            # B2 (10/12, decisione del fondatore del 9/12): un bonifico TRATTENUTO grida SUBITO,
+            # una volta, qui dove succede (i punti di fase83 che lo fermano passano tutti da qui).
+            # Il watchdog porta gli ERROR su Telegram entro 10 minuti, tagliati a 160 caratteri
+            # (fase178.errori_freschi): riferimento e importo vengono PRIMA. Isolato: lo stato e'
+            # gia' scritto, un allarme che si rompe non deve farlo sembrare non fermato.
+            if nuovo == "trattenuto":
+                try:
+                    dati = self.info(str(prenotazione_id)) or {}
+                    logger.error("BONIFICO %s | RIF: %s | %s %s | host: %s | era: %s | codice: %s"
+                                 " | non parte: decide una persona (pannello admin)",
+                                 "PARTITO E TRATTENUTO" if r[0] == "in_transito"
+                                 else "TRATTENUTO", _rif_per_registro(prenotazione_id),
+                                 dati.get("minori", "?"), dati.get("valuta", "?"),
+                                 _rif_per_registro(dati.get("host_id", "?")), r[0],
+                                 "payout_trattenuto_gia_partito" if r[0] == "in_transito"
+                                 else "payout_trattenuto")
+                except Exception:
+                    logger.warning("allarme del bonifico trattenuto non scritto (ISOLATO)",
+                                   exc_info=True)
             return True
         except Exception:
             logger.warning("aggiorna_stato: errore DB (ISOLATO)", exc_info=True)
