@@ -702,7 +702,9 @@ class TestPayoutDashboardRamiDErrore(unittest.TestCase):
         self.assertEqual(len(self.p.tutti(stato="maturato")), 1)
         self.assertEqual(len(self.p.tutti(limit=99999)), 1)   # limit fuori banda -> default
         self.fab.rompi("stato, ts FROM payout ORDER BY")
-        self.assertEqual(self.p.tutti(), [])
+        # V1 del B1c (11/12): prima pretendeva [], cioe' «nessun bonifico» su un DB guasto
+        with self.assertRaises(sqlite3.OperationalError):
+            self.p.tutti()
 
     def test_imposta_importo_rifiuta_valori_impossibili_e_db_rotto(self):
         self.p.registra_maturato("P1", "h1", 7000, "EUR")
