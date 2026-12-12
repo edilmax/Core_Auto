@@ -54,9 +54,6 @@ GIORNI_IN_VIAGGIO_SENZA_ESITO = 21  # B2 (10/12): partito e mai dato per arrivat
 #                                 'pagato' solo GIORNI_ESITO_PAYOUT giorni (fase101) dopo
 #                                 l'arrivo del versamento, che arriva qualche giorno dopo il
 #                                 bonifico: piu' corta, griderebbe su ogni bonifico sano
-CAUSALE_BONIFICO_A_MANO = "bonifico A MANO"  # inizio della causale che fase83 `_bonifico_a_mano`
-#                                 scrive nel giornale: quel bonifico lo paga una persona fuori
-#                                 da Stripe, B1 non lo vede arrivare (guardia in test_guardiano)
 ORE_A_MANO_SENZA_CONFERMA = 2   # B1c-3 (11/12): preso in carico a mano e mai confermato
 #                                 «fatto dalla banca». Deciso dal fondatore: «meglio saperlo
 #                                 subito, massimo in un'ora, 2». Non si aspetta la banca: il
@@ -181,16 +178,12 @@ def _in_mano_a_una_persona(sistema: Any, r: Dict[str, Any]) -> bool:
     (la riga «bonifico A MANO», e senza quella un rifiuto 'payout_manuale' o un host senza conto
     Stripe), e sbagliava: un bonifico Connect partito dopo un rifiuto, con la sua riga persa,
     passava per «a mano» (allarme che spinge a pagare due volte, e il controllo dei 21 giorni lo
-    perdeva); e la risposta cambiava se l'host collegava un conto dopo. Resta, per un bonifico
-    preso a mano prima della colonna, la sola riga «bonifico A MANO» senza righe Connect (sul VPS
-    il 12/12 non ce n'e' nessuno). Una regola sola: la usa anche il pulsante «Bonifico fatto
-    dalla banca» di fase83. Niente except: un archivio guasto lo registra `_prova` come CIECO."""
-    if r.get("a_mano"):
-        return True
-    fc = getattr(sistema, "finanza", None)
-    mov = list(fc.movimenti(str(r.get("prenotazione_id")))) if fc is not None else []
-    host = [str(m.get("causale") or "") for m in mov if m.get("tipo") == "payout_host"]
-    return bool(host) and all(c.startswith(CAUSALE_BONIFICO_A_MANO) for c in host)
+    perdeva); e la risposta cambiava se l'host collegava un conto dopo. Decide SOLO il registro:
+    anche un ripiego sulla riga «bonifico A MANO» sbagliava, perche' quella riga resta quando un
+    bonifico preso a mano viene trattenuto e poi riparte con Connect (/code-review del 12/12).
+    Sul VPS, il 12/12, nessun bonifico preso a mano prima della colonna (si rimisura prima del
+    deploy). Una regola sola: la usa anche il pulsante «Bonifico fatto dalla banca» di fase83."""
+    return bool(r.get("a_mano"))
 
 
 def _payout_anomali(sistema: Any, ora_ts: int, giorni_fermo: int
@@ -236,9 +229,9 @@ def _payout_orfani(sistema: Any, _guasto_cieco: bool = True) -> List[Dict[str, A
 def _payout_in_viaggio(sistema: Any, ora_ts: int) -> List[Dict[str, Any]]:
     """B2 (10/12): 'in_transito' da troppo = partito e mai arrivato in banca (fermo nel saldo
     dell'host, sotto il minimo dei versamenti, o il giro orario di B1 non gira).
-    Controllo A PARTE (revisione della PR #388, 11/12): legge il giornale (`_in_mano_a_una_persona`),
-    e un giornale guasto deve accecare solo lui, non i bonifici fermi e gli orfani; e legge
-    solo gli 'in_transito', o i 'pagato' accumulati da B1 lo spingono fuori dal tetto."""
+    Controllo A PARTE (revisione della PR #388, 11/12); «preso a mano» lo dice il registro dei
+    bonifici (`_in_mano_a_una_persona`, CR2), non piu' il giornale; e legge solo gli
+    'in_transito', o i 'pagato' accumulati da B1 lo spingono fuori dal tetto."""
     pay = getattr(sistema, "payout", None)
     if pay is None:                        # un registro senza `tutti` -> CIECO via `_prova`
         return []

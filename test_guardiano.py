@@ -783,8 +783,12 @@ class TestBonificoFermoEOrfano(_Base):
                          % (rep["anomalie"],))
         ciechi = rep["anomalie"].get("controllo_cieco") or []
         self.assertNotIn("_payout_anomali", ciechi)
-        self.assertTrue(any("viaggio" in str(c) for c in ciechi),
-                        "il controllo nuovo e' cieco e non lo dice: %r" % (ciechi,))
+        # CR2 (12/12): il controllo dei 21 giorni non legge piu' il giornale («a mano» sta nel
+        # registro dei bonifici), quindi un giornale guasto non lo acceca: grida lo stesso
+        self.assertFalse(any("viaggio" in str(c) for c in ciechi), ciechi)
+        self.assertEqual([r["prenotazione_id"] for r in
+                          rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []],
+                         ["pren-viaggio"], "il giornale guasto ha accecato i 21 giorni")
 
     def test_B2_un_registro_dei_bonifici_monco_e_cieco_non_pulito(self):
         """Mutazione sul PC della correzione (11/12): `pay is None or not hasattr(...)` ->
@@ -832,12 +836,8 @@ class TestBonificoFermoEOrfano(_Base):
         'in_transito' e lo paga una persona dalla banca, fuori da Stripe: B1 non lo vede mai
         arrivare e nessuno lo porta in 'pagato'. Senza questa esclusione, dopo la soglia, il
         guardiano griderebbe ogni giorno «mai arrivato» su un bonifico pagato (regola ferrea 10).
-        La riga del giornale e' la stessa che scrive `_bonifico_a_mano`, causale compresa."""
-        self._in_viaggio_da("pren-a-mano", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 30)
-        self.assertIsNotNone(self.sys.finanza.movimento(
-            tipo="payout_host", riferimento="pren-a-mano", soggetto="host:h", importo_cents=11,
-            valuta="EUR", causale=self._causale_a_mano_di_fase83(), evento_id=None),
-            "premessa non valida: la riga del giornale non e' stata scritta")
+        Preso a mano come lo prende `_bonifico_a_mano` (CR2: il segno nel registro, e la riga)."""
+        self._preso_a_mano_da("pren-a-mano", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 30)
         rep = G.scansiona(self.sys, ora=lambda: self.now)
         self.assertNotIn("bonifico_in_viaggio_senza_esito", rep["anomalie"])
 
@@ -874,9 +874,6 @@ class TestBonificoFermoEOrfano(_Base):
         raise AssertionError("misura non valida: in fase83 `_bonifico_a_mano` non scrive piu' "
                              "nel giornale con una causale")
 
-    def test_B2_il_guardiano_riconosce_la_causale_di_fase83(self):
-        self.assertTrue(self._causale_a_mano_di_fase83().startswith(G.CAUSALE_BONIFICO_A_MANO))
-
     def test_payout_a_host_inesistente_e_ORFANO(self):
         # payout dovuto a un host che NON e' nel registro -> residuo di cancellazione
         self.sys.payout.registra_maturato("pren-orfana", "host_fantasma", 40000, "EUR")
@@ -887,7 +884,12 @@ class TestBonificoFermoEOrfano(_Base):
 
     # ── B1c-3 (11/12): il bonifico preso A MANO che nessuno conferma ──────────────────────
     def _preso_a_mano_da(self, rif, giorni, stato="in_transito"):
-        self._in_viaggio_da(rif, giorni, stato)
+        """Come fase83 `_bonifico_a_mano`: il segno «a mano» nel registro (CR2) e la riga del
+        giornale; poi, se chiesto, «Bonifico fatto dalla banca» ('pagato')."""
+        self._preso_a_mano_nel_registro(rif)
+        if stato == "pagato":
+            self.assertIs(self.sys.payout.aggiorna_stato(rif, "pagato"), True)
+        self._sposta(rif, self.now - giorni * 86400)
         self.assertIsNotNone(self.sys.finanza.movimento(
             tipo="payout_host", riferimento=rif, soggetto="host:h", importo_cents=11,
             valuta="EUR", causale=self._causale_a_mano_di_fase83(), evento_id=None),
@@ -981,6 +983,29 @@ class TestBonificoFermoEOrfano(_Base):
                           rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []],
                          ["pren-rifiutata-poi-partita"], "il controllo dei 21 giorni l'ha perso")
 
+    def test_CR2_ripreso_a_mano_poi_trattenuto_poi_partito_con_Connect_non_e_a_mano(self):
+        """/code-review del commit CR2 (12/12, rilievo vero): preso a mano (riga «bonifico A
+        MANO» nel giornale), poi trattenuto, poi rilasciato e partito con Connect, la cui riga
+        del giornale si perde. Il registro dice `a_mano` 0 (la partenza Connect lo azzera), ma il
+        ripiego «tutte le righe dicono A MANO» lo rifaceva «a mano»: allarme che spinge a pagare
+        due volte, e il controllo dei 21 giorni lo perdeva. Decide solo il registro."""
+        rif = "pren-a-mano-poi-connect"
+        self._preso_a_mano_nel_registro(rif)
+        self.assertIsNotNone(self.sys.finanza.movimento(
+            tipo="payout_host", riferimento=rif, soggetto="host:h", importo_cents=11,
+            valuta="EUR", causale=self._causale_a_mano_di_fase83(), evento_id=None),
+            "premessa: la riga «bonifico A MANO» non e' stata scritta")
+        self.assertIs(self.sys.payout.aggiorna_stato(rif, "trattenuto"), True, "premessa")
+        self.assertIs(self.sys.payout.aggiorna_stato(rif, "in_transito"), True, "premessa")
+        self.assertIs(self.sys.payout.info(rif)["a_mano"], False, "premessa: partenza Connect")
+        self._sposta(rif, self.now - G.GIORNI_IN_VIAGGIO_SENZA_ESITO * 86400 - 1)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), [], "un Connect partito grida «a mano»: %r"
+                         % (rep["anomalie"],))
+        self.assertEqual([r["prenotazione_id"] for r in
+                          rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []],
+                         [rif], "il controllo dei 21 giorni l'ha perso")
+
     def test_CR2_a_mano_non_dipende_dal_conto_Stripe_di_oggi(self):
         """/code-review del 12/12: si decideva dal conto Stripe che l'host ha OGGI. Un host senza
         conto, preso a mano (riga del giornale persa), che poi collega un conto, usciva
@@ -1035,7 +1060,9 @@ class TestBonificoFermoEOrfano(_Base):
                          ["pren-senza-registro"], "il bonifico e' sparito dal controllo: %r"
                          % (rep["anomalie"],))
 
-    def test_B1c3_un_giornale_guasto_acceca_il_controllo_e_lo_dice(self):
+    def test_CR2_un_giornale_guasto_non_acceca_piu_l_allarme_a_mano(self):
+        """Prima (B1c-3) l'allarme leggeva il giornale, e un giornale guasto lo rendeva CIECO.
+        Con CR2 legge solo il registro dei bonifici: col giornale guasto grida lo stesso."""
         self._preso_a_mano_da("pren-a-mano-2", 30)
 
         class _GiornaleRotto:
@@ -1043,8 +1070,9 @@ class TestBonificoFermoEOrfano(_Base):
                 raise RuntimeError("giornale guasto")
         self.sys.finanza = _GiornaleRotto()
         rep = G.scansiona(self.sys, ora=lambda: self.now)
-        self.assertIn("_presi_a_mano_mai_confermati",
-                      rep["anomalie"].get("controllo_cieco") or [])
+        self.assertEqual(self._a_mano(rep), ["pren-a-mano-2"])
+        self.assertNotIn("_presi_a_mano_mai_confermati",
+                         rep["anomalie"].get("controllo_cieco") or [])
 
     # ── V3 (11/12): il registro degli host guasto accecava gli orfani IN SILENZIO ─────────
     def test_V3_un_registro_degli_host_guasto_acceca_gli_orfani_e_lo_dice(self):
