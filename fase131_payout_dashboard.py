@@ -103,6 +103,14 @@ class PayoutDashboard:
                 if "ritenuta_cents" not in colonne:
                     con.execute("ALTER TABLE payout ADD COLUMN ritenuta_cents "
                                 "INTEGER NOT NULL DEFAULT 0")
+                # CR2 (12/12): «preso a mano da una persona» («Lo pago io a mano»), scritto con
+                # lo stato 'in_transito' nella stessa scrittura (`aggiorna_stato(a_mano=True)`).
+                # Prima lo diceva solo una riga del giornale, che puo' mancare, e il guardiano e
+                # il pulsante lo deducevano da altre righe, sbagliando. Misurato sul VPS il 12/12:
+                # nessun bonifico a mano vecchio da segnare (un solo 'in_transito', Connect).
+                if "a_mano" not in colonne:
+                    con.execute("ALTER TABLE payout ADD COLUMN a_mano "
+                                "INTEGER NOT NULL DEFAULT 0")
                 # MIGRAZIONE DEI DATI (2026-07-29). Il fix di `_norm_valuta` ha corretto
                 # solo le scritture NUOVE: le righe gia' in archivio, scritte con
                 # `valuta.upper()` senza strip, restano con ' EUR '. `riepilogo` raggruppa
@@ -176,8 +184,10 @@ class PayoutDashboard:
         finally:
             con.close()
 
-    def aggiorna_stato(self, prenotazione_id: str, nuovo: str) -> bool:
-        if nuovo not in STATI:
+    def aggiorna_stato(self, prenotazione_id: str, nuovo: str, *, a_mano: bool = False) -> bool:
+        """`a_mano=True` (CR2): una persona prende in carico il bonifico; vale solo per un
+        bonifico che parte ('in_transito') e si scrive con lo stato, o niente."""
+        if nuovo not in STATI or (a_mano and nuovo != "in_transito"):
             return False
         con = self._apri()
         try:
@@ -188,9 +198,13 @@ class PayoutDashboard:
                     return False
                 # PY4 (8/11): solo se lo stato e' ancora quello letto, o si scavalcava chi
                 # lo aveva cambiato fra la lettura e questa scrittura
-                cur = con.execute("UPDATE payout SET stato=?, ts=? WHERE prenotazione_id=? "
-                                  "AND stato=?",
-                                  (nuovo, self._now(), str(prenotazione_id), r[0]))
+                # «a mano» si scrive solo quando il bonifico PARTE (una partenza Connect lo
+                # azzera); gli stati dopo ('pagato', 'trattenuto') lo tengono: e' la sua storia
+                cur = con.execute("UPDATE payout SET stato=?, ts=?, a_mano=CASE WHEN ?="
+                                  "'in_transito' THEN ? ELSE a_mano END WHERE "
+                                  "prenotazione_id=? AND stato=?",
+                                  (nuovo, self._now(), nuovo, 1 if a_mano else 0,
+                                   str(prenotazione_id), r[0]))
                 if cur.rowcount != 1:
                     return False
             # B2 (10/12, decisione del fondatore del 9/12): un bonifico TRATTENUTO grida SUBITO,
@@ -294,12 +308,12 @@ class PayoutDashboard:
             return None
         con = self._apri()
         try:
-            r = con.execute("SELECT prenotazione_id, host_id, minori, valuta, stato "
+            r = con.execute("SELECT prenotazione_id, host_id, minori, valuta, stato, a_mano "
                             "FROM payout WHERE prenotazione_id=?", (prenotazione_id,)).fetchone()
             if r is None:
                 return None
             return {"prenotazione_id": r[0], "host_id": r[1], "minori": int(r[2]),
-                    "valuta": r[3], "stato": r[4]}
+                    "valuta": r[3], "stato": r[4], "a_mano": bool(r[5])}
         except Exception:
             logger.warning("info payout: errore DB (ISOLATO)", exc_info=True)
             return None
@@ -347,7 +361,7 @@ class PayoutDashboard:
         Guardiano si diceva pulito); oltre il tetto le righe in piu' non si leggono, e lo dice
         un ERROR col codice `tetto_raggiunto` invece del silenzio."""
         lim = limit if isinstance(limit, int) and 0 < limit <= 5000 else 2000
-        sql = "SELECT prenotazione_id, host_id, minori, valuta, stato, ts FROM payout"
+        sql = "SELECT prenotazione_id, host_id, minori, valuta, stato, ts, a_mano FROM payout"
         par: List[Any] = []
         if isinstance(stato, str) and stato:
             sql += " WHERE stato=?"
@@ -357,7 +371,7 @@ class PayoutDashboard:
         con = self._apri()
         try:
             righe = [{"prenotazione_id": r[0], "host_id": r[1], "minori": int(r[2]),
-                      "valuta": r[3], "stato": r[4], "ts": int(r[5])}
+                      "valuta": r[3], "stato": r[4], "ts": int(r[5]), "a_mano": bool(r[6])}
                      for r in con.execute(sql, par)]
         except Exception:
             logger.warning("tutti payout fallita: chi legge lo sa (sollevata)", exc_info=True)

@@ -418,6 +418,53 @@ class TestFB1LaRitenutaTrattenutaSiSegnaColBonifico(unittest.TestCase):
         self.assertEqual(p.info("p1")["minori"], 7700)
 
 
+class TestCR2_PresoAManoStaNelRegistroDeiBonifici(unittest.TestCase):
+    """CR2 (/code-review dell'11 e del 12/12). «Lo pago io a mano» lo diceva solo una riga del
+    giornale, che per scelta puo' mancare (il giornale non rompe mai un pagamento): il guardiano
+    e il pulsante lo DEDUCEVANO da altre righe, e sbagliavano (un bonifico Connect preso per uno a
+    mano, o il contrario). Il fatto si scrive nel registro dei bonifici, nella STESSA scrittura
+    che porta il bonifico in viaggio: o ci sono tutti e due, o nessuno."""
+
+    def test_preso_a_mano_si_scrive_con_lo_stato_e_si_legge(self):
+        p = pd()
+        p.registra_maturato("a1", "h1", 1100, "EUR")
+        p.registra_maturato("c1", "h1", 1100, "EUR")
+        self.assertIs(p.aggiorna_stato("a1", "in_transito", a_mano=True), True)
+        self.assertIs(p.aggiorna_stato("c1", "in_transito"), True)       # un bonifico Connect
+        self.assertEqual((p.info("a1")["a_mano"], p.info("c1")["a_mano"]), (True, False))
+        self.assertEqual({r["prenotazione_id"]: r["a_mano"]
+                          for r in p.tutti(stato="in_transito")}, {"a1": True, "c1": False})
+        self.assertIs(p.aggiorna_stato("a1", "pagato"), True)
+        self.assertIs(p.info("a1")["a_mano"], True, "chiuso in 'pagato' ha perso la sua storia")
+
+    def test_a_mano_solo_partendo_e_solo_se_lo_stato_cambia(self):
+        p = pd()
+        p.registra_maturato("a2", "h1", 1100, "EUR")
+        self.assertIs(p.aggiorna_stato("a2", "pagato", a_mano=True), False,
+                      "premessa: da 'maturato' a 'pagato' non si passa")
+        self.assertIs(p.info("a2")["a_mano"], False, "un rifiuto ha scritto «a mano»")
+        self.assertIs(p.aggiorna_stato("a2", "trattenuto", a_mano=True), False,
+                      "«a mano» vale solo per un bonifico che parte ('in_transito')")
+        self.assertEqual((p.info("a2")["stato"], p.info("a2")["a_mano"]), ("maturato", False))
+
+    def test_un_archivio_di_prima_riceve_la_colonna_e_tiene_le_righe(self):
+        import os
+        import tempfile
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "payout.db")
+        con = sqlite3.connect(f)
+        with con:
+            con.execute("CREATE TABLE payout (prenotazione_id TEXT PRIMARY KEY, host_id TEXT NOT "
+                        "NULL, minori INTEGER NOT NULL, valuta TEXT NOT NULL, stato TEXT NOT "
+                        "NULL, ts INTEGER NOT NULL)")
+            con.execute("INSERT INTO payout VALUES ('v1','h1',11,'EUR','in_transito',1)")
+        con.close()
+        p = crea_payout_dashboard(f)
+        p.inizializza_schema()
+        p.inizializza_schema()                                   # ogni avvio: niente errori
+        self.assertEqual((p.info("v1")["stato"], p.info("v1")["a_mano"]), ("in_transito", False))
+
+
 class _Raccogli:
     """Le righe ERROR del registro dei bonifici, anche quando non ce n'e' nessuna (assertLogs
     di Python 3.9 fallisce sul silenzio, e il silenzio qui va PROVATO, regola ferrea 10)."""

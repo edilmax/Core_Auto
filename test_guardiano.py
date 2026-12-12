@@ -935,27 +935,62 @@ class TestBonificoFermoEOrfano(_Base):
         self.assertGreaterEqual(G.ORE_A_MANO_SENZA_CONFERMA, 1)
         self.assertLessEqual(G.ORE_A_MANO_SENZA_CONFERMA, 2)
 
+    def _preso_a_mano_nel_registro(self, rif, conto=True):
+        """Come lo prende in carico fase83 `_bonifico_a_mano` (CR2): stato e «a mano» nella
+        stessa scrittura del registro dei bonifici; la riga del giornale qui MANCA (B1c-4)."""
+        e = self.sys.registro_host.registra("%s@g.it" % rif, "password1", accetta_termini=True)
+        if conto:
+            self.assertTrue(self.sys.registro_host.imposta_stripe_account(
+                e.host_id, "acct_%s" % rif.replace("-", "")), "premessa: conto non collegato")
+        self.sys.payout.registra_maturato(rif, e.host_id, 11, "EUR")
+        self.assertIs(self.sys.payout.aggiorna_stato(rif, "in_transito", a_mano=True), True)
+        return e.host_id
+
     def test_B1c4_preso_a_mano_SENZA_la_riga_del_giornale_grida_lo_stesso(self):
         """/code-review e caccia agli errori silenziosi, 11/12: la riga «bonifico A MANO» puo'
-        non essere scritta (il giornale non rompe mai un pagamento). L'allarme delle 2 ore non
-        guarda solo quella: e' nelle mani di una persona anche un bonifico verso un host SENZA
-        conto Stripe (nessun bonifico Connect puo' esserci), o dopo un RIFIUTO certo di Stripe
-        (la riga 'payout_manuale', la condizione per prenderlo in carico con un conto)."""
+        non essere scritta (il giornale non rompe mai un pagamento). CR2 (12/12): l'allarme non
+        lo DEDUCE da altre righe, lo legge nel registro dei bonifici, scritto con lo stato."""
         oltre = self.now - G.ORE_A_MANO_SENZA_CONFERMA * 3600 - 1
-        self._in_viaggio_da("pren-senza-conto", 0, conto=False)
-        self._sposta("pren-senza-conto", oltre)
-        self._in_viaggio_da("pren-rifiutata", 0)
-        self.assertIsNotNone(self.sys.finanza.movimento(
-            tipo="payout_manuale", riferimento="pren-rifiutata", soggetto="host:h",
-            importo_cents=11, valuta="EUR", causale="Stripe ha rifiutato il bonifico",
-            evento_id=None), "premessa non valida: la riga del rifiuto non e' stata scritta")
-        self._sposta("pren-rifiutata", oltre)
+        self._preso_a_mano_nel_registro("pren-a-mano-con-conto")
+        self._sposta("pren-a-mano-con-conto", oltre)
+        self._preso_a_mano_nel_registro("pren-a-mano-senza-conto", conto=False)
+        self._sposta("pren-a-mano-senza-conto", oltre)
         self._in_viaggio_da("pren-connect-3", 0)
         self._sposta("pren-connect-3", oltre)
         rep = G.scansiona(self.sys, ora=lambda: self.now)
-        self.assertEqual(sorted(self._a_mano(rep)), ["pren-rifiutata", "pren-senza-conto"],
+        self.assertEqual(sorted(self._a_mano(rep)),
+                         ["pren-a-mano-con-conto", "pren-a-mano-senza-conto"],
                          "un bonifico in mano a una persona senza la sua riga nel giornale non "
                          "grida, o un Connect grida come se fosse a mano: %r" % (rep["anomalie"],))
+
+    def test_CR2_un_Connect_partito_dopo_un_rifiuto_non_e_un_bonifico_a_mano(self):
+        """CR2 (/code-review dell'11/12, rilievo vero). Stripe rifiuta (riga 'payout_manuale'),
+        il giro orario ritenta e il bonifico Connect PARTE, ma la sua riga del giornale si perde.
+        Prima il guardiano lo credeva «preso a mano»: dopo 2 ore gridava di confermarlo dalla
+        banca (un falso allarme che spinge a pagare a mano, cioe' due volte), e il controllo dei
+        21 giorni smetteva di seguirlo. Resta un bonifico in viaggio."""
+        self._in_viaggio_da("pren-rifiutata-poi-partita", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 1)
+        self.assertIsNotNone(self.sys.finanza.movimento(
+            tipo="payout_manuale", riferimento="pren-rifiutata-poi-partita", soggetto="host:h",
+            importo_cents=11, valuta="EUR", causale="Stripe ha rifiutato il bonifico",
+            evento_id=None), "premessa non valida: la riga del rifiuto non e' stata scritta")
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), [], "un Connect partito grida «a mano»: %r"
+                         % (rep["anomalie"],))
+        self.assertEqual([r["prenotazione_id"] for r in
+                          rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []],
+                         ["pren-rifiutata-poi-partita"], "il controllo dei 21 giorni l'ha perso")
+
+    def test_CR2_a_mano_non_dipende_dal_conto_Stripe_di_oggi(self):
+        """/code-review del 12/12: si decideva dal conto Stripe che l'host ha OGGI. Un host senza
+        conto, preso a mano (riga del giornale persa), che poi collega un conto, usciva
+        dall'allarme delle 2 ore e restava solo quello dei 21 giorni."""
+        hid = self._preso_a_mano_nel_registro("pren-conto-dopo", conto=False)
+        self._sposta("pren-conto-dopo", self.now - G.ORE_A_MANO_SENZA_CONFERMA * 3600 - 1)
+        self.assertTrue(self.sys.registro_host.imposta_stripe_account(hid, "acct_dopo"),
+                        "premessa: conto non collegato")
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), ["pren-conto-dopo"])
 
     def test_B1c3_un_bonifico_a_mano_CONFERMATO_tace(self):
         self._preso_a_mano_da("pren-confermata", 30, "pagato")

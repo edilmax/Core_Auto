@@ -176,26 +176,21 @@ def _escrow_bloccati(sistema: Any, ora_ts: int, grazia_ore: int) -> List[Dict[st
 
 def _in_mano_a_una_persona(sistema: Any, r: Dict[str, Any]) -> bool:
     """Un bonifico 'in_transito' che solo una persona puo' chiudere («Lo pago io a mano», R1).
-    Lo dice la riga «bonifico A MANO» del giornale; ma quella riga puo' mancare (il giornale non
-    rompe mai un pagamento, B1c-4), e allora (revisioni dell'11/12) lo e' anche un bonifico
-    senza la riga di un bonifico Connect se Stripe lo aveva RIFIUTATO con certezza (la riga
-    'payout_manuale': con un conto, fase83 `_bonifico_a_mano` lo prende in carico solo cosi')
-    o se l'host non ha un conto Stripe (nessun bonifico Connect puo' esserci). Un host che non
-    c'e' piu' NON e' un host senza conto (CR3, 12/12): di lui non si sa, e resta in viaggio.
-    Una regola sola: la usa anche il pulsante «Bonifico fatto dalla banca» di fase83.
-    Niente except: un archivio guasto lo registra `_prova` come controllo CIECO."""
+    CR2 (12/12): lo dice il registro dei bonifici (`a_mano`), scritto da fase83
+    `_bonifico_a_mano` con lo stato, nella stessa scrittura. Prima lo si DEDUCEVA dal giornale
+    (la riga «bonifico A MANO», e senza quella un rifiuto 'payout_manuale' o un host senza conto
+    Stripe), e sbagliava: un bonifico Connect partito dopo un rifiuto, con la sua riga persa,
+    passava per «a mano» (allarme che spinge a pagare due volte, e il controllo dei 21 giorni lo
+    perdeva); e la risposta cambiava se l'host collegava un conto dopo. Resta, per un bonifico
+    preso a mano prima della colonna, la sola riga «bonifico A MANO» senza righe Connect (sul VPS
+    il 12/12 non ce n'e' nessuno). Una regola sola: la usa anche il pulsante «Bonifico fatto
+    dalla banca» di fase83. Niente except: un archivio guasto lo registra `_prova` come CIECO."""
+    if r.get("a_mano"):
+        return True
     fc = getattr(sistema, "finanza", None)
     mov = list(fc.movimenti(str(r.get("prenotazione_id")))) if fc is not None else []
     host = [str(m.get("causale") or "") for m in mov if m.get("tipo") == "payout_host"]
-    if any(not c.startswith(CAUSALE_BONIFICO_A_MANO) for c in host):
-        return False                        # la riga di un bonifico Connect: lo segue B1
-    if host or any(m.get("tipo") == "payout_manuale" for m in mov):
-        return True
-    reg = getattr(sistema, "registro_host", None)
-    info = reg.info_host(str(r.get("host_id") or "")) if reg is not None else None
-    if info is None:          # senza registro, o host che non c'e' piu' (`info_host` -> None):
-        return False          # non si sa se aveva un conto; lo guarda `_payout_in_viaggio`
-    return not info.get("stripe_account_id")
+    return bool(host) and all(c.startswith(CAUSALE_BONIFICO_A_MANO) for c in host)
 
 
 def _payout_anomali(sistema: Any, ora_ts: int, giorni_fermo: int

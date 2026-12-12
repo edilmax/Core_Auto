@@ -803,7 +803,7 @@ class TestPayoutFase131DatiVecchi(BaseMigrazione, unittest.TestCase):
     TABELLE = (("payout", ("prenotazione_id", "host_id", "minori", "stato", "ts"),
                 "prenotazione_id"),)
     # FB1 (11/11): la ritenuta gia' tolta dal bonifico, aggiunta agli archivi di prima
-    COLONNE_AGGIUNTE = {"payout": ("ritenuta_cents",)}
+    COLONNE_AGGIUNTE = {"payout": ("ritenuta_cents", "a_mano")}   # CR2 (12/12): «preso a mano»
 
     def apri(self, percorso):
         from fase131_payout_dashboard import crea_payout_dashboard
@@ -833,7 +833,8 @@ class TestPayoutFase131DatiVecchi(BaseMigrazione, unittest.TestCase):
             "da_pagare_jpy": 38640,
             "conta_pagati": 4,
             "info_117": {"prenotazione_id": "BV-2026-000117", "host_id": "h_a1b2c3d4",
-                         "minori": 34040, "valuta": "EUR", "stato": "maturato"},
+                         "minori": 34040, "valuta": "EUR", "stato": "maturato",
+                         "a_mano": False},             # CR2: un bonifico di prima non e' a mano
             "stato_121": "maturato",
             # FIFO per ts: 119 (1783000000), 117 (1784000000), 118, 121
             "elenca_eur": ["BV-2026-000119", "BV-2026-000117", "BV-2026-000118",
