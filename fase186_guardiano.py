@@ -22,6 +22,8 @@ COSA GUARDA, tutto READ-ONLY, senza toccare nulla:
      mai partiti.
   4. PAYOUT ORFANO: una riga di payout il cui host non esiste piu' -> residuo di una
      cancellazione forzata; soldi dovuti a nessuno.
+  4b. BONIFICO A MANO MAI CONFERMATO (B1c-3): preso in carico con «Lo pago io a mano» e mai
+     chiuso con «Bonifico fatto dalla banca» -> l'host potrebbe non essere stato pagato.
   5. SOLDI SU PRENOTAZIONE RIMBORSATA: un payout 'maturato'/'in_transito'/'pagato' o un escrow che
      sta per auto-rilasciarsi, ma la prenotazione risulta 'rimborsato'/'cancellata_host' ->
      staremmo per pagare l'host di soldi gia' resi all'ospite (la PERDITA PIENA di fase83,
@@ -32,7 +34,9 @@ COSA GUARDA, tutto READ-ONLY, senza toccare nulla:
 Guardiano si prova senza rete e senza effetti collaterali.
 
 Soglie LARGHE di proposito: un allarme che grida per un ritardo normale e' un allarme che
-si impara a ignorare, e allora il grido vero non lo guarda piu' nessuno.
+si impara a ignorare, e allora il grido vero non lo guarda piu' nessuno. Larghe solo quanto
+serve a non gridare sul caso sano: il fondatore (11/12) «prima anticipiamo e meno figure di
+merda» -- dove il caso sano e' breve (un bonifico preso a mano) la soglia e' breve.
 """
 from __future__ import annotations
 
@@ -53,7 +57,17 @@ GIORNI_IN_VIAGGIO_SENZA_ESITO = 21  # B2 (10/12): partito e mai dato per arrivat
 CAUSALE_BONIFICO_A_MANO = "bonifico A MANO"  # inizio della causale che fase83 `_bonifico_a_mano`
 #                                 scrive nel giornale: quel bonifico lo paga una persona fuori
 #                                 da Stripe, B1 non lo vede arrivare (guardia in test_guardiano)
-GRAZIA_HOLD_ORE = 1             # una notte occupata senza prenotazione da >1h e' una STANZA FANTASMA
+ORE_A_MANO_SENZA_CONFERMA = 2   # B1c-3 (11/12): preso in carico a mano e mai confermato
+#                                 «fatto dalla banca». Deciso dal fondatore: «meglio saperlo
+#                                 subito, massimo in un'ora, 2». Non si aspetta la banca: il
+#                                 pulsante si preme appena fatto il bonifico. Lo guarda ogni ora
+#                                 il passo orario di fase83 (`_a_mano_non_confermati_orari`)
+TETTO_GARANZIE = 1999           # V1 (B1c): righe guardate per lettura; se ne chiede UNA in piu'
+#                                 (`_al_tetto`). Il +1 deve stare nel massimo di fase160
+#                                 (`aperte`/`aperte_scadute`: 2000; oltre, il limit torna 500 e
+#                                 si leggerebbero MENO righe: /code-review dell'11/12)
+TETTO_CONTROVERSIE = 499        # idem per fase160 `contestate` (massimo 500; oltre torna 100)
+GRAZIA_HOLD_ORE = 1            # una notte occupata senza prenotazione da >1h e' una STANZA FANTASMA
 GIORNI_RICONCILIAZIONE = 30     # finestra del confronto con Stripe
 ORE_MARCA_FERMA = 48            # prove legali non piu' datate da un terzo: 2 giri giornalieri saltati
 ORE_GUASTI_ISOLATI = 24         # finestra sugli ERROR del registro: i guasti ingoiati di proposito
@@ -135,57 +149,99 @@ def _riconciliazione(sistema: Any, giorni: int) -> Optional[Dict[str, Any]]:
             "delta_totali": delta_non_zero}
 
 
+def _al_tetto(righe: List[Dict[str, Any]], tetto: int, cosa: str) -> List[Dict[str, Any]]:
+    """V1 (B1c, 11/12): una lettura arrivata al suo tetto puo' aver lasciato fuori delle righe,
+    e il controllo non puo' dirsi completo: lo dice un ERROR (lo portano al fondatore il giro dei
+    guasti isolati e il watchdog), invece del silenzio. Le righe lette restano buone.
+    Chi legge chiede UNA riga in piu' del tetto: solo quella dice che ce ne sono oltre (con
+    esattamente `tetto` righe non c'e' niente di non guardato, e gridare sarebbe un falso
+    allarme -- caccia agli errori silenziosi, 11/12)."""
+    if len(righe) > tetto:
+        logger.error("guardiano: LETTURA AL TETTO | codice: tetto_raggiunto | %s | lette %d: "
+                     "le righe oltre NON sono state guardate", cosa, tetto)
+    return righe[:tetto]
+
+
 def _escrow_bloccati(sistema: Any, ora_ts: int, grazia_ore: int) -> List[Dict[str, Any]]:
     gar = getattr(sistema, "garanzia", None)
-    if gar is None or not hasattr(gar, "aperte_scadute"):
+    if gar is None:          # V2 (B1c): un archivio senza la funzione e' CIECO via `_prova`
         return []
     # NIENTE except qui: un archivio guasto tornava [] = «nessun escrow bloccato», cioe'
     # una BUGIA travestita da controllo pulito. L'isolamento sta in `_prova` (scansiona),
     # che l'errore lo REGISTRA fra i controlli ciechi invece di farlo sparire.
-    return gar.aperte_scadute(ora_ts=ora_ts, grazia_ore=grazia_ore)
+    return _al_tetto(gar.aperte_scadute(ora_ts=ora_ts, grazia_ore=grazia_ore,
+                                        limit=TETTO_GARANZIE + 1),
+                     TETTO_GARANZIE, "garanzie scadute")
 
 
-def _preso_a_mano(sistema: Any, rif: Any) -> bool:
-    """«Lo pago io a mano» (R1): la riga 'payout_host' con la causale di `_bonifico_a_mano`.
-    Niente except: un giornale guasto lo registra `_prova` come controllo CIECO."""
+def _in_mano_a_una_persona(sistema: Any, r: Dict[str, Any]) -> bool:
+    """Un bonifico 'in_transito' che solo una persona puo' chiudere («Lo pago io a mano», R1).
+    Lo dice la riga «bonifico A MANO» del giornale; ma quella riga puo' mancare (il giornale non
+    rompe mai un pagamento, B1c-4), e allora (revisioni dell'11/12) lo e' anche un bonifico
+    senza la riga di un bonifico Connect se Stripe lo aveva RIFIUTATO con certezza (la riga
+    'payout_manuale': con un conto, fase83 `_bonifico_a_mano` lo prende in carico solo cosi')
+    o se l'host non ha un conto Stripe (nessun bonifico Connect puo' esserci). Un host che non
+    c'e' piu' NON e' un host senza conto (CR3, 12/12): di lui non si sa, e resta in viaggio.
+    Una regola sola: la usa anche il pulsante «Bonifico fatto dalla banca» di fase83.
+    Niente except: un archivio guasto lo registra `_prova` come controllo CIECO."""
     fc = getattr(sistema, "finanza", None)
-    return fc is not None and any(
-        (m.get("tipo") or "") == "payout_host"
-        and str(m.get("causale") or "").startswith(CAUSALE_BONIFICO_A_MANO)
-        for m in fc.movimenti(str(rif)))
+    mov = list(fc.movimenti(str(r.get("prenotazione_id")))) if fc is not None else []
+    host = [str(m.get("causale") or "") for m in mov if m.get("tipo") == "payout_host"]
+    if any(not c.startswith(CAUSALE_BONIFICO_A_MANO) for c in host):
+        return False                        # la riga di un bonifico Connect: lo segue B1
+    if host or any(m.get("tipo") == "payout_manuale" for m in mov):
+        return True
+    reg = getattr(sistema, "registro_host", None)
+    info = reg.info_host(str(r.get("host_id") or "")) if reg is not None else None
+    if info is None:          # senza registro, o host che non c'e' piu' (`info_host` -> None):
+        return False          # non si sa se aveva un conto; lo guarda `_payout_in_viaggio`
+    return not info.get("stripe_account_id")
 
 
 def _payout_anomali(sistema: Any, ora_ts: int, giorni_fermo: int
                     ) -> Dict[str, List[Dict[str, Any]]]:
-    """Bonifici fermi da troppo tempo, e il cui host non esiste piu'."""
+    """Bonifici 'maturato' fermi da troppo tempo (quelli di un host che non esiste piu' li
+    dice `_payout_orfani`, e qui non si ripetono)."""
+    pay = getattr(sistema, "payout", None)
+    fermi: List[Dict[str, Any]] = []
+    if pay is None:                        # V2 (B1c): un registro monco e' CIECO via `_prova`
+        return {"bonifico_fermo": fermi}
+    soglia = ora_ts - max(0, int(giorni_fermo)) * 86400
+    orfani = {r.get("prenotazione_id") for r in _payout_orfani(sistema, _guasto_cieco=False)}
+    # errore -> lo registra `_prova` come controllo CIECO
+    for r in pay.tutti(stato="maturato", limit=5000):
+        if r.get("prenotazione_id") not in orfani and int(r.get("ts", 0)) < soglia:
+            fermi.append({**r, "giorni_fermo": int((ora_ts - r.get("ts", 0)) / 86400)})
+    return {"bonifico_fermo": fermi}
+
+
+def _payout_orfani(sistema: Any, _guasto_cieco: bool = True) -> List[Dict[str, Any]]:
+    """Soldi ancora dovuti ('maturato'/'in_transito') a un host che non esiste piu'.
+    V3 (B1c, 11/12): prima stava dentro `_payout_anomali` con `try ... except: pass` attorno a
+    `esiste_host`: un registro degli host guasto faceva saltare gli orfani IN SILENZIO. Ora e'
+    un controllo a parte, e il guasto lo dichiara CIECO (`_prova`) senza accecare i bonifici
+    fermi, che lo leggono solo per non ripetere gli orfani (`_guasto_cieco=False`)."""
     pay = getattr(sistema, "payout", None)
     reg = getattr(sistema, "registro_host", None)
-    fermi: List[Dict[str, Any]] = []
+    if pay is None or reg is None:
+        return []
     orfani: List[Dict[str, Any]] = []
-    if pay is None or not hasattr(pay, "tutti"):
-        return {"bonifico_fermo": fermi, "payout_orfano": orfani}
-    soglia = ora_ts - max(0, int(giorni_fermo)) * 86400
-    righe = pay.tutti(limit=5000)          # errore -> lo registra `_prova` come controllo CIECO
-    for r in righe:
-        stato = r.get("stato")
-        # host che non esiste piu' + soldi ancora dovuti = orfano
-        if stato in ("maturato", "in_transito") and reg is not None \
-                and hasattr(reg, "esiste_host"):
+    for stato in ("maturato", "in_transito"):
+        for r in pay.tutti(stato=stato, limit=5000):
             try:
                 if not reg.esiste_host(r.get("host_id", "")):
                     orfani.append(r)
-                    continue
             except Exception:
-                pass
-        if stato == "maturato" and int(r.get("ts", 0)) < soglia:
-            fermi.append({**r, "giorni_fermo": int((ora_ts - r.get("ts", 0)) / 86400)})
-    return {"bonifico_fermo": fermi, "payout_orfano": orfani}
+                if _guasto_cieco:
+                    raise
+                return []
+    return orfani
 
 
 def _payout_in_viaggio(sistema: Any, ora_ts: int) -> List[Dict[str, Any]]:
     """B2 (10/12): 'in_transito' da troppo = partito e mai arrivato in banca (fermo nel saldo
     dell'host, sotto il minimo dei versamenti, o il giro orario di B1 non gira).
-    Controllo A PARTE (revisione della PR #388, 11/12): legge il giornale (`_preso_a_mano`),
+    Controllo A PARTE (revisione della PR #388, 11/12): legge il giornale (`_in_mano_a_una_persona`),
     e un giornale guasto deve accecare solo lui, non i bonifici fermi e gli orfani; e legge
     solo gli 'in_transito', o i 'pagato' accumulati da B1 lo spingono fuori dal tetto."""
     pay = getattr(sistema, "payout", None)
@@ -194,8 +250,21 @@ def _payout_in_viaggio(sistema: Any, ora_ts: int) -> List[Dict[str, Any]]:
     soglia = ora_ts - GIORNI_IN_VIAGGIO_SENZA_ESITO * 86400
     return [{**r, "giorni_in_viaggio": int((ora_ts - r.get("ts", 0)) / 86400)}
             for r in pay.tutti(stato="in_transito", limit=5000)
-            if int(r.get("ts", 0)) < soglia
-            and not _preso_a_mano(sistema, r.get("prenotazione_id"))]
+            if int(r.get("ts", 0)) < soglia and not _in_mano_a_una_persona(sistema, r)]
+
+
+def _presi_a_mano_mai_confermati(sistema: Any, ora_ts: int) -> List[Dict[str, Any]]:
+    """B1c-3 (11/12): «Lo pago io a mano» toglie il bonifico a Stripe e a `_payout_in_viaggio`;
+    se poi nessuno preme «Bonifico fatto dalla banca» (fase83 `_admin_bonifico_fatto`, che lo
+    porta in 'pagato'), l'host puo' essere rimasto senza soldi e nessuno lo diceva. Soglia piu'
+    corta di quella di Stripe: qui non c'e' nessun versamento da aspettare."""
+    pay = getattr(sistema, "payout", None)
+    if pay is None:                        # un registro senza `tutti` -> CIECO via `_prova`
+        return []
+    soglia = ora_ts - ORE_A_MANO_SENZA_CONFERMA * 3600
+    return [{**r, "ore_senza_conferma": int((ora_ts - r.get("ts", 0)) / 3600)}
+            for r in pay.tutti(stato="in_transito", limit=5000)
+            if int(r.get("ts", 0)) < soglia and _in_mano_a_una_persona(sistema, r)]
 
 
 def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, Any]]]:
@@ -206,23 +275,21 @@ def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, 
     pagherebbe l'host di soldi gia' resi all'ospite. READ-ONLY: qui si GRIDA, non si ripara.
     Chiave condivisa: payout/escrow/pendente sono TUTTI sul 'riferimento' (fase83:3641)."""
     pp = getattr(sistema, "pagamenti_pendenti", None)
-    if pp is None or not hasattr(pp, "info"):
+    if pp is None:                         # V2 (B1c): un archivio monco e' CIECO via `_prova`
         return {"payout_su_rimborsata": [], "escrow_su_rimborsata": []}
 
     def _stato_rimborso(rif: Any) -> Optional[str]:
-        # None se la prenotazione NON e' chiusa a sfavore host (o non si sa): niente allarme.
+        # None se la prenotazione NON e' chiusa a sfavore host: niente allarme. V2 (B1c,
+        # 11/12): un archivio che non risponde SOLLEVA (CIECO via `_prova`): prima l'errore
+        # diventava «non rimborsata», cioe' nessuna perdita, su ogni bonifico.
         if not (isinstance(rif, str) and rif):
             return None
-        try:
-            p = pp.info(rif)
-        except Exception:
-            return None
-        st = (p or {}).get("stato")
+        st = (pp.info(rif) or {}).get("stato")
         return st if st in _STATI_RIMBORSO else None
 
     payout_ko: List[Dict[str, Any]] = []
     pay = getattr(sistema, "payout", None)
-    if pay is not None and hasattr(pay, "tutti"):
+    if pay is not None:
         for stato in _STATI_PAYOUT_VERSO_HOST:
             # errore -> `_prova` lo registra come CIECO: qui tornare [] direbbe «nessun
             # bonifico verso l'host su prenotazione rimborsata», cioe' nessuna perdita.
@@ -234,7 +301,7 @@ def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, 
 
     escrow_ko: List[Dict[str, Any]] = []
     gar = getattr(sistema, "garanzia", None)
-    if gar is not None and (hasattr(gar, "aperte") or hasattr(gar, "aperte_scadute")):
+    if gar is not None:
         # SEGNALAZIONE IN ANTICIPO: TUTTI gli escrow 'in_garanzia' (rilascio passato O FUTURO)
         # su una prenotazione rimborsata sono un'incoerenza -> il flusso di rimborso ha lasciato
         # la garanzia aperta. La prevenzione (auto_rilascia salta_se) evita comunque di pagare
@@ -243,10 +310,10 @@ def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, 
         # NIENTE except: un errore qui tornava [] = «nessun escrow sta per pagare l'host di una
         # rimborsata», la bugia piu' costosa che il Guardiano possa dire. Lo isola `_prova`.
         if hasattr(gar, "aperte"):
-            aperte = gar.aperte(limit=2000)
+            aperte = gar.aperte(limit=TETTO_GARANZIE + 1)
         else:
-            aperte = gar.aperte_scadute(ora_ts=ora_ts, grazia_ore=0, limit=2000)
-        for g in aperte:
+            aperte = gar.aperte_scadute(ora_ts=ora_ts, grazia_ore=0, limit=TETTO_GARANZIE + 1)
+        for g in _al_tetto(aperte, TETTO_GARANZIE, "garanzie aperte"):
             sr = _stato_rimborso(g.get("prenotazione_id"))
             if sr:
                 # 'imminente' True se il rilascio e' gia' scattato (urgente); False se futuro (preavviso)
@@ -312,7 +379,7 @@ def _hold_fantasma(sistema: Any, ora_ts: int, grazia_ore: int) -> List[Dict[str,
     liberando le notti; qui si CONTANO perche' il guardiano gridi se ne restano)."""
     inv = getattr(sistema, "inventario", None)
     pp = getattr(sistema, "pagamenti_pendenti", None)
-    if inv is None or pp is None or not hasattr(inv, "orfani") or not hasattr(pp, "idem_keys"):
+    if inv is None or pp is None:          # V2 (B1c): un archivio monco e' CIECO via `_prova`
         return []
     # errore -> lo registra `_prova` come controllo CIECO, non come «nessuna stanza fantasma»
     return inv.orfani(pp.idem_keys(), ora_ts=ora_ts, grazia_sec=max(1, int(grazia_ore)) * 3600)
@@ -385,9 +452,11 @@ def _controversie_aperte(sistema: Any) -> List[Dict[str, Any]]:
     """Le controversie che aspettano l'arbitro: il bonifico all'host e' fermo finche' qualcuno
     non decide dal pannello admin. Non sono un guasto, ma senza una persona non si chiudono."""
     gar = getattr(sistema, "garanzia", None)
-    if gar is None or not hasattr(gar, "contestate"):
+    if gar is None:                           # V2 (B1c): un archivio monco e' CIECO via `_prova`
         return []
-    return gar.contestate(limit=500)          # errore -> `_prova` lo registra come CIECO
+    # errore -> `_prova` lo registra come CIECO; al tetto lo dice `_al_tetto` (V1)
+    return _al_tetto(gar.contestate(limit=TETTO_CONTROVERSIE + 1), TETTO_CONTROVERSIE,
+                     "controversie aperte")
 
 
 def scansiona(sistema: Any, *, ora: Any = None,
@@ -440,11 +509,15 @@ def scansiona(sistema: Any, *, ora: Any = None,
     pa = _prova(_payout_anomali, sistema, ora_ts, giorni_payout_fermo) or {}
     if pa.get("bonifico_fermo"):
         anomalie["bonifico_fermo"] = pa["bonifico_fermo"]
-    if pa.get("payout_orfano"):
-        anomalie["payout_orfano"] = pa["payout_orfano"]
+    po = _prova(_payout_orfani, sistema)
+    if po:
+        anomalie["payout_orfano"] = po
     iv = _prova(_payout_in_viaggio, sistema, ora_ts)
     if iv:
         anomalie["bonifico_in_viaggio_senza_esito"] = iv
+    am = _prova(_presi_a_mano_mai_confermati, sistema, ora_ts)
+    if am:
+        anomalie["bonifico_a_mano_mai_confermato"] = am
 
     sr = _prova(_soldi_su_rimborsata, sistema, ora_ts) or {}
     if sr.get("payout_su_rimborsata"):
@@ -507,6 +580,8 @@ _TITOLI = {
     "payout_orfano": "Bonifici dovuti a un host che non esiste piu'",
     "bonifico_in_viaggio_senza_esito": "Bonifici partiti verso l'host e mai arrivati in banca "
                                        "(fermi nel saldo Stripe dell'host o non seguiti)",
+    "bonifico_a_mano_mai_confermato": "Bonifici presi in carico A MANO e mai confermati «fatto "
+                                      "dalla banca»: l'host potrebbe non essere stato pagato",
     "payout_su_rimborsata": "Bonifico verso l'host per una prenotazione RIMBORSATA/annullata (perdita)",
     "escrow_su_rimborsata": "Escrow che sta per pagare l'host di una prenotazione RIMBORSATA (perdita)",
     "cambio_valuta_fermo": "Cambio valuta (OXR) fermo: la stima «≈ nella tua moneta» non si aggiorna",

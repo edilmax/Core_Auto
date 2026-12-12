@@ -456,7 +456,7 @@ CATENA_1 = Catena(
 )
 
 
-ANELLI_CATENA_2 = ("porta", "vede", "garanzia", "prende", "soldi", "doppio", "traccia")
+ANELLI_CATENA_2 = ("porta", "vede", "garanzia", "prende", "soldi", "doppio", "traccia", "chiude")
 
 
 class _StripeCheRifiuta(object):
@@ -656,6 +656,26 @@ def percorre_catena_2(b, BH, con_guasto=False):
               len(righe_gesto) == 1 and IP["X-Forwarded-For"] in righe_gesto[0],
               "righe scritte durante il gesto=%d, con azione e riferimento=%d"
               % (len(registro), len(righe_gesto)))
+
+        # -- chiude (B1c-3, 11/12): «Bonifico fatto dalla banca» lo porta a 'pagato', una volta ----
+        rotta_fatto = "/api/admin/payout/bonifico_fatto"
+        s_fs, c_fs = b.g("POST", rotta_fatto, corpo, ADMIN)
+        s_f, c_f = b.g("POST", rotta_fatto, corpo, BH)
+        s_f2, c_f2 = b.g("POST", rotta_fatto, corpo, BH)
+        c_f = c_f or {}
+        passo("chiude", "«Bonifico fatto dalla banca» senza il secondo fattore 403, col secondo fattore "
+                        "200 'pagato' con l'importo del registro; il bonifico passa a 'pagato', un "
+                        "secondo clic risponde 409 'non_in_viaggio', nessun tentativo Stripe nuovo e "
+                        "nessuna riga nuova nel giornale (non muove soldi)",
+              s_fs == 403 and (c_fs or {}).get("errore") == "bunker_richiesto"
+              and s_f == 200 and c_f.get("stato") == "pagato" and c_f.get("importo_cents") == netto
+              and b.sis.payout.stato_di(rif) == "pagato"
+              and s_f2 == 409 and (c_f2 or {}).get("errore") == "non_in_viaggio"
+              and stripe.per_rif.get(rif, 0) == tentati_prima and tipi(rif).count("payout_host") == 1,
+              "senza_bunker=%s/%s fatto=%s/%s/%s stato=%s secondo=%s/%s payout_host=%d"
+              % (s_fs, (c_fs or {}).get("errore"), s_f, c_f.get("stato"), c_f.get("importo_cents"),
+                 b.sis.payout.stato_di(rif), s_f2, (c_f2 or {}).get("errore"),
+                 tipi(rif).count("payout_host")))
     finally:
         b.sis.connect = connect_prima
         b.router.__dict__.pop("_garanzia_chiusa", None)
@@ -666,11 +686,12 @@ def percorre_catena_2(b, BH, con_guasto=False):
 
 CATENA_2 = Catena(
     voce="Scheda audit: Lo pago io a mano",
-    rotte=("/api/admin/payout/pagato_a_mano",),
+    rotte=("/api/admin/payout/pagato_a_mano", "/api/admin/payout/bonifico_fatto"),
     anelli=ANELLI_CATENA_2,
     bottone="premo «Lo pago io a mano» nella scheda audit di una prenotazione col bonifico 'maturato' "
             "(Stripe l'ha rifiutato): la rotta prende in carico il bonifico all'host, lo toglie da ogni giro "
-            "automatico e dice di farlo dalla banca; la scheda rilegge 'in_transito' e il bottone sparisce",
+            "automatico e dice di farlo dalla banca; la scheda rilegge 'in_transito' e il bottone sparisce. "
+            "Fatto il bonifico, premo «Bonifico fatto dalla banca» (B1c-3): il bonifico passa a 'pagato'",
     soldi="muove il bonifico all'host, al centesimo: l'importo e' quello del registro dei bonifici dopo le "
           "stesse guardie del bonifico automatico, mai quello del browser. Si paga UNA volta: se il giro "
           "orario o lo sblocco della verifica lo ripagassero con Stripe, l'host prenderebbe due volte gli "
@@ -1595,6 +1616,7 @@ BOTTONI = {
     "#btnRimborsiDovuti": "/api/admin/rimborsi_dovuti",
     "eseguiRimborsoDovuto()": "/api/admin/rimborsa_dovuto",
     "pagoAMano()": "/api/admin/payout/pagato_a_mano",   # R1 (21/10): dentro la scheda audit
+    "bonificoFatto()": "/api/admin/payout/bonifico_fatto",   # B1c-3 (11/12): stessa scheda, dopo
     "#btnControversie": "/api/admin/controversie",
     "vediChat()": "/api/admin/messaggi",
     "risolviCtr()": "/api/admin/controversia/risolvi",
