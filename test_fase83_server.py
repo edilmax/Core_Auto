@@ -19104,6 +19104,39 @@ class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
                                    "payout": ""})
         self.assertTrue(any("DOPPIO" in x for x in gridi), gridi)
 
+    def _confronto_bonifici(self, balance):
+        """La riconciliazione notturna (fase182) sul libro VERO di questo banco, con uno Stripe
+        finto che ha solo le righe di saldo date."""
+        import fase182_riconciliazione
+        from test_riconciliazione import _StripeFinto
+        rep = fase182_riconciliazione.riconcilia(self.sis.finanza, "sk_test", giorni=30,
+                                                 fetch=_StripeFinto(balance=balance))
+        return rep["confronti"]
+
+    def test_f4_il_ripagamento_dalla_banca_non_e_un_bonifico_stripe(self):
+        """(f4) 13/12: «Lo pago io a mano» scrive nel libro un `payout_host` (fase83
+        `_bonifico_a_mano`, dal 22/10), ma quei soldi partono dalla banca e su Stripe non c'e'
+        nessun bonifico. La riconciliazione li contava fra i bonifici Stripe: delta falso ogni
+        notte, e un falso allarme insegna a ignorare quelli veri (ferrea 10)."""
+        _rif, netto, _tr, s, c = self._tornato_e_premuto()
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        conf = self._confronto_bonifici([
+            {"id": "txn_1", "reporting_category": "transfer", "currency": "eur", "amount": -netto},
+            {"id": "txn_2", "reporting_category": "transfer_reversal", "currency": "eur",
+             "amount": netto}])
+        self.assertEqual(conf["transfer"]["delta"], {"EUR": 0}, conf)
+        self.assertEqual(conf["storni_bonifici"]["delta"], {"EUR": 0}, conf)
+
+    def test_f4_un_bonifico_stripe_che_stripe_non_ha_grida_ancora(self):
+        """L'altra direzione: il bonifico partito DA STRIPE resta nel confronto. Se Stripe non lo
+        ha, la differenza e' quel bonifico (uno solo: il ripagamento dalla banca non conta)."""
+        _rif, netto, _tr, s, c = self._tornato_e_premuto()
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        conf = self._confronto_bonifici([
+            {"id": "txn_2", "reporting_category": "transfer_reversal", "currency": "eur",
+             "amount": netto}])
+        self.assertEqual(conf["transfer"]["delta"], {"EUR": -netto}, conf)
+
     def test_un_altro_bonifico_tornato_non_copre_il_ritorno_che_manca(self):
         """silent-failure-hunter del 13/12: con due bonifici tornati indietro tutti e due Stripe ne
         mostra uno (fase101 `bonifico_di`, il primo). Se e' il doppio mai scritto nel libro, il
