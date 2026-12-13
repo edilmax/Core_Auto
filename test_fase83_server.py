@@ -18867,6 +18867,36 @@ class TestF_UnBonificoTornatoIndietroSiScriveNelLibro(_BancoDeiBonifici):
         self.assertEqual(self._cassa(), self.cassa_prima)
         self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
 
+    def test_un_avviso_incompleto_non_tocca_niente_e_non_grida(self):
+        """Mutazione della CI sulla PR #392 (13/12): i quattro `and` del controllo d'ingresso di
+        `_bonifico_tornato` resistevano a `or`. Un avviso senza riferimento, senza bonifico o
+        senza niente di tornato si lascia stare: niente nel libro, il bonifico resta in viaggio,
+        e nessun allarme (un falso allarme insegna a ignorare quelli veri, ferrea 10)."""
+        rif, netto, tr = self._partito()
+        casi = {"senza riferimento": dict(tr, metadata={}, amount_reversed=netto),
+                "riferimento vuoto": dict(tr, metadata={"riferimento": ""}, amount_reversed=netto),
+                "senza bonifico": dict(tr, id=None, amount_reversed=netto),
+                "bonifico non testo": dict(tr, id=12345, amount_reversed=netto),
+                "niente tornato": dict(tr, amount_reversed=0)}
+        for nome, obj in casi.items():
+            with self.subTest(nome), mock.patch.object(fase83_server.logger, "error") as err:
+                self.assertEqual(self.r._bonifico_tornato(obj), "")
+                self.assertEqual(err.call_args_list, [])
+                self.assertEqual(self._tornati(rif), [])
+                self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_lo_stesso_totale_arrivato_di_nuovo_non_scrive_e_non_fa_riprovare(self):
+        """Mutazione (`>` -> `>=`): lo stesso avviso rimandato arriva fin qui quando l'archivio
+        degli avvisi non l'ha registrato (fase204 in errore: «evento NON registrato»). Il totale
+        e' gia' scritto: si risponde «fatto» senza scrivere e senza un secondo allarme."""
+        rif, netto, tr = self._partito()
+        obj = dict(tr, amount_reversed=netto)
+        self.assertEqual(self.r._bonifico_tornato(obj), "")
+        with mock.patch.object(fase83_server.logger, "error") as err:
+            self.assertEqual(self.r._bonifico_tornato(obj), "")
+        self.assertEqual([c for c in err.call_args_list if "TORNATO INDIETRO" in c.args[0]], [])
+        self.assertEqual(self._tornati(rif), [netto])
+
 
 if __name__ == "__main__":
     unittest.main()
