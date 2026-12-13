@@ -18711,5 +18711,135 @@ class TestUnPreventivoDaUnaSolaPaginaDiPagamento(_OraVeraPerIlPreventivo, unitte
             self.assertIn(atteso, self.effetti, "%r" % (self.effetti,))
 
 
+class TestF_UnBonificoTornatoIndietroSiScriveNelLibro(_BancoDeiBonifici):
+    """(f) (13/12). Contestazione PERSA dopo il bonifico: la decisione del fondatore del 22/11 e'
+    riprendere i soldi dall'host stornando il bonifico su Stripe (connect/disputes: «If you lose,
+    reverse the transfer»; lo dice il registro del CHARGEBACK chiuso). Lo storno riporta i soldi
+    nel saldo della piattaforma, anche in parte (docs.stripe.com/connect/separate-charges-and-
+    transfers, letta il 13/12/2026). Il nostro libro non lo scriveva: restava «host pagato» e la
+    cassa della piattaforma senza quei soldi (fase177 `saldi`), e un bonifico ancora
+    'in_transito' gridava «STORNATO» ogni ora per sempre. Il DAC7 no: il suo netto e' incasso
+    meno commissione, non il bonifico (fase177 `aggrega_dac7`, misurato qui il 13/12); se una
+    contestazione persa debba cambiarlo lo dice il commercialista. L'avviso e'
+    `transfer.reversed`: porta il bonifico con `amount_reversed`, il totale stornato fino a
+    quel momento (docs.stripe.com/api/transfers/object)."""
+
+    def _storno(self, tr, stornati):
+        from test_movimenti_giornale import WHSEC as _wh
+        from fase87_stripe_webhook import firma_di_test
+        oggetto = dict(tr, amount_reversed=stornati, reversed=stornati >= tr["amount"])
+        pl = json.dumps({"id": "evt_%s_%d" % (tr["id"], stornati), "type": "transfer.reversed",
+                         "data": {"object": oggetto}})
+        return self.r.gestisci("POST", "/api/payments/webhook", {}, pl,
+                               {"Stripe-Signature": firma_di_test(pl, _wh, int(time.time()))})
+
+    def _partito(self):
+        stripe = _StripeDeiBonifici(None, True)
+        rif, netto = self._bonifico_con(stripe)
+        self.r._trasferisci_all_host(rif, netto)
+        if not (self.sis.payout.stato_di(rif) == "in_transito" and len(stripe.bonifici) == 1
+                and self._tipi(rif).count("payout_host") == 1):
+            self.fail("premessa: un bonifico Connect partito, nel libro una volta")
+        self.cassa_prima = self._cassa()
+        return rif, netto, stripe.bonifici[0]
+
+    def _tornati(self, rif):
+        return [m["importo_cents"] for m in self.sis.finanza.movimenti(rif)
+                if m["tipo"] == "bonifico_tornato"]
+
+    def _cassa(self):
+        return self.sis.finanza.saldi().get("cassa_piattaforma", 0)
+
+    def test_tornato_tutto_si_scrive_una_volta_e_il_bonifico_si_ferma(self):
+        rif, netto, tr = self._partito()
+        with mock.patch.object(fase83_server.logger, "error") as err:
+            s, c = self._storno(tr, netto)
+        self.assertEqual(s, 200, c)
+        self.assertEqual(self._tornati(rif), [netto])
+        self.assertEqual(self._cassa(), self.cassa_prima + netto, "i soldi tornati sono in cassa")
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto",
+                         "un bonifico tornato non e' piu' in viaggio: decide una persona")
+        righe = [x.args[0] % x.args[1:] for x in err.call_args_list]
+        miei = [x for x in righe if "TORNATO INDIETRO" in x
+                and fase83_server._rif_per_registro(rif) in x]
+        self.assertEqual(len(miei), 1, righe)
+        self.assertEqual(self._storno(tr, netto)[0], 200)          # Stripe lo rimanda
+        self.assertEqual(self._tornati(rif), [netto], "un avviso ripetuto non raddoppia")
+        self.assertTrue(self.sis.finanza.verifica_catena()["ok"])
+
+    def test_tornato_a_rate_si_scrive_la_differenza(self):
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, 30)[0], 200)
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        self.assertEqual(self._tornati(rif), [30, netto - 30])
+        self.assertEqual(self._cassa(), self.cassa_prima + netto)
+
+    def test_rate_arrivate_al_contrario_non_contano_due_volte(self):
+        """Stripe non promette l'ordine degli avvisi: il totale piu' alto arrivato prima basta."""
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        self.assertEqual(self._storno(tr, 30)[0], 200)
+        self.assertEqual(self._tornati(rif), [netto])
+        self.assertEqual(self._cassa(), self.cassa_prima + netto)
+
+    def test_due_rate_nello_stesso_istante_non_contano_troppo(self):
+        """/code-review del 13/12: due avvisi dello stesso bonifico gestiti insieme leggevano
+        tutti e due «gia' scritto 0» e il libro contava 30 + tutto. Il primo che legge aspetta il
+        secondo (barriera): senza lucchetto leggono insieme, col lucchetto la barriera scade."""
+        import threading
+        rif, netto, tr = self._partito()
+        vero, barriera = self.sis.finanza.movimenti, threading.Barrier(2, timeout=2)
+
+        def lento(r):
+            righe = vero(r)                  # prima si legge, POI si aspetta l'altro
+            try:
+                barriera.wait()
+            except threading.BrokenBarrierError:
+                pass
+            return righe
+        with mock.patch.object(self.sis.finanza, "movimenti", side_effect=lento):
+            fili = [threading.Thread(target=self.r._bonifico_tornato,
+                                     args=(dict(tr, amount_reversed=n),)) for n in (30, netto)]
+            for f in fili:
+                f.start()
+            for f in fili:
+                f.join(10)
+        self.assertEqual(sum(self._tornati(rif)), netto, self._tornati(rif))
+
+    def test_libro_che_non_scrive_fa_riprovare_stripe(self):
+        """Un 2xx e' «gestito, non rimandarlo»: con la riga non scritta lo storno andrebbe perso."""
+        rif, netto, tr = self._partito()
+        with mock.patch.object(self.sis.finanza, "movimento", return_value=None):
+            s, c = self._storno(tr, netto)
+        self.assertEqual(s, 503, c)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito", "niente a meta'")
+        s, c = self._storno(tr, netto)                     # Stripe riprova
+        self.assertEqual(s, 200, c)
+        self.assertEqual(self._tornati(rif), [netto])
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
+
+    def test_gia_arrivato_in_banca_e_poi_tornato(self):
+        """Il caso solito: la contestazione arriva settimane dopo, il bonifico e' 'pagato'."""
+        rif, netto, tr = self._partito()
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "pagato"), "premessa")
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        self.assertEqual(self._tornati(rif), [netto])
+        self.assertEqual(self._cassa(), self.cassa_prima + netto)
+        self.assertEqual(self.sis.payout.stato_di(rif), "pagato", "la storia non si riscrive")
+
+    def test_lo_storno_di_un_bonifico_che_il_libro_non_conosce_non_tocca_il_libro(self):
+        """Il rimedio di CR2b a un doppio di Stripe e' stornare quello IN PIU', che nel libro non
+        c'e' (un esito sconosciuto non scrive righe): il reddito dell'host resta quello vero."""
+        rif, netto, tr = self._partito()
+        with mock.patch.object(fase83_server.logger, "error") as err:
+            self.assertEqual(self._storno(dict(tr, id="tr_in_piu"), netto)[0], 200)
+        # /code-review del 13/12: se invece il libro ha perso la partenza, nessun altro lo dice
+        self.assertEqual(1, len([c for c in err.call_args_list
+                                 if "tornato_non_nel_libro" in c.args[0]]), err.call_args_list)
+        self.assertEqual(self._tornati(rif), [])
+        self.assertEqual(self._cassa(), self.cassa_prima)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+
 if __name__ == "__main__":
     unittest.main()

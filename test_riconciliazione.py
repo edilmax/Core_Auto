@@ -544,6 +544,40 @@ class TestDoppiPagamentiSuOgniSequenza(unittest.TestCase):
         proprieta()
 
 
+class TestF_UnBonificoTornatoIndietroSiConfrontaConStripe(unittest.TestCase):
+    """(f) (13/12). Un bonifico all'host stornato su Stripe (contestazione persa, decisione del
+    22/11) riporta i soldi nel nostro saldo con la categoria `transfer_reversal` (docs.stripe.com/
+    reports/reporting-categories, letta il 13/12/2026): il confronto guardava charge, refund,
+    transfer e dispute, quindi uno storno che il libro non ha scritto passava per «tutto quadra»."""
+
+    setUp = TestRiconciliazione.setUp
+    tearDown = TestRiconciliazione.tearDown
+    _ric = TestRiconciliazione._ric
+
+    def _bonifico(self, tornato):
+        self.fc.movimento(tipo="payout_host", riferimento="R1", soggetto="host:h",
+                          importo_cents=17800, valuta="EUR", causale="bonifico Connect tr_1 all'host")
+        if tornato and self.fc.movimento(
+                tipo="bonifico_tornato", riferimento="R1", soggetto="host:h", importo_cents=17800,
+                valuta="EUR", causale="storno", evento_id="bonifico_tornato:tr_1:17800") is None:
+            self.fail("premessa: il libro deve saper scrivere un bonifico tornato indietro")
+        return _StripeFinto(balance=[
+            {"id": "txn_1", "reporting_category": "transfer", "currency": "eur", "amount": -17800},
+            {"id": "txn_2", "reporting_category": "transfer_reversal", "currency": "eur",
+             "amount": 17800}])
+
+    def test_uno_storno_che_il_libro_non_ha_non_quadra(self):
+        rep = self._ric(self._bonifico(tornato=False))
+        self.assertIs(rep["ok"], False, "17800 tornati su Stripe e il libro muto: %r" % (rep,))
+        self.assertEqual({"EUR": 17800}, rep["confronti"].get("storni_bonifici", {}).get("delta"),
+                         rep["confronti"])
+
+    def test_uno_storno_scritto_nel_libro_quadra(self):
+        rep = self._ric(self._bonifico(tornato=True))
+        self.assertIs(rep["ok"], True, rep)
+        self.assertEqual({"EUR": 0}, rep["confronti"]["storni_bonifici"]["delta"])
+
+
 class TestEndpointRiconciliazione(unittest.TestCase):
     def setUp(self):
         d = self.dir = tempfile.mkdtemp()
