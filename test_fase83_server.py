@@ -4520,9 +4520,10 @@ class TestUnBonificoTrattenutoNonPartePiu(_BancoDeiSoldiDelServer):
                       {"X-Admin-Key": "ak"})
 
     def test_138a_LO_PAGO_IO_A_MANO_su_un_trattenuto_non_prende_in_carico(self):
-        # GML compito 40: «il pulsante paga SEMPRE un 'trattenuto'». Il pulsante pretende un
-        # bonifico 'maturato' PRIMA di chiamare il bonifico (`_admin_pagato_a_mano`, sotto
-        # `_BONIFICI_LOCK`): questa prova lo tiene fermo li'.
+        # GML compito 40: «il pulsante paga SEMPRE un 'trattenuto'». Dal 13/12 (f2) il pulsante
+        # accetta un 'trattenuto' solo se Stripe ha tornato indietro TUTTO il suo bonifico e la
+        # banca dell'ospite non ha contestato (`_bonifico_a_mano`, sotto `_BONIFICI_LOCK`): qui
+        # Stripe non ne ha uno tornato, e il bonifico resta fermo con 'trattenuto_non_stornato'.
         self.connect.bonifico_di = lambda acct, rif: {"ok": True, "bonifico": None}
         rif = self._rilasciata_e_ferma("casa-t3", "pi_t3")
         s, c = self.contestazione("pi_t3", dp="dp_t3")
@@ -4530,8 +4531,7 @@ class TestUnBonificoTrattenutoNonPartePiu(_BancoDeiSoldiDelServer):
         _deve(self.sis.payout.stato_di(rif) == "trattenuto",
               "PREMESSA: il chargeback doveva trattenere il bonifico", self.sis.payout.stato_di(rif))
         s, c = self._a_mano(rif)
-        self.assertEqual((409, "non_da_pagare", "trattenuto"),
-                         (s, (c or {}).get("errore"), (c or {}).get("stato")),
+        self.assertEqual((409, "trattenuto_non_stornato"), (s, (c or {}).get("errore")),
                          "«LO PAGO IO A MANO» HA PRESO IN CARICO UN BONIFICO TRATTENUTO PER "
                          "CONTESTAZIONE: %s %r" % (s, c))
         self.assertEqual("trattenuto", self.sis.payout.stato_di(rif))
@@ -18839,6 +18839,153 @@ class TestF_UnBonificoTornatoIndietroSiScriveNelLibro(_BancoDeiBonifici):
         self.assertEqual(self._tornati(rif), [])
         self.assertEqual(self._cassa(), self.cassa_prima)
         self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+
+class _LaBancaDellOspite:
+    """Lo Stripe dei pagamenti, solo per la domanda «la banca dell'ospite ha contestato?»
+    (fase85 `contestazione_di`): risponde l'esito dato e ricorda chi ha chiesto."""
+
+    def __init__(self, esito):
+        self.esito, self.chiesti = esito, []
+
+    def contestazione_di(self, pi):
+        self.chiesti.append(pi)
+        return dict(self.esito)
+
+
+class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
+    """(f2) (13/12). Un bonifico all'host che Stripe ha tornato indietro TUTTO non si pagava piu'
+    da nessuna strada: dopo (f) e' 'trattenuto', che nessun giro paga, e «Lo pago io a mano»
+    rispondeva «non_da_pagare» ('trattenuto') o «gia_su_stripe» (col bonifico ancora 'maturato'),
+    col testo FALSO «lo registra il giro orario». Se una persona decide che va ripagato (lo storno
+    era un errore, o il rimedio a un doppio), adesso lo prende in carico a mano e il libro scrive il
+    secondo bonifico. MAI se la banca dell'ospite ha contestato il pagamento: dopo una
+    contestazione persa lo storno e' la decisione del fondatore del 22/11 (riprendere i soldi
+    dall'host), e ripagare e' una perdita. Lo si chiede a Stripe (fase85 `contestazione_di`, campo
+    `disputed` dell'addebito) e non al nostro database: una contestazione arrivata col bonifico gia'
+    partito non scrive niente di durevole (`_contestazione_carta`). «Non lo so» ferma come «si'»."""
+
+    _storno = TestF_UnBonificoTornatoIndietroSiScriveNelLibro._storno
+    _partito = TestF_UnBonificoTornatoIndietroSiScriveNelLibro._partito
+    _cassa = TestF_UnBonificoTornatoIndietroSiScriveNelLibro._cassa
+
+    def _stornato_su_stripe(self, tr, netto):
+        """Stripe riletto dal pulsante: il suo unico bonifico e' tornato indietro TUTTO."""
+        return mock.patch.object(self.sis.connect, "bonifico_di", return_value={
+            "ok": True, "bonifico": {"id": tr["id"], "importo_cents": netto, "valuta": "eur",
+                                     "stornato": True, "stornato_tutto": True}})
+
+    def _premo(self, rif, banca, pi="pi_TEST"):
+        self.assertTrue(self.sis.garanzia.conferma_ospite(rif).get("ok"), "premessa: soggiorno ok")
+        with mock.patch("fase162_pagamenti_pendenti.pagamento_tenuto", return_value=pi), \
+                mock.patch.object(self.sis, "stripe", banca, create=True):
+            return self.g("POST", "/api/admin/payout/pagato_a_mano", {"riferimento": rif},
+                          {"X-Admin-Key": "ak"})
+
+    def _payout_host(self, rif):
+        return [m["importo_cents"] for m in self.sis.finanza.movimenti(rif)
+                if m["tipo"] == "payout_host"]
+
+    def test_tornato_tutto_e_trattenuto_si_ripaga_a_mano_e_il_libro_lo_scrive(self):
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto", "premessa: (f)")
+        banca = _LaBancaDellOspite({"ok": True, "contestato": False, "motivo": ""})
+        with self._stornato_su_stripe(tr, netto):
+            s, c = self._premo(rif, banca)
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        self.assertEqual(c.get("importo_cents"), netto)
+        self.assertEqual(banca.chiesti, ["pi_TEST"], "la banca dell'ospite e' stata chiesta")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+        self.assertEqual(self._payout_host(rif), [netto, netto],
+                         "il secondo bonifico (a mano) manca nel libro: lo nasconde il primo")
+        self.assertEqual(self._cassa(), self.cassa_prima, "i soldi tornati sono usciti di nuovo")
+        self.assertTrue(self.sis.finanza.verifica_catena()["ok"])
+
+    def test_tornato_tutto_col_bonifico_ancora_maturato_non_e_gia_su_stripe(self):
+        """Esito sconosciuto partito davvero (resta 'maturato') e poi stornato tutto su Stripe: il
+        pulsante diceva «gia_su_stripe, lo registra il giro orario», e il giro orario non lo fa."""
+        stripe = _StripeDeiBonifici(TimeoutError("The read operation timed out"),
+                                    ricorda_chiavi=True, letture_rotte=(2,))
+        rif, netto = self._bonifico_con(stripe)
+        self.r._trasferisci_all_host(rif, netto)
+        self.assertEqual((len(stripe.bonifici), self.sis.payout.stato_di(rif)), (1, "maturato"),
+                         "premessa: partito su Stripe, risposta persa")
+        tr = stripe.bonifici[0]
+        banca = _LaBancaDellOspite({"ok": True, "contestato": False, "motivo": ""})
+        with self._stornato_su_stripe(tr, netto):
+            s, c = self._premo(rif, banca)
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def _la_banca_ferma(self, esito, codice):
+        """Un banco per esito: un secondo bonifico finto avrebbe lo stesso id del primo, e
+        l'archivio degli avvisi (fase204) scarterebbe il suo storno come un doppione."""
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        with self._stornato_su_stripe(tr, netto):
+            s, c = self._premo(rif, _LaBancaDellOspite(esito))
+        self.assertEqual((s, c.get("errore")), (409, codice), c)
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
+        self.assertEqual(self._payout_host(rif), [netto])
+
+    def test_con_la_contestazione_della_banca_non_si_ripaga_mai(self):
+        self._la_banca_ferma({"ok": True, "contestato": True, "motivo": ""}, "contestazione_banca")
+
+    def test_se_stripe_non_sa_dire_della_contestazione_non_si_ripaga(self):
+        self._la_banca_ferma({"ok": False, "contestato": False, "motivo": "rete"},
+                             "verifica_contestazione")
+
+    def test_senza_il_pagamento_dell_ospite_non_si_sa_e_non_si_ripaga(self):
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        banca = _LaBancaDellOspite({"ok": True, "contestato": False, "motivo": ""})
+        with self._stornato_su_stripe(tr, netto):
+            s, c = self._premo(rif, banca, pi="")
+        self.assertEqual((s, c.get("errore")), (409, "verifica_contestazione"), c)
+        self.assertEqual(banca.chiesti, [])
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
+
+    def test_un_corpo_illeggibile_si_dice_e_non_si_ripaga(self):
+        """F17: il corpo salvato si legge con `_leggi_corpo`, che lo dice nel registro. Illeggibile
+        = non si sa quale pagamento chiedere alla banca: non si ripaga, e non si va in 500.
+        Un corpo rotto lo ferma gia' prima la guardia dell'incasso: questo ramo e' la seconda
+        difesa, e il corpo si rompe SOLO qui per provarlo da solo (D19)."""
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        self.assertTrue(self.sis.garanzia.conferma_ospite(rif).get("ok"), "premessa: soggiorno ok")
+        banca = _LaBancaDellOspite({"ok": True, "contestato": False, "motivo": ""})
+        vero = fase83_server._leggi_corpo
+
+        def _rotto_solo_qui(rec, punto):
+            if punto == "ripagare_dopo_lo_storno":
+                return vero({"riferimento": rif, "corpo_json": "{rotto"}, punto)
+            return vero(rec, punto)
+        with self._stornato_su_stripe(tr, netto), \
+                mock.patch.object(self.sis, "stripe", banca, create=True), \
+                mock.patch.object(fase83_server, "_leggi_corpo", _rotto_solo_qui), \
+                self.assertLogs("core_auto.server", "WARNING") as log:
+            s, c = self.g("POST", "/api/admin/payout/pagato_a_mano", {"riferimento": rif},
+                          {"X-Admin-Key": "ak"})
+        self.assertEqual((s, c.get("errore")), (409, "verifica_contestazione"), c)
+        self.assertTrue(any("corpo_illeggibile" in r and "ripagare_dopo_lo_storno" in r
+                            for r in log.output), log.output)
+        self.assertEqual(banca.chiesti, [])
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
+        self.assertEqual(self._payout_host(rif), [netto])
+
+    def test_un_trattenuto_senza_storno_su_stripe_resta_fermo(self):
+        """Trattenuto da una contestazione PRIMA del bonifico (o dal DAC7): Stripe non ha nessun
+        bonifico. Non c'e' niente di tornato da ripagare: decide la strada della contestazione."""
+        stripe = _StripeDeiBonifici(None, True)
+        rif, netto = self._bonifico_con(stripe)
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "trattenuto"), "premessa")
+        banca = _LaBancaDellOspite({"ok": True, "contestato": False, "motivo": ""})
+        s, c = self._premo(rif, banca)
+        self.assertEqual((s, c.get("errore")), (409, "trattenuto_non_stornato"), c)
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
+        self.assertEqual(stripe.bonifici, [])
+        self.assertEqual(self._payout_host(rif), [])
 
 
 if __name__ == "__main__":
