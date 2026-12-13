@@ -6569,9 +6569,10 @@ class RouterHTTP:
             return 404, {"errore": "bonifico_non_letto", "riferimento": rif}   # mai «gia' chiuso»
         if riga["stato"] != "in_transito":
             return 409, {"errore": "non_in_viaggio", "stato": riga["stato"], "riferimento": rif}
-        # La stessa regola dell'allarme delle 2 ore (fase186): con un conto Stripe si chiude a
-        # mano solo dopo un rifiuto certo di Stripe, o un bonifico Connect che ha perso la sua
-        # riga e che Stripe non mostra ancora diventerebbe 'pagato' (/code-review, 11/12).
+        # La stessa regola dell'allarme delle 2 ore (fase186): si chiude a mano solo un bonifico
+        # che una persona ha preso a mano (CR2, 12/12: il segno `a_mano` del registro). Un
+        # bonifico Connect che ha perso la sua riga e che Stripe non mostra ancora, anche dopo
+        # un rifiuto, diventerebbe 'pagato' (/code-review, 11/12).
         # Un giornale o un registro che non si leggono -> 500 dal router, e lo stato non cambia.
         from fase186_guardiano import _in_mano_a_una_persona
         if not _in_mano_a_una_persona(self._sys, riga):
@@ -9044,7 +9045,9 @@ class RouterHTTP:
                              "RIFIUTATO con certezza: non pagarlo a mano, lo paga il giro orario "
                              "con la chiave anti-doppio di Stripe", _rif_per_registro(rif))
                 return "nessun_rifiuto_certo"
-        if pd is None or pd.aggiorna_stato(rif, "in_transito") is not True:
+        # CR2 (12/12): «a mano» si scrive nel registro con lo stato, nella stessa scrittura: il
+        # guardiano e il pulsante «Bonifico fatto dalla banca» lo leggono li', non dal giornale
+        if pd is None or pd.aggiorna_stato(rif, "in_transito", a_mano=True) is not True:
             logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | il registro dei bonifici "
                          "non si aggiorna: non pagarlo a mano", _rif_per_registro(rif))
             return "registro_non_aggiornato"

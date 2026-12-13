@@ -925,7 +925,9 @@ class TestContrattoPayoutFase131(BaseContratto, unittest.TestCase):
                    "minori INTEGER NOT NULL", "valuta TEXT NOT NULL",
                    "stato TEXT NOT NULL", "ts INTEGER NOT NULL",
                    # FB1 (11/11): la ritenuta gia' tolta da questo bonifico
-                   "ritenuta_cents INTEGER NOT NULL"),
+                   "ritenuta_cents INTEGER NOT NULL",
+                   # CR2 (12/12): preso a mano da una persona, scritto con lo stato
+                   "a_mano INTEGER NOT NULL"),
     }
     INDICI = {"ix_payout_host": "CREATE INDEX ix_payout_host ON payout(host_id)"}
     UNICI = {"payout": ("pk(prenotazione_id)",)}

@@ -9873,6 +9873,35 @@ class TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto(_BancoDeiBonifici):
         self.assertEqual((codice, risposta.get("errore")), (409, "bonifico_stripe"), risposta)
         self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
 
+    def test_CR2_un_Connect_partito_dopo_un_rifiuto_non_si_chiude_a_mano(self):
+        """CR2 (/code-review dell'11/12): Stripe aveva rifiutato una volta (riga
+        'payout_manuale'), poi il giro orario l'ha pagato con Connect e la riga del bonifico si
+        e' persa; Stripe non lo mostra ancora (RV1). Prima il pulsante lo segnava 'pagato' e B1
+        smetteva di seguirlo. Nessuno l'ha preso a mano: non si chiude a mano."""
+        stripe = _StripeDeiBonifici(None, ricorda_chiavi=True)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.assertIsNotNone(self.sis.finanza.movimento(
+            tipo="payout_manuale", riferimento=rif, soggetto="host:h", importo_cents=netto,
+            valuta="EUR", causale="transfer Connect RIFIUTATO da Stripe", evento_id=None),
+            "premessa: la riga del rifiuto non e' stata scritta")
+        vero = self.r._giornale
+
+        def _giornale_che_perde_il_bonifico(**k):
+            if k.get("tipo") == "payout_host":
+                return None
+            return vero(**k)
+        with mock.patch.object(self.r, "_giornale", _giornale_che_perde_il_bonifico):
+            self.r._trasferisci_all_host(rif, netto)
+        self.assertEqual(len(stripe.bonifici), 1, "premessa: il bonifico e' su Stripe")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito", "premessa")
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": True, "bonifico": None}):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "bonifico_stripe"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito",
+                         "un bonifico Connect e' stato segnato pagato a mano")
+
     def test_B1c3_il_bonifico_di_un_host_che_non_c_e_piu_non_si_chiude_a_mano(self):
         """CR3 (/code-review dell'11/12, riparato il 12/12): `info_host` risponde None per un
         host che non esiste piu', e «nessun conto Stripe» lo faceva credere in mano a una
@@ -9903,6 +9932,8 @@ class TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto(_BancoDeiBonifici):
             codice, _ = self._lo_pago_io_a_mano(rif)
         self.assertEqual(codice, 200, "premessa")
         self.assertNotIn("payout_host", self._tipi(rif), "premessa: la riga manca")
+        self.assertIs(self.sis.payout.info(rif).get("a_mano"), True,
+                      "CR2: «preso a mano» deve stare nel registro dei bonifici, con lo stato")
         codice, risposta = self._fatto(rif)
         self.assertEqual(codice, 200, risposta)
         self.assertEqual(self.sis.payout.stato_di(rif), "pagato")

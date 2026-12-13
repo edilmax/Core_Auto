@@ -675,12 +675,12 @@ class TestPayoutDashboardRamiDErrore(unittest.TestCase):
             self.assertIsNone(self.p.info(cattivo), repr(cattivo))
         self.assertIsNone(self.p.info("MAI"))
         self.p.registra_maturato("P1", "h1", 7000, "EUR")
-        self.fab.rompi("minori, valuta, stato FROM payout WHERE prenotazione_id")
+        self.fab.rompi("minori, valuta, stato, a_mano FROM payout WHERE prenotazione_id")
         self.assertIsNone(self.p.info("P1"))
         self.fab.sana()
         self.assertEqual(self.p.info("P1"), {"prenotazione_id": "P1", "host_id": "h1",
                                              "minori": 7000, "valuta": "EUR",
-                                             "stato": "maturato"})
+                                             "stato": "maturato", "a_mano": False})
 
     def test_elenca_senza_filtri_e_con_host_non_valido_e_db_rotto(self):
         self.p.registra_maturato("P1", "h1", 100, "EUR")
@@ -701,7 +701,7 @@ class TestPayoutDashboardRamiDErrore(unittest.TestCase):
         self.p.registra_maturato("P1", "h1", 100, "EUR")
         self.assertEqual(len(self.p.tutti(stato="maturato")), 1)
         self.assertEqual(len(self.p.tutti(limit=99999)), 1)   # limit fuori banda -> default
-        self.fab.rompi("stato, ts FROM payout ORDER BY")
+        self.fab.rompi("stato, ts, a_mano FROM payout ORDER BY")
         # V1 del B1c (11/12): prima pretendeva [], cioe' «nessun bonifico» su un DB guasto
         with self.assertRaises(sqlite3.OperationalError):
             self.p.tutti()
