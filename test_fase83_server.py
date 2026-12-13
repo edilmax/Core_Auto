@@ -9965,6 +9965,33 @@ class TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto(_BancoDeiBonifici):
         self.assertEqual(self.sis.payout.stato_di(rif), "in_transito",
                          "un rifiuto ha cambiato lo stato del bonifico")
 
+    def test_CR2b_un_Connect_arrivato_in_banca_non_e_un_doppio(self):
+        """Giudice del diff della #391 (13/12, riga sopravvissuta `and` -> `or`): il «doppio» si
+        cerca solo su un bonifico preso A MANO e gia' 'pagato'. Uno pagato da Stripe e arrivato in
+        banca, con Stripe che lo mostra, e' il caso normale: «non in viaggio», mai un allarme."""
+        stripe = _StripeDeiBonifici(None, ricorda_chiavi=True)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.r._trasferisci_all_host(rif, netto)
+        self.assertEqual(len(stripe.bonifici), 1, "premessa: il bonifico e' su Stripe")
+        self.assertIs(self.sis.payout.aggiorna_stato(rif, "pagato"), True, "premessa: in banca")
+        with mock.patch.object(fase83_server.logger, "error") as err:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore"), risposta.get("stato")),
+                         (409, "non_in_viaggio", "pagato"), risposta)
+        self.assertEqual([c for c in err.call_args_list if "DOPPIO" in c.args[0]], [])
+
+    def test_CR2b_un_fornitore_che_non_rilegge_i_bonifici_e_Stripe_che_non_risponde(self):
+        """Giudice del diff della #391 (13/12, riga sopravvissuta due volte): se il fornitore non
+        rilegge i bonifici, il pulsante non sa se Stripe ha pagato. Deve dire «riprova» (503) e
+        lasciare il bonifico com'e': segnarlo 'pagato' senza aver guardato e' il doppio pagamento
+        che non si vede, e «Stripe non sa» (409) dice all'operatore che riprovare non serve."""
+        _, rif, _ = self._preso_a_mano()
+        with mock.patch.object(self.sis.connect, "bonifico_di", return_value=None):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (503, "stripe_non_risponde"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
     def test_CR2b_Stripe_che_risponde_e_non_sa_non_e_Stripe_che_non_risponde(self):
         """CR2b (13/12, /code-review del 12/12, rilievo 3): con due bonifici per lo stesso
         riferimento (o oltre PAGINE_MASSIME) `bonifico_di` dice «non so» per sempre, e il pulsante
