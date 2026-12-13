@@ -391,6 +391,17 @@ class TestIlBonificoAManoDiceImportoEValutaVeri(unittest.TestCase):
         self.assertEqual(len(chiamate), 1, 'il pulsante non si trova, o c\'e\' due volte')
         self.assertIn('d.payout.valuta', chiamate[0], 'il pulsante non passa la valuta')
 
+    def test_f2_il_pulsante_c_e_anche_sul_bonifico_trattenuto(self):
+        """(f2) 13/12, /code-review: il server accetta un 'trattenuto' tornato indietro tutto da
+        Stripe, ma il pannello disegnava il pulsante solo su 'maturato': la strada c'era e
+        nessuno poteva prenderla. Decide sempre il server (`_bonifico_a_mano`)."""
+        html = _leggi('admin.html')
+        chiamate = [r for r in html.splitlines() if 'onclick="pagoAMano(' in r]
+        self.assertEqual(len(chiamate), 1, 'il pulsante non si trova, o c\'e\' due volte')
+        self.assertIn("d.payout.stato==='trattenuto'", chiamate[0],
+                      'sul bonifico trattenuto il pulsante non compare')
+        self.assertIn("d.payout.stato==='maturato'", chiamate[0])
+
 
 class TestCR2bOgniRifiutoDeiBonificiAManoHaLaSuaFrase(unittest.TestCase):
     """CR2b (13/12). I due pulsanti dei bonifici a mano («Lo pago io a mano», «Bonifico fatto

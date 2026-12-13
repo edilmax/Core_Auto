@@ -9113,26 +9113,54 @@ class RouterHTTP:
         if tornato is not None:
             # (f2) 13/12: ripagare dopo uno storno, MAI se la banca dell'ospite ha contestato (la
             # contestazione persa si riprende dall'host, decisione del 22/11). Lo dice Stripe:
-            # col bonifico gia' partito `_contestazione_carta` non scrive niente di durevole
-            from fase162_pagamenti_pendenti import pagamento_tenuto
-            pp, sp = (getattr(self._sys, "pagamenti_pendenti", None),
-                      getattr(self._sys, "stripe", None))
-            rec = pp.info(rif) if pp is not None else None
-            try:
-                pi_ = (pagamento_tenuto(_leggi_corpo(rec, "ripagare_dopo_lo_storno"), rif)
-                       if rec else "")
-            except (TypeError, ValueError):   # illeggibile: lo dice `_leggi_corpo`, e non si sa
-                pi_ = ""
-            esito =(sp.contestazione_di(pi_) if pi_ and hasattr(sp, "contestazione_di")
-                     else None)
-            if not (isinstance(esito, dict) and esito.get("ok")) or esito.get("contestato"):
-                codice = ("contestazione_banca" if isinstance(esito, dict) and esito.get("ok")
-                          else "verifica_contestazione")
+            # col bonifico gia' partito `_contestazione_carta` non scrive niente di durevole.
+            # /code-review del 13/12: e mai sopra la quota dell'arbitro (garanzia divisa: la riga e'
+            # quella vecchia piena, voce 144), con debiti dell'host aperti (si riscuotono solo sui
+            # 'maturato'), o se il libro non ha scritto il ritorno (l'host risulterebbe pagato due
+            # volte e la cassa senza quei soldi): decide una persona
+            gz, fc = getattr(self._sys, "garanzia", None), getattr(self._sys, "finanza", None)
+            st_g = gz.stato(rif) if gz is not None else None
+            movimenti = fc.movimenti(rif) if fc is not None else []
+            tid = str(tornato.get("id") or "")
+            uscito = sum(int(m.get("importo_cents") or 0) for m in movimenti
+                         if m.get("tipo") == "payout_host"
+                         and m.get("causale") == "bonifico Connect %s all'host" % tid)
+            rientrato = sum(int(m.get("importo_cents") or 0) for m in movimenti
+                            if str(m.get("evento_id") or "").startswith("bonifico_tornato:%s:" % tid))
+            if isinstance(st_g, dict) and st_g.get("stato") == "risolto":
+                codice = "garanzia_divisa"
+            elif fc is None or fc.debiti_host(str(host_id), stato="aperto"):
+                codice = "debiti_aperti"
+            elif rientrato < uscito:
+                codice = "storno_non_nel_libro"
+            else:
+                from fase162_pagamenti_pendenti import pagamento_tenuto
+                pp, sp = (getattr(self._sys, "pagamenti_pendenti", None),
+                          getattr(self._sys, "stripe", None))
+                rec = pp.info(rif) if pp is not None else None
+                try:
+                    pi_ = (pagamento_tenuto(_leggi_corpo(rec, "ripagare_dopo_lo_storno"), rif)
+                           if rec else "")
+                except (TypeError, ValueError):   # illeggibile: lo dice `_leggi_corpo`, non si sa
+                    pi_ = ""
+                esito = (sp.contestazione_di(pi_) if pi_ and hasattr(sp, "contestazione_di")
+                         else None)
+                if not (isinstance(esito, dict) and esito.get("ok")):
+                    codice = "verifica_contestazione"
+                elif esito.get("contestato"):
+                    codice = "contestazione_banca"
+                elif esito.get("addebito") is not True:
+                    # /code-review: senza addebito e' un blocco annullato (g9), non il pagamento
+                    # che la banca puo' contestare: non si sa
+                    codice = "verifica_contestazione"
+                else:
+                    codice = ""
+            if codice:
                 logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | codice: %s | il "
-                             "bonifico %s e' tornato indietro da Stripe e la banca dell'ospite "
-                             "ha contestato il pagamento, o non si sa: non pagarlo a mano",
-                             _rif_per_registro(rif), codice,
-                             _testo_per_registro(tornato.get("id")))
+                             "bonifico %s e' tornato indietro da Stripe ma non si ripaga a mano "
+                             "(contestazione della banca, garanzia divisa, debiti dell'host, o "
+                             "ritorno non scritto nel libro): decide una persona",
+                             _rif_per_registro(rif), codice, _testo_per_registro(tid))
                 return codice
         elif acct:
             fc = getattr(self._sys, "finanza", None)
@@ -12154,7 +12182,10 @@ class RouterHTTP:
                                                partito[0]["valuta"]),
                              _testo_per_registro(tid))
             pd = getattr(self._sys, "payout", None)
+            # (f2) /code-review del 13/12: un 'in_transito' preso A MANO dopo lo storno lo sta
+            # pagando una persona dalla banca; un avviso arrivato tardi non lo ferma piu'
             if (pd is not None and pd.stato_di(rif) == "in_transito"
+                    and not (pd.info(rif) or {}).get("a_mano")
                     and pd.aggiorna_stato(rif, "trattenuto") is not True):
                 return "bonifico_tornato_non_fermato"
         return ""
