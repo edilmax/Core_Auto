@@ -2374,6 +2374,95 @@ class TestLaListaDeiRimborsiDovuti(unittest.TestCase):
         self.assertIs(False, riga.get("passi_sicurezza_ok"), riga)
         self.assertFalse(riga.get("bottone"), riga)
 
+    # ── (f3) 13/12: dopo uno storno il freno 3 conta i soldi RIMASTI all'host ──
+    # Il libro scrive il ritorno del bonifico (`bonifico_tornato`, da `_bonifico_tornato`): un
+    # bonifico tornato indietro TUTTO non e' piu' dall'host e non toglie il rimborso all'ospite;
+    # uno tornato in parte, o uno 'in_transito' (una persona lo sta ripagando), ferma ancora.
+    def _tornato_per(self, rif, importo):
+        self.r._giornale(tipo="bonifico_tornato", riferimento=rif, soggetto="host:" + self.hid,
+                         importo_cents=importo, valuta="EUR",
+                         evento_id="bonifico_tornato:tr_f3:%d" % importo,
+                         causale="prova f3: bonifico tornato indietro da Stripe")
+        self.assertIn(importo, [int(m["importo_cents"]) for m in self.sys.finanza.movimenti(rif)
+                                if m.get("tipo") == "bonifico_tornato"],
+                      "PREMESSA: il libro ha il ritorno del bonifico")
+
+    def _arrivato_e_tornato(self, pi_, tornato_su_cento=100):
+        rif, _ = self._cancella_da_ospite("2026-09-21", "2026-09-23", pi_)
+        pagato = int(self._riga(self._lista(), rif)["pagato_cents"])
+        self._bonifico_partito_per(rif, pagato)
+        self.assertTrue(self.sys.payout.aggiorna_stato(rif, "pagato"), "setup: arrivato in banca")
+        self._tornato_per(rif, pagato * tornato_su_cento // 100)
+        return rif, pagato
+
+    def test_f3_bonifico_ARRIVATO_e_poi_tornato_TUTTO_non_ferma_il_rimborso(self):
+        rif, pagato = self._arrivato_e_tornato("pi_f3_tt")
+        with self._con_la_garanzia_rilasciata(rif, pagato):
+            riga = self._riga(self._lista(), rif)
+        self.assertNotIn("payout_gia_pagato", riga.get("manca") or [],
+                         "IL BONIFICO E' TORNATO TUTTO DA STRIPE E L'OSPITE NON PUO' ESSERE "
+                         "RIMBORSATO: il freno conta la partenza e non il ritorno: %r" % (riga,))
+        self.assertIs(True, riga.get("passi_sicurezza_ok"), riga)
+
+    def test_f3_bonifico_ARRIVATO_e_tornato_IN_PARTE_ferma_ancora(self):
+        rif, pagato = self._arrivato_e_tornato("pi_f3_ip", tornato_su_cento=60)
+        with self._con_la_garanzia_rilasciata(rif, pagato):
+            riga = self._riga(self._lista(), rif)
+        self.assertIn("payout_gia_pagato", riga.get("manca") or [],
+                      "all'host restano soldi del bonifico e il pulsante dell'ospite e' acceso: %r"
+                      % (riga,))
+        self.assertFalse(riga.get("bottone"), riga)
+
+    def test_f3_un_IN_TRANSITO_tornato_tutto_ferma_ancora(self):
+        # dopo lo storno 'in_transito' vuol dire che una persona lo sta ripagando a mano (f2), o
+        # che l'avviso non e' riuscito a fermarlo: nel dubbio l'ospite aspetta, decide una persona
+        rif, _ = self._cancella_da_ospite("2026-09-21", "2026-09-23", "pi_f3_it")
+        pagato = int(self._riga(self._lista(), rif)["pagato_cents"])
+        self._bonifico_partito_per(rif, pagato)
+        self._tornato_per(rif, pagato)
+        self.assertEqual("in_transito", self.sys.payout.stato_di(rif), "PREMESSA")
+        with self._con_la_garanzia_rilasciata(rif, pagato):
+            riga = self._riga(self._lista(), rif)
+        self.assertIn("payout_gia_pagato", riga.get("manca") or [], riga)
+        self.assertFalse(riga.get("bottone"), riga)
+
+    def test_f3_con_la_penale_un_bonifico_OLTRE_la_quota_tornato_TUTTO_non_ferma(self):
+        rif, _ = self._cancella_da_ospite("2026-09-21", "2026-09-23", "pi_f3_rq")
+        self.assertEqual("risolto", (self.sys.garanzia.stato(rif) or {}).get("stato"), "PREMESSA")
+        quota = int(self.sys.garanzia.stato(rif)["host_riceve_cents"])
+        pagato = int(self._riga(self._lista(), rif)["pagato_cents"])
+        self.assertLess(quota, pagato, "PREMESSA")
+        self._bonifico_partito_per(rif, pagato)
+        self.assertTrue(self.sys.payout.aggiorna_stato(rif, "pagato"), "setup")
+        self._tornato_per(rif, pagato)
+        riga = self._riga(self._lista(), rif)
+        self.assertNotIn("payout_gia_pagato", riga.get("manca") or [],
+                         "il bonifico oltre la quota e' TORNATO tutto e ferma ancora l'ospite: %r"
+                         % (riga,))
+        self.assertIs(True, riga.get("passi_sicurezza_ok"), riga)
+
+    def test_f3_bonifico_tornato_TUTTO_su_prenotazione_rimborsata_si_toglie(self):
+        # come D1 (12/10): una riga 'trattenuto' senza soldi rimasti all'host, lasciata, resta per
+        # sempre fra i soldi «Fermi» del pannello host, e col pulsante «Lo pago io a mano» (f2)
+        rif, _ = self._cancella_da_ospite("2026-09-21", "2026-09-23", "pi_f3_tg")
+        pagato = int(self._riga(self._lista(), rif)["pagato_cents"])
+        self._bonifico_partito_per(rif, pagato)
+        self.assertTrue(self.r._payout_trattieni(rif), "setup")
+        self.assertEqual("trattenuto", self.sys.payout.stato_di(rif), "PREMESSA")
+        self._tornato_per(rif, pagato)
+        self.assertTrue(self.r._payout_trattieni(rif))
+        self.assertIsNone(self.sys.payout.info(rif),
+                          "bonifico tornato tutto, prenotazione rimborsata: la riga resta 'trattenuto'")
+
+    def test_f3_bonifico_tornato_IN_PARTE_su_prenotazione_rimborsata_resta(self):
+        rif, _ = self._cancella_da_ospite("2026-09-21", "2026-09-23", "pi_f3_tr")
+        pagato = int(self._riga(self._lista(), rif)["pagato_cents"])
+        self._bonifico_partito_per(rif, pagato)
+        self._tornato_per(rif, pagato // 2)
+        self.assertTrue(self.r._payout_trattieni(rif))
+        self.assertEqual("trattenuto", self.sys.payout.stato_di(rif),
+                         "all'host restano soldi: la riga la guarda una persona")
+
     def test_PACCO1_un_rimborso_PARZIALE_non_e_un_rimborso_fatto(self):
         """Kimi K12 sulla #279: «gia' rimborsato» voleva dire «almeno un centesimo»: 40 restituiti
         su 100 dovuti toglievano la riga e i 60 sparivano. E con 40 riusciti + 60 in corso il

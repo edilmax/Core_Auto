@@ -5961,8 +5961,11 @@ class RouterHTTP:
             movimenti = [m for m in _tutti if (m.get("tipo") or "") == "rimborso"]
             # voce 175: quanto il GIORNALE dice uscito verso l'host (`payout_host`), anche quando il
             # registro dei bonifici lo dice 'trattenuto' (`_payout_trattieni`) o non lo ha piu' (174)
+            # (f3) 13/12: meno cio' che Stripe ha ripreso (`bonifico_tornato`): conta il RIMASTO
+            tornato_host = sum(int(m.get("importo_cents") or 0) for m in _tutti
+                               if (m.get("tipo") or "") == "bonifico_tornato")
             uscito_host = sum(int(m.get("importo_cents") or 0) for m in _tutti
-                              if (m.get("tipo") or "") == "payout_host")
+                              if (m.get("tipo") or "") == "payout_host") - tornato_host
         except Exception:
             logger.error("rimborsi dovuti: giornale illeggibile per %s",
                          _rif_per_registro(rif), exc_info=True)
@@ -6064,7 +6067,9 @@ class RouterHTTP:
                 # «stato_payout_sconosciuto»: prima `pd is not None and` lo lasciava passare muto
                 pd = getattr(self._sys, "payout", None)
                 partito = 0
-                if str(pd.stato_di(str(rif)) or "") in ("in_transito", "pagato"):
+                st_pd = str(pd.stato_di(str(rif)) or "")
+                # (f3): un 'pagato' che Stripe ha ripreso non e' piu' dall'host: conta il giornale
+                if st_pd == "in_transito" or (st_pd == "pagato" and tornato_host == 0):
                     partito = int((pd.info(str(rif)) or {}).get("minori") or 0)
                 # ...e conta anche cio' che il giornale dice uscito all'host
                 if max(partito, uscito_host) > quota:
@@ -6078,7 +6083,10 @@ class RouterHTTP:
                 # l'ospite con l'host gia' pagato. Stessa coppia di `_garanzia_gia_divisa`.
                 # Voce 175: e il bonifico che il giornale dice partito, anche se il registro lo dice
                 # 'trattenuto' o non lo ha piu'.
-                passi_ok = stato_payout not in ("in_transito", "pagato") and uscito_host == 0
+                # (f3) 13/12: un 'pagato' che Stripe ha ripreso TUTTO (giornale a zero) non ferma
+                # piu'; un 'in_transito' si', anche dopo lo storno: lo sta ripagando una persona (f2)
+                passi_ok = (stato_payout != "in_transito" and uscito_host == 0
+                            and (stato_payout != "pagato" or tornato_host > 0))
                 if not passi_ok:
                     manca.append("payout_gia_pagato")
         except Exception:
@@ -9686,12 +9694,15 @@ class RouterHTTP:
     def _bonifico_partito(self, rif):
         """Il bonifico dell'host e' partito? La prova e' la riga `payout_host` del giornale, che
         il bonifico Connect scrive insieme a 'in_transito' (l'unico passo che porta li').
+        (f3) 13/12: e non e' tornato indietro TUTTO (`bonifico_tornato`): conta il rimasto.
         Giornale assente o illeggibile -> True: nel dubbio la riga resta visibile."""
         fc = getattr(self._sys, "finanza", None)
         if fc is None:
             return True
         try:
-            return any((m.get("tipo") or "") == "payout_host" for m in fc.movimenti(rif))
+            segno = {"payout_host": 1, "bonifico_tornato": -1}
+            return sum(segno.get(m.get("tipo") or "", 0) * int(m.get("importo_cents") or 0)
+                       for m in fc.movimenti(rif)) > 0
         except Exception:
             logger.warning("bonifico partito? giornale illeggibile per %s: la riga del bonifico "
                            "resta", _rif_per_registro(rif), exc_info=True)
