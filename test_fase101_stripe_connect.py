@@ -732,7 +732,8 @@ class TestPilastroZero_IlBonificoAllHostNonSiPagaDueVolte(unittest.TestCase):
         s = _StripeLista(altri[:215] + [_bonifico("tr_mio", importo=7)] + altri[215:])
         self.assertEqual(ProviderConnect("sk", fetch=s).bonifico_di("acct_1", "R"),
                          {"ok": True, "bonifico": {"id": "tr_mio", "importo_cents": 7,
-                                                   "valuta": "eur", "stornato": False}})
+                                                   "valuta": "eur", "stornato": False,
+                                                   "stornato_tutto": False}})
         self.assertEqual(len(s.letture), 3)
         self.assertIn("starting_after=tr_099", s.letture[1])
         # oltre PAGINE_MASSIME si ferma, e non sa
@@ -768,6 +769,96 @@ class TestPilastroZero_IlBonificoAllHostNonSiPagaDueVolte(unittest.TestCase):
             "acct_1", "R")
         self.assertFalse(r["ok"])
         self.assertIn("codice: api_error", r["motivo"])
+
+    def test_CR2b_dice_se_Stripe_NON_RISPONDE_o_se_risponde_e_non_sa(self):
+        """CR2b (13/12, /code-review del 12/12): per il pulsante «Bonifico fatto dalla banca»
+        ogni `ok: False` era «Stripe non risponde, riprova piu' tardi». Ma oltre PAGINE_MASSIME, o
+        con due bonifici per lo stesso riferimento, Stripe risponde benissimo e riprovare non
+        cambia niente: la scritta mandava a riprovare per sempre. Solo la rete (o un errore di
+        Stripe) e' «non risponde»; il resto e' «risponde ma non so»."""
+        for s in (_StripeLista(lettura=_http(500, b'{"error": {"code": "api_error"}}')),
+                  _StripeLista(lettura=TimeoutError("The read operation timed out"))):
+            with self.subTest(guasto=repr(s.lettura)[:40]):
+                r = ProviderConnect("sk", fetch=s).bonifico_di("acct_1", "R")
+                self.assertFalse(r["ok"])
+                self.assertIs(r.get("non_risponde"), True, r)
+        incerti = (
+            _StripeLista([_bonifico("tr_%04d" % i, rif="X")
+                          for i in range(100 * ProviderConnect.PAGINE_MASSIME + 1)]),
+            _StripeLista([_bonifico("tr_a"), _bonifico("tr_b")]),
+            _StripeLista(lettura={"data": "x"}),
+            _StripeLista(lettura={"data": [], "has_more": True}))
+        for i, s in enumerate(incerti):
+            with self.subTest(incerto=("pagine", "doppio", "inattesa", "has_more")[i]):
+                r = ProviderConnect("sk", fetch=s).bonifico_di("acct_1", "R")
+                self.assertFalse(r["ok"])
+                self.assertNotIn("non_risponde", r, "Stripe ha risposto: non e' «non risponde»")
+
+    def test_CR2b_un_rifiuto_4xx_di_Stripe_e_una_risposta_il_429_no(self):
+        """/code-review del 13/12 (rilievo 3): `urlopen` solleva anche per un 4xx, e ogni
+        eccezione era «non risponde, riprova piu' tardi». Un 401 (chiave), 403 (permesso), 400 o
+        404 (conto scollegato) e' Stripe che RISPONDE, sempre uguale: riprovare non cambia niente.
+        Il 429 (troppe richieste) e il 409 si' (lo stesso confine di `_esito_sconosciuto`)."""
+        for codice, muto in ((400, False), (401, False), (403, False), (404, False),
+                             (409, True), (429, True), (500, True), (503, True)):
+            with self.subTest(codice=codice):
+                r = ProviderConnect("sk", fetch=_StripeLista(lettura=_http(
+                    codice, b'{"error": {"code": "resource_missing"}}'))).bonifico_di("acct_1", "R")
+                self.assertFalse(r["ok"])
+                self.assertIn("HTTP Error %d" % codice, r["motivo"])
+                self.assertIs(r.get("non_risponde") is True, muto, r)
+
+    def test_CR2b_dice_se_il_bonifico_e_tornato_indietro_TUTTO(self):
+        """/code-review del 13/12 (rilievo 1): stornare su Stripe il bonifico di troppo e' il
+        rimedio a un doppio pagamento, ma `stornato` e' vero anche per uno storno in parte. Stripe:
+        `reversed` «Whether the transfer has been fully reversed. If the transfer is only
+        partially reversed, this attribute will still be false» (docs.stripe.com/api/transfers/
+        object, letta il 13/12/2026). Tutto = `reversed` vero E stornato quanto l'importo."""
+        for altro, stornato, tutto in (
+                ({}, False, False),
+                ({"amount_reversed": 40}, True, False),
+                ({"reversed": True, "amount_reversed": 100}, True, True),
+                ({"reversed": True, "amount_reversed": 40}, True, False),
+                ({"reversed": "true", "amount_reversed": 100}, True, False),
+                ({"reversed": True, "amount_reversed": True}, True, False),
+                ({"reversed": True, "amount_reversed": None}, True, False)):
+            with self.subTest(altro=altro):
+                r = ProviderConnect("sk", fetch=_StripeLista([_bonifico("tr_s", **altro)])
+                                    ).bonifico_di("acct_1", "R")
+                b = r["bonifico"]
+                self.assertEqual((b["stornato"], b["stornato_tutto"]), (stornato, tutto), b)
+
+    def test_CR2b_con_piu_bonifici_dice_QUALI_sono(self):
+        """/code-review del 13/12 (rilievo 5): con due bonifici per lo stesso riferimento i numeri
+        stavano solo nel testo del motivo, e `stato_versamento` li buttava (bonifico vuoto): il
+        giro orario non poteva gridare che l'host e' stato pagato piu' volte."""
+        s = _StripeLista([_bonifico("tr_a"), _bonifico("tr_b"), _bonifico("tr_x", rif="ALTRO")])
+        r = ProviderConnect("sk", fetch=s).bonifico_di("acct_1", "R")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r.get("bonifici"), ["tr_a", "tr_b"], r)
+        s = _StripeLista([_bonifico("tr_a"), _bonifico("tr_b")])
+        r = ProviderConnect("sk", fetch=s).stato_versamento("acct_1", "R")
+        self.assertEqual((r["stato"], r["bonifico"]), ("", "tr_a, tr_b"), r)
+        self.assertIn("2 bonifici", r["motivo"])
+        # il rimedio a un doppio di Stripe e' stornare TUTTO quello in piu': da li' conta solo
+        # l'altro, o l'allarme gridava per sempre e il bonifico non arrivava mai a 'pagato'
+        indietro = {"reversed": True, "amount_reversed": 100}
+        for elenco, atteso in (
+                ([_bonifico("tr_a"), _bonifico("tr_b", **indietro)], ("tr_a", False)),
+                ([_bonifico("tr_a", **indietro), _bonifico("tr_b")], ("tr_b", False)),
+                ([_bonifico("tr_a", **indietro), _bonifico("tr_b", **indietro)], ("tr_a", True))):
+            with self.subTest(rimedio=[t["id"] for t in elenco if t["reversed"]]):
+                r = ProviderConnect("sk", fetch=_StripeLista(elenco)).bonifico_di("acct_1", "R")
+                self.assertTrue(r["ok"], r)
+                self.assertEqual((r["bonifico"]["id"], r["bonifico"]["stornato_tutto"]), atteso)
+        r = ProviderConnect("sk", fetch=_StripeLista(
+            [_bonifico("tr_a"), _bonifico("tr_b", amount_reversed=40)])).bonifico_di("acct_1", "R")
+        self.assertEqual((r["ok"], r.get("bonifici")), (False, ["tr_a", "tr_b"]),
+                         "stornato solo in parte: l'host ha ancora qualcosa in piu'")
+        for s in (_StripeLista(lettura={"data": "x"}), _StripeLista(lettura=TimeoutError("t"))):
+            with self.subTest(non_so=repr(s.lettura)[:30]):
+                r = ProviderConnect("sk", fetch=s).stato_versamento("acct_1", "R")
+                self.assertEqual((r["stato"], r["bonifico"]), ("", ""), r)
 
 
 class TestF18UnaRispostaInattesaDeiBonificiNonPortaIDatiNelRegistro(unittest.TestCase):

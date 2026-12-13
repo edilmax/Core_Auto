@@ -6545,8 +6545,9 @@ class RouterHTTP:
         """«BONIFICO FATTO DALLA BANCA» (B1c-3, 11/12): chiude in 'pagato' un bonifico preso in
         carico a mano. Prima restava 'in_transito' per sempre: nessuno registrava che il
         bonifico dalla banca fosse stato fatto, e il Guardiano non poteva distinguere un host
-        pagato da uno dimenticato. Chiude solo un bonifico che Stripe NON ha (rilettura di
-        Stripe e giornale senza bonifico Connect): uno partito su Stripe lo chiude il giro
+        pagato da uno dimenticato. Chiude solo un bonifico che Stripe NON ha, o che ha tornato
+        indietro tutto (CR2b); se Stripe lo ha, e' un DOPPIO PAGAMENTO: grida, anche quando il
+        giro orario lo ha gia' segnato 'pagato'. Uno partito su Stripe lo chiude il giro
         orario quando arriva in banca (B1). Vale anche se il giornale non aveva scritto la riga
         del bonifico a mano (B1c-4). Non muove soldi: cambia lo stato, dentro `_BONIFICI_LOCK`."""
         if not self._auth_admin(headers):
@@ -6568,6 +6569,15 @@ class RouterHTTP:
         if riga is None:          # assente, o un registro che non si legge (`info` lo isola):
             return 404, {"errore": "bonifico_non_letto", "riferimento": rif}   # mai «gia' chiuso»
         if riga["stato"] != "in_transito":
+            # CR2b (/code-review del 13/12, rilievo 2): preso a mano e gia' 'pagato' dal giro
+            # orario perche' il bonifico di Stripe e' arrivato in banca: chi preme qui ha pagato
+            # anche dalla banca, e deve sapere che l'host e' pagato due volte
+            doppio = ""
+            if riga["stato"] == "pagato" and riga.get("a_mano"):
+                letto = self._bonifici_stripe_di(riga, rif)
+                doppio = self._doppio_su_stripe(rif, letto) if letto is not None else ""
+            if doppio:
+                return 409, {"errore": "doppio_su_stripe", "riferimento": rif, "bonifico": doppio}
             return 409, {"errore": "non_in_viaggio", "stato": riga["stato"], "riferimento": rif}
         # La stessa regola dell'allarme delle 2 ore (fase186): si chiude a mano solo un bonifico
         # che una persona ha preso a mano (CR2, 12/12: il segno `a_mano` del registro). Un
@@ -6577,19 +6587,32 @@ class RouterHTTP:
         from fase186_guardiano import _in_mano_a_una_persona
         if not _in_mano_a_una_persona(self._sys, riga):
             return 409, {"errore": "bonifico_stripe", "riferimento": rif}
-        reg = getattr(self._sys, "registro_host", None)
-        acct = ((reg.info_host(riga["host_id"]) if reg is not None else None)
-                or {}).get("stripe_account_id", "")
-        if acct:
-            # Stripe FUORI dal lucchetto (anche 15 s a pagina: dentro fermerebbe ogni bonifico).
-            # Un bonifico in mano a una persona non lo paga nessun giro; lo stato si riguarda
-            # dentro il lucchetto, prima di scriverlo.
-            leggi = getattr(getattr(self._sys, "connect", None), "bonifico_di", None)
-            letto = leggi(acct, rif) if leggi is not None else None
-            if not (isinstance(letto, dict) and letto.get("ok")):
+        # Stripe FUORI dal lucchetto (anche 15 s a pagina: dentro fermerebbe ogni bonifico).
+        # Un bonifico in mano a una persona non lo paga nessun giro; lo stato si riguarda
+        # dentro il lucchetto, prima di scriverlo. None = l'host non ha un conto Stripe.
+        letto = self._bonifici_stripe_di(riga, rif)
+        if letto is not None:
+            # CR2b (13/12): preso a mano E su Stripe = l'host e' pagato due volte (la banca e
+            # Stripe). Prima: «lo chiude il giro orario», e nessun allarme.
+            doppio = self._doppio_su_stripe(rif, letto)
+            if doppio:
+                return 409, {"errore": "doppio_su_stripe", "riferimento": rif, "bonifico": doppio}
+            if not letto.get("ok"):
+                # CR2b (13/12): «riprova piu' tardi» solo se Stripe non ha risposto; se risponde
+                # e non sa (troppe pagine, una risposta strana) riprovare non cambia niente
+                if letto.get("non_risponde") is not True:
+                    motivo = str(letto.get("motivo") or "")
+                    logger.error("BONIFICO FATTO NON CHIUSO | codice: stripe_incerto | RIF: %s | "
+                                 "messaggio: Stripe risponde ma non sa se l'ha gia' pagato (%s): "
+                                 "guardare su Stripe", _rif_per_registro(rif),
+                                 _testo_per_registro(motivo))
+                    return 409, {"errore": "stripe_incerto", "riferimento": rif, "motivo": motivo}
                 return 503, {"errore": "stripe_non_risponde", "riferimento": rif}
-            if letto.get("bonifico") is not None:
-                return 409, {"errore": "bonifico_stripe", "riferimento": rif}
+            if letto.get("bonifico") is not None:     # qui solo uno tornato indietro TUTTO
+                logger.warning("BONIFICO FATTO | RIF: %s | il bonifico Stripe %s e' tornato "
+                               "indietro tutto: conta solo quello della banca",
+                               _rif_per_registro(rif),
+                               _testo_per_registro(letto["bonifico"].get("id")))
         with _BONIFICI_LOCK:
             adesso = pd.stato_di(rif)       # cambiato mentre si leggeva Stripe?
             if adesso != "in_transito":
@@ -6600,6 +6623,39 @@ class RouterHTTP:
                        _rif_per_registro(rif), self._client_ip(headers))
         return 200, {"stato": "pagato", "riferimento": rif, "importo_cents": riga["minori"],
                      "valuta": riga["valuta"]}
+
+    def _bonifici_stripe_di(self, riga, rif):
+        """I bonifici Stripe di una prenotazione (fase101 `bonifico_di`); None se l'host non ha un
+        conto Stripe (niente da rileggere). Un fornitore che non li rilegge e' «non risponde»."""
+        reg = getattr(self._sys, "registro_host", None)
+        acct = ((reg.info_host(riga["host_id"]) if reg is not None else None)
+                or {}).get("stripe_account_id", "")
+        if not acct:
+            return None
+        leggi = getattr(getattr(self._sys, "connect", None), "bonifico_di", None)
+        letto = leggi(acct, rif) if leggi is not None else None
+        if isinstance(letto, dict):
+            return letto
+        return {"ok": False, "non_risponde": True, "motivo": "il fornitore non rilegge i bonifici"}
+
+    @staticmethod
+    def _doppio_su_stripe(rif, letto):
+        """CR2b (13/12): i bonifici che Stripe ha mandato all'host per una prenotazione presa e
+        pagata A MANO = l'host pagato piu' volte. Grida e li ritorna («tr_a, tr_b»); "" se Stripe
+        non ne ha, o non sa. Uno tornato indietro TUTTO non conta (/code-review del 13/12,
+        rilievo 1: stornarlo e' il rimedio al doppio)."""
+        if letto.get("ok"):
+            b = letto.get("bonifico")
+            ids = (str(b.get("id") or "senza id")
+                   if b is not None and b.get("stornato_tutto") is not True else "")
+        else:
+            ids = ", ".join(str(x) for x in letto.get("bonifici") or ())
+        if ids:
+            logger.error("DOPPIO PAGAMENTO ALL'HOST | codice: doppio_su_stripe | RIF: %s | "
+                         "bonifico Stripe %s | messaggio: preso in carico A MANO e pagato "
+                         "anche da Stripe: se e' partito anche dalla banca, recuperare un "
+                         "pagamento dall'host", _rif_per_registro(rif), _testo_per_registro(ids))
+        return ids
 
     def _admin_controversie(self, query, headers):
         """Elenco delle CONTROVERSIE aperte (garanzie contestate): l'operatore le vede, sente
@@ -9027,10 +9083,13 @@ class RouterHTTP:
             letto = leggi(acct, str(rif)) if leggi is not None else None
             if not (isinstance(letto, dict) and letto.get("ok")):
                 logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | NON SO se Stripe l'ha "
-                             "gia' pagato (%s): non pagarlo a mano, riprova piu' tardi",
+                             "gia' pagato (%s): non pagarlo a mano",
                              _rif_per_registro(rif), _testo_per_registro(
                                  letto.get("motivo") if isinstance(letto, dict)
                                  else "il fornitore non rilegge i bonifici"))
+                # CR2b (13/12): Stripe che risponde e non sa non e' «riprova piu' tardi»
+                if isinstance(letto, dict) and letto.get("non_risponde") is not True:
+                    return "stripe_incerto"
                 return "stripe_non_risponde"
             if letto.get("bonifico") is not None:
                 logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | Stripe ha GIA' il "
@@ -9177,6 +9236,23 @@ class RouterHTTP:
                 esito = leggi(acct, str(rif)) or {}
                 stato = esito.get("stato")
                 importo = self._fmt_importo(int(r.get("minori") or 0), r.get("valuta") or "EUR")
+                bonifici = str(esito.get("bonifico") or "")
+                if bonifici and ("," in bonifici or (r.get("a_mano") and stato != "stornato")):
+                    # CR2b (13/12): preso in carico A MANO e Stripe ha un bonifico, o Stripe ne
+                    # ha piu' d'uno per la stessa prenotazione: l'host e' pagato piu' volte. Grida
+                    # a ogni giro finche' e' in viaggio; poi lo stato segue Stripe come per gli
+                    # altri (all'arrivo 'pagato', l'ultima volta). Uno stornato grida gia' qui
+                    # sotto, e tornato tutto non e' un doppio (/code-review del 13/12).
+                    a_mano = bool(r.get("a_mano"))
+                    logger.error("DOPPIO PAGAMENTO ALL'HOST | codice: %s | RIF: %s | HOST_ID: %s | "
+                                 "IMPORTO: %s | bonifico Stripe %s | messaggio: %s",
+                                 "doppio_su_stripe" if a_mano else "piu_bonifici_su_stripe",
+                                 _rif_per_registro(rif), _testo_per_registro(host_id), importo,
+                                 _testo_per_registro(bonifici),
+                                 "preso in carico A MANO e pagato anche da Stripe: se e' partito "
+                                 "anche dalla banca, recuperare un pagamento dall'host" if a_mano
+                                 else "Stripe ha piu' bonifici per la stessa prenotazione: "
+                                 "recuperare dall'host quelli in piu'")
                 if stato in ("fallito", "stornato"):
                     logger.error("BONIFICO ALL'HOST %s | codice: %s | RIF: %s | HOST_ID: %s | "
                                  "IMPORTO: %s | bonifico %s, versamento %s | messaggio: %s | i soldi "

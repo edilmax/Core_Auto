@@ -9539,6 +9539,14 @@ class TestIlPagamentoAMano(_BancoDeiBonifici):
         self.assertEqual(risposta.get("errore"), "stripe_non_risponde")
         self.assertEqual(self.sis.payout.stato_di(rif2), "maturato")
 
+        # CR2b (13/12): Stripe risponde ma non sa dire (due bonifici con lo stesso riferimento,
+        # oltre le pagine): non e' «non risponde, riprova» -- riprovare non cambia niente
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": False, "motivo": "oltre 10 pagine"}):
+            codice, risposta = self._lo_pago_io_a_mano(rif2)
+        self.assertEqual((codice, risposta.get("errore")), (409, "stripe_incerto"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif2), "maturato")
+
         stripe3 = _StripeDeiBonifici(None, ricorda_chiavi=True)
         rif3, _ = self._bonifico_con(stripe3)                # garanzia ancora aperta
         codice, risposta = self._lo_pago_io_a_mano(rif3)
@@ -9947,7 +9955,8 @@ class TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto(_BancoDeiBonifici):
                                   {"riferimento": "R\nfinto"}, {"X-Admin-Key": "ak"})
         self.assertEqual((codice, risposta.get("errore")), (422, "campi_non_validi"))
         with mock.patch.object(self.sis.connect, "bonifico_di",
-                               return_value={"ok": False, "motivo": "timeout"}):
+                               return_value={"ok": False, "motivo": "timeout",
+                                             "non_risponde": True}):
             codice, risposta = self._fatto(rif)
         self.assertEqual((codice, risposta.get("errore")), (503, "stripe_non_risponde"), risposta)
         with mock.patch.object(self.sis.payout, "aggiorna_stato", return_value=False):
@@ -9955,6 +9964,130 @@ class TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto(_BancoDeiBonifici):
         self.assertEqual((codice, risposta.get("errore")), (503, "registro_non_aggiornato"))
         self.assertEqual(self.sis.payout.stato_di(rif), "in_transito",
                          "un rifiuto ha cambiato lo stato del bonifico")
+
+    def test_CR2b_un_Connect_arrivato_in_banca_non_e_un_doppio(self):
+        """Giudice del diff della #391 (13/12, riga sopravvissuta `and` -> `or`): il «doppio» si
+        cerca solo su un bonifico preso A MANO e gia' 'pagato'. Uno pagato da Stripe e arrivato in
+        banca, con Stripe che lo mostra, e' il caso normale: «non in viaggio», mai un allarme."""
+        stripe = _StripeDeiBonifici(None, ricorda_chiavi=True)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.r._trasferisci_all_host(rif, netto)
+        self.assertEqual(len(stripe.bonifici), 1, "premessa: il bonifico e' su Stripe")
+        self.assertIs(self.sis.payout.aggiorna_stato(rif, "pagato"), True, "premessa: in banca")
+        with mock.patch.object(fase83_server.logger, "error") as err:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore"), risposta.get("stato")),
+                         (409, "non_in_viaggio", "pagato"), risposta)
+        self.assertEqual([c for c in err.call_args_list if "DOPPIO" in c.args[0]], [])
+
+    def test_CR2b_un_fornitore_che_non_rilegge_i_bonifici_e_Stripe_che_non_risponde(self):
+        """Giudice del diff della #391 (13/12, riga sopravvissuta due volte): se il fornitore non
+        rilegge i bonifici, il pulsante non sa se Stripe ha pagato. Deve dire «riprova» (503) e
+        lasciare il bonifico com'e': segnarlo 'pagato' senza aver guardato e' il doppio pagamento
+        che non si vede, e «Stripe non sa» (409) dice all'operatore che riprovare non serve."""
+        _, rif, _ = self._preso_a_mano()
+        with mock.patch.object(self.sis.connect, "bonifico_di", return_value=None):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (503, "stripe_non_risponde"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_CR2b_Stripe_che_risponde_e_non_sa_non_e_Stripe_che_non_risponde(self):
+        """CR2b (13/12, /code-review del 12/12, rilievo 3): con due bonifici per lo stesso
+        riferimento (o oltre PAGINE_MASSIME) `bonifico_di` dice «non so» per sempre, e il pulsante
+        rispondeva 503 «Stripe non risponde, riprova piu' tardi»: riprovare non cambia niente.
+        Ora 409 `stripe_incerto` col motivo, e lo stato non cambia. /code-review del 13/12
+        (rilievo 4): la scritta del pannello dice «il motivo e' nel registro del server», e il
+        registro non lo aveva: ora c'e' una riga ERROR col motivo."""
+        _, rif, _ = self._preso_a_mano()
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": False,
+                                             "motivo": "oltre 10 pagine di bonifici"}), \
+                mock.patch.object(fase83_server.logger, "error") as err:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "stripe_incerto"), risposta)
+        self.assertIn("oltre 10 pagine", risposta.get("motivo") or "", "il pannello deve dire perche'")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+        righe = [c.args[0] % c.args[1:] for c in err.call_args_list]
+        self.assertTrue(any("stripe_incerto" in r and "oltre 10 pagine" in r
+                            and fase83_server._rif_per_registro(rif) in r for r in righe), righe)
+
+    def test_CR2b_preso_a_mano_e_DUE_bonifici_su_Stripe_e_un_DOPPIO_PAGAMENTO(self):
+        """/code-review del 13/12 (rilievo 5): due bonifici Stripe per una prenotazione presa a
+        mano e pagata dalla banca non sono «Stripe non sa»: l'host e' stato pagato piu' volte."""
+        _, rif, _ = self._preso_a_mano()
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": False, "bonifici": ["tr_a", "tr_b"],
+                                             "motivo": "2 bonifici per lo stesso riferimento: "
+                                                       "tr_a, tr_b"}), \
+                mock.patch.object(fase83_server.logger, "error") as err:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "doppio_su_stripe"), risposta)
+        self.assertEqual(risposta.get("bonifico"), "tr_a, tr_b")
+        righe = [c.args[0] % c.args[1:] for c in err.call_args_list]
+        self.assertTrue(any("DOPPIO PAGAMENTO" in r and "tr_a, tr_b" in r for r in righe), righe)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_CR2b_un_bonifico_Stripe_stornato_TUTTO_non_e_un_doppio(self):
+        """/code-review del 13/12 (rilievo 1). Il rimedio naturale a un doppio pagamento e'
+        stornare su Stripe il bonifico di troppo: tornato indietro TUTTO, l'host e' pagato una
+        volta sola (dalla banca) e il pulsante lo chiude. Prima: «DOPPIO PAGAMENTO» e mai chiuso.
+        Stornato solo in parte l'host ha ancora qualcosa in piu': resta il doppio."""
+        for tutto, atteso, stato in ((True, (200, None), "pagato"),
+                                     (False, (409, "doppio_su_stripe"), "in_transito")):
+            with self.subTest(stornato_tutto=tutto):
+                _, rif, _ = self._preso_a_mano()
+                su_stripe = {"ok": True, "bonifico": {"id": "tr_stornato", "importo_cents": 11,
+                                                      "valuta": "eur", "stornato": True,
+                                                      "stornato_tutto": tutto}}
+                with mock.patch.object(self.sis.connect, "bonifico_di", return_value=su_stripe):
+                    codice, risposta = self._fatto(rif)
+                self.assertEqual((codice, risposta.get("errore")), atteso, risposta)
+                self.assertEqual(self.sis.payout.stato_di(rif), stato)
+
+    def test_CR2b_gia_segnato_pagato_dal_giro_orario_il_pulsante_dice_DOPPIO(self):
+        """/code-review del 13/12 (rilievo 2): preso a mano, il bonifico di Stripe arriva in banca
+        prima del clic e il giro orario lo segna 'pagato' (gridando una volta). La persona fa il
+        bonifico dalla banca e preme il pulsante: «forse e' gia' segnato pagato», e nessuno le
+        diceva che l'host e' pagato due volte. Ora uno preso a mano gia' 'pagato' rilegge Stripe;
+        senza bonifico su Stripe resta la risposta di prima."""
+        _, rif, _ = self._preso_a_mano()
+        self.assertIs(self.sis.payout.aggiorna_stato(rif, "pagato"), True, "premessa")
+        self.assertIs(self.sis.payout.info(rif).get("a_mano"), True, "premessa: il segno resta")
+        su_stripe = {"ok": True, "bonifico": {"id": "tr_arrivato", "importo_cents": 11,
+                                              "valuta": "eur", "stornato": False,
+                                              "stornato_tutto": False}}
+        with mock.patch.object(self.sis.connect, "bonifico_di", return_value=su_stripe), \
+                mock.patch.object(fase83_server.logger, "error") as err:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "doppio_su_stripe"), risposta)
+        self.assertEqual(risposta.get("bonifico"), "tr_arrivato")
+        righe = [c.args[0] % c.args[1:] for c in err.call_args_list]
+        self.assertTrue(any("DOPPIO PAGAMENTO" in r and "tr_arrivato" in r for r in righe), righe)
+        self.assertEqual(self.sis.payout.stato_di(rif), "pagato")
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": True, "bonifico": None}):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore"), risposta.get("stato")),
+                         (409, "non_in_viaggio", "pagato"), risposta)
+
+    def test_CR2b_preso_a_mano_e_anche_su_Stripe_e_un_DOPPIO_PAGAMENTO(self):
+        """CR2b (13/12): una persona l'ha preso a mano e dice di averlo pagato dalla banca, e
+        Stripe ha un bonifico per la stessa prenotazione. Prima: 409 `bonifico_stripe`, la
+        scritta «e' partito con Stripe, lo segna pagato il giro orario» e nessun allarme. Ma
+        l'host e' stato pagato DUE volte: lo si dice subito, col bonifico di Stripe."""
+        _, rif, _ = self._preso_a_mano()
+        su_stripe = {"ok": True, "bonifico": {"id": "tr_doppio", "importo_cents": 11,
+                                              "valuta": "eur", "stornato": False,
+                                              "stornato_tutto": False}}
+        with mock.patch.object(self.sis.connect, "bonifico_di", return_value=su_stripe), \
+                mock.patch.object(fase83_server.logger, "error") as err:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "doppio_su_stripe"), risposta)
+        self.assertEqual(risposta.get("bonifico"), "tr_doppio")
+        righe = [c.args[0] % c.args[1:] for c in err.call_args_list]
+        self.assertTrue(any("DOPPIO PAGAMENTO" in r and "tr_doppio" in r for r in righe), righe)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
 
 
 class TestB1c3_IlBonificoAManoNonConfermatoSiSaEntroPocheOre(_BancoDeiBonifici):
@@ -10095,13 +10228,14 @@ class TestB1_IlGiroOrarioSegueIlBonificoFinoInBanca(_BancoDeiBonifici):
     ERROR SUBITO col codice (decisione del fondatore 9/12: «se e' istantaneo e' meglio»), lo
     stato resta com'e'; non so / ancora in viaggio -> niente."""
 
-    def _in_viaggio(self, **esito):
+    def _in_viaggio(self, a_mano=False, **esito):
         self.sis.registro_host.imposta_stripe_account(self.hid, "acct_TEST")
         rif = self._prenota_paga()
         if self.sis.payout.stato_di(rif) != "maturato":
             self.fail("premessa: il bonifico doveva essere 'maturato', e' %r"
                       % self.sis.payout.stato_di(rif))
-        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "in_transito"), "premessa")
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "in_transito", a_mano=a_mano),
+                        "premessa")
         self.connect = self.sis.connect = _ConnectCheLeggeIVersamenti({rif: esito})
         return rif
 
@@ -10161,6 +10295,61 @@ class TestB1_IlGiroOrarioSegueIlBonificoFinoInBanca(_BancoDeiBonifici):
                     self.assertEqual(len(errori), 1, errori)
                     self.assertIn("codice: arrivato_su_" + chiusa, errori[0])
                     self.assertEqual(self._errori(), (0, []), "il secondo giro grida ancora")
+
+    def test_CR2b_preso_A_MANO_e_pagato_anche_da_Stripe_grida_DOPPIO_PAGAMENTO(self):
+        """CR2b (13/12): un bonifico preso in carico a mano (segno `a_mano` del registro, CR2) per
+        cui Stripe ha un bonifico: l'host e' pagato due volte, dalla banca e da Stripe. Prima il
+        giro orario lo segnava 'pagato' all'arrivo in silenzio, e da li' il guardiano tace. Ora
+        grida a ogni giro finche' e' in viaggio, e una volta all'arrivo (poi e' 'pagato')."""
+        for stato in ("in_viaggio", "arrivato", ""):
+            with self.subTest(stato or "non so"):
+                rif = self._in_viaggio(a_mano=True, stato=stato)
+                n, errori = self._errori()
+                # il banco e' uno per tutti i sotto-casi: quelli di prima ancora in viaggio
+                # gridano anche loro (a ogni giro), qui si conta solo questa prenotazione
+                doppi = [e for e in errori if "DOPPIO PAGAMENTO" in e
+                         and fase83_server._rif_per_registro(rif) in e]
+                self.assertEqual(len(doppi), 1, errori)
+                for pezzo in ("codice: doppio_su_stripe", "tr_1"):
+                    self.assertIn(pezzo, doppi[0])
+                self.assertEqual(n, 1 if stato == "arrivato" else 0)
+                self.assertEqual(self.sis.payout.stato_di(rif),
+                                 "pagato" if stato == "arrivato" else "in_transito",
+                                 "lo stato deve dire la verita' di Stripe")
+
+    def test_CR2b_piu_bonifici_su_Stripe_per_la_stessa_prenotazione_gridano(self):
+        """/code-review del 13/12 (rilievo 5): con due bonifici Stripe per lo stesso riferimento
+        `stato_versamento` diceva solo «non so» e il giro taceva: l'host pagato due (o tre) volte
+        e nessuna riga. Ora il bonifico porta i loro numeri e il giro grida, preso a mano o no."""
+        for a_mano, codice in ((True, "doppio_su_stripe"), (False, "piu_bonifici_su_stripe")):
+            with self.subTest(a_mano=a_mano):
+                rif = self._in_viaggio(a_mano=a_mano, stato="", bonifico="tr_a, tr_b",
+                                       motivo="2 bonifici per lo stesso riferimento: tr_a, tr_b")
+                n, errori = self._errori()
+                miei = [e for e in errori if fase83_server._rif_per_registro(rif) in e]
+                self.assertEqual(len(miei), 1, errori)
+                for pezzo in ("codice: " + codice, "tr_a, tr_b"):
+                    self.assertIn(pezzo, miei[0])
+                self.assertEqual(n, 0)
+                self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_CR2b_preso_A_MANO_e_stornato_su_Stripe_grida_lo_storno_non_il_doppio(self):
+        """/code-review del 13/12 (rilievo 1, nel giro): un bonifico Stripe stornato grida gia' a
+        ogni giro («STORNATO»); per uno tornato indietro tutto «DOPPIO PAGAMENTO» sarebbe falso
+        (ferrea 10). Chi chiude e' il pulsante, che sa se e' tornato tutto."""
+        rif = self._in_viaggio(a_mano=True, stato="stornato",
+                               motivo="bonifico stornato da Stripe: 11 su 11")
+        n, errori = self._errori()
+        self.assertEqual(len(errori), 1, errori)
+        self.assertIn("BONIFICO ALL'HOST STORNATO", errori[0])
+        self.assertNotIn("DOPPIO", errori[0])
+        self.assertEqual((n, self.sis.payout.stato_di(rif)), (0, "in_transito"))
+
+    def test_CR2b_preso_A_MANO_senza_bonifico_su_Stripe_tace(self):
+        """Ferrea 10, l'altro verso: preso a mano e Stripe senza bonifico e' il caso giusto."""
+        rif = self._in_viaggio(a_mano=True, stato="", bonifico="", motivo="nessun_bonifico_su_stripe")
+        self.assertEqual(self._errori(), (0, []))
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
 
     def test_il_registro_che_non_si_aggiorna_grida(self):
         rif = self._in_viaggio(stato="arrivato")

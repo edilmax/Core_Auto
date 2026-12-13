@@ -26,6 +26,15 @@ def _intero_pos(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
 
+def _tornato_tutto(t: Dict[str, Any]) -> bool:
+    """CR2b (13/12): il bonifico e' tornato indietro TUTTO. Stripe: `reversed` «Whether the
+    transfer has been fully reversed. If the transfer is only partially reversed, this attribute
+    will still be false» (docs.stripe.com/api/transfers/object, letta il 13/12/2026); e in piu'
+    stornato quanto l'importo."""
+    return bool(t.get("reversed") is True and _intero_pos(t.get("amount_reversed"))
+                and t.get("amount_reversed") == t.get("amount"))
+
+
 def _importo_per_registro(minori: int, valuta: str) -> str:
     """r2 (23/10/2026, «autorizzato»): il registro scrive «87.00 EUR», non «8700 eur» -- chi
     legge le unita' minori come euro paga cento volte tanto. Con l'esponente vero della valuta
@@ -349,9 +358,11 @@ class ProviderConnect:
         `metadata[riferimento]`, che `trasferisci` mette sempre (il gruppo no: col legame
         all'addebito lo sceglie Stripe).
         -> {'ok': True, 'bonifico': None} nessuno · {'ok': True, 'bonifico': {'id',
-        'importo_cents', 'valuta', 'stornato'}} uno · {'ok': False, 'motivo'} NON LO SO (rete,
-        risposta che non e' una lista di bonifici, oltre PAGINE_MASSIME, piu' di un bonifico per
-        lo stesso riferimento): chi chiama non paga. Mai solleva."""
+        'importo_cents', 'valuta', 'stornato', 'stornato_tutto'}} uno · {'ok': False, 'motivo'}
+        NON LO SO (rete, risposta che non e' una lista di bonifici, oltre PAGINE_MASSIME, piu' di
+        un bonifico per lo stesso riferimento, con i loro id in 'bonifici'): chi chiama non paga;
+        con 'non_risponde': True solo quando Stripe non ha risposto (rete, 5xx, 409, 429). Mai
+        solleva."""
         if not (self._key and isinstance(account_id, str) and account_id.startswith("acct_")
                 and isinstance(riferimento, str) and riferimento):
             return {"ok": False, "motivo": "argomenti_non_validi"}
@@ -386,18 +397,31 @@ class ProviderConnect:
             else:
                 return {"ok": False, "motivo": "oltre %d pagine di bonifici" % self.PAGINE_MASSIME}
         except Exception as exc:
-            return {"ok": False, "motivo": _motivo_errore(exc)}
-        if len(trovati) > 1:
-            return {"ok": False, "motivo": "%d bonifici per lo stesso riferimento: %s"
-                    % (len(trovati), ", ".join(t["id"] for t in trovati))}
+            # CR2b (13/12): Stripe NON RISPONDE solo per la rete, un errore suo (5xx), 409 o 429;
+            # un altro 4xx (chiave, permesso, conto scollegato) e gli altri «non so» sono
+            # risposte vere, e riprovare non le cambia: chi chiama lo deve dire diverso
+            try:
+                muto = _esito_sconosciuto(exc) or getattr(exc, "code", None) == 429
+            except Exception:
+                muto = True
+            return dict({"ok": False, "motivo": _motivo_errore(exc)},
+                        **({"non_risponde": True} if muto else {}))
+        # CR2b: uno tornato indietro TUTTO non paga l'host; con piu' bonifici contano gli altri
+        # (stornare quello in piu' e' il rimedio a un doppio: senza, «doppio» per sempre)
+        vivi = [t for t in trovati if not _tornato_tutto(t)]
+        if len(vivi) > 1:
+            return {"ok": False, "bonifici": [t["id"] for t in vivi],
+                    "motivo": "%d bonifici per lo stesso riferimento: %s"
+                    % (len(vivi), ", ".join(t["id"] for t in vivi))}
         if not trovati:
             return {"ok": True, "bonifico": None}
-        t = trovati[0]
+        t = (vivi or trovati)[0]
         stornato = not (t.get("reversed") is False and t.get("amount_reversed") == 0
                         and not isinstance(t.get("amount_reversed"), bool))
         return {"ok": True, "bonifico": {"id": t["id"], "importo_cents": t.get("amount"),
                                          "valuta": str(t.get("currency") or "").lower(),
-                                         "stornato": stornato}}
+                                         "stornato": stornato,
+                                         "stornato_tutto": _tornato_tutto(t)}}
 
     PAYOUTS = "https://api.stripe.com/v1/payouts"
     MOVIMENTI = "https://api.stripe.com/v1/balance_transactions"
@@ -446,14 +470,18 @@ class ProviderConnect:
           'fallito'    solo in versamenti failed/canceled (il codice di Stripe nel motivo);
           'stornato'   il bonifico e' tornato indietro, anche in parte;
           ''           NON SO (Stripe non risponde, nessun bonifico su Stripe, un versamento che
-                       non si puo' aprire): chi chiama non cambia niente. Mai solleva."""
+                       non si puo' aprire): chi chiama non cambia niente; con piu' bonifici per
+                       lo stesso riferimento 'bonifico' li elenca («tr_a, tr_b»). Mai solleva."""
         vuoto = {"stato": "", "motivo": "", "bonifico": "", "payout": ""}
         if not (self._key and isinstance(account_id, str) and account_id.startswith("acct_")
                 and isinstance(riferimento, str) and riferimento):
             return dict(vuoto, motivo="argomenti_non_validi")
         letto = self.bonifico_di(account_id, riferimento)
         if not letto.get("ok"):
-            return dict(vuoto, motivo=str(letto.get("motivo") or "bonifico illeggibile"))
+            # CR2b (13/12): piu' bonifici per lo stesso riferimento = l'host pagato piu' volte;
+            # i loro id vanno in 'bonifico' perche' il giro orario lo possa gridare
+            return dict(vuoto, motivo=str(letto.get("motivo") or "bonifico illeggibile"),
+                        bonifico=", ".join(letto.get("bonifici") or ()))
         b = letto.get("bonifico")
         if b is None:
             return dict(vuoto, motivo="nessun_bonifico_su_stripe")
