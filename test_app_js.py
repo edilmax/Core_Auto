@@ -392,5 +392,56 @@ class TestIlBonificoAManoDiceImportoEValutaVeri(unittest.TestCase):
         self.assertIn('d.payout.valuta', chiamate[0], 'il pulsante non passa la valuta')
 
 
+class TestCR2bOgniRifiutoDeiBonificiAManoHaLaSuaFrase(unittest.TestCase):
+    """CR2b (13/12). I due pulsanti dei bonifici a mano («Lo pago io a mano», «Bonifico fatto
+    dalla banca») mostrano il perche' di un rifiuto da un elenco codice -> frase
+    (AU_AMANO_PERCHE, AU_FATTO_PERCHE). Un codice nuovo del server che manca nell'elenco finisce
+    nella frase generica: «doppio pagamento» e «Stripe risponde ma non sa» sarebbero usciti come
+    «errore». I codici si leggono dal SERVER (albero sintattico di fase83), non da una lista
+    ricopiata qui: un codice aggiunto domani fa diventare rossa questa guardia lo stesso giorno."""
+
+    def _funzioni(self):
+        import ast
+        with open(os.path.join(RADICE, 'fase83_server.py'), encoding='utf-8') as f:
+            albero = ast.parse(f.read())
+        return ast, {n.name: n for n in ast.walk(albero) if isinstance(n, ast.FunctionDef)}
+
+    def _elenco(self, html, nome):
+        m = re.search(r'const ' + nome + r'=\{(.*?)\};', html, re.S)
+        self.assertIsNotNone(m, nome + ' non si trova piu\' in admin.html')
+        return dict(re.findall(r"(\w+):'(\w+)'", m.group(1)))
+
+    def test_ogni_rifiuto_dei_due_pulsanti_ha_la_sua_frase_nelle_8_lingue(self):
+        ast, fun = self._funzioni()
+        fatto = set()                    # «bonifico fatto»: i rifiuti 404 e 409 (non i guasti 5xx)
+        for n in ast.walk(fun['_admin_bonifico_fatto']):
+            if (isinstance(n, ast.Return) and isinstance(n.value, ast.Tuple)
+                    and isinstance(n.value.elts[0], ast.Constant)
+                    and n.value.elts[0].value in (404, 409)
+                    and isinstance(n.value.elts[1], ast.Dict)):
+                corpo = n.value.elts[1]
+                fatto |= {v.value for k, v in zip(corpo.keys, corpo.values)
+                          if isinstance(k, ast.Constant) and k.value == 'errore'
+                          and isinstance(v, ast.Constant)}
+        amano = {n.value.value for n in ast.walk(fun['_bonifico_a_mano'])
+                 if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)
+                 and n.value.value}
+        # il denominatore si dichiara (D18): se il lettore si rompe, non dice «tutto a posto»
+        self.assertGreaterEqual(len(fatto), 5, sorted(fatto))
+        self.assertGreaterEqual(len(amano), 5, sorted(amano))
+        for nuovo in ('stripe_incerto', 'doppio_su_stripe'):
+            self.assertIn(nuovo, fatto | amano, 'il lettore non vede i codici del server')
+        html = _leggi('admin.html')
+        for nome, codici in (('AU_FATTO_PERCHE', fatto), ('AU_AMANO_PERCHE', amano)):
+            elenco = self._elenco(html, nome)
+            mancano = sorted(codici - set(elenco))
+            self.assertEqual(mancano, [], '%s: rifiuti del server senza la loro frase (uscirebbe '
+                             'la frase generica): %s' % (nome, mancano))
+            for codice in codici:
+                frasi = re.findall(elenco[codice] + r':"([^"]+)"', html)
+                self.assertEqual(len(frasi), 8, '%s -> %s: non e\' nelle 8 lingue'
+                                 % (codice, elenco[codice]))
+
+
 if __name__ == '__main__':
     unittest.main()
