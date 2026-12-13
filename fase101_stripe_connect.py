@@ -26,6 +26,15 @@ def _intero_pos(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
 
+def _tornato_tutto(t: Dict[str, Any]) -> bool:
+    """CR2b (13/12): il bonifico e' tornato indietro TUTTO. Stripe: `reversed` «Whether the
+    transfer has been fully reversed. If the transfer is only partially reversed, this attribute
+    will still be false» (docs.stripe.com/api/transfers/object, letta il 13/12/2026); e in piu'
+    stornato quanto l'importo."""
+    return bool(t.get("reversed") is True and _intero_pos(t.get("amount_reversed"))
+                and t.get("amount_reversed") == t.get("amount"))
+
+
 def _importo_per_registro(minori: int, valuta: str) -> str:
     """r2 (23/10/2026, «autorizzato»): il registro scrive «87.00 EUR», non «8700 eur» -- chi
     legge le unita' minori come euro paga cento volte tanto. Con l'esponente vero della valuta
@@ -397,22 +406,22 @@ class ProviderConnect:
                 muto = True
             return dict({"ok": False, "motivo": _motivo_errore(exc)},
                         **({"non_risponde": True} if muto else {}))
-        if len(trovati) > 1:
-            return {"ok": False, "bonifici": [t["id"] for t in trovati],
+        # CR2b: uno tornato indietro TUTTO non paga l'host; con piu' bonifici contano gli altri
+        # (stornare quello in piu' e' il rimedio a un doppio: senza, «doppio» per sempre)
+        vivi = [t for t in trovati if not _tornato_tutto(t)]
+        if len(vivi) > 1:
+            return {"ok": False, "bonifici": [t["id"] for t in vivi],
                     "motivo": "%d bonifici per lo stesso riferimento: %s"
-                    % (len(trovati), ", ".join(t["id"] for t in trovati))}
+                    % (len(vivi), ", ".join(t["id"] for t in vivi))}
         if not trovati:
             return {"ok": True, "bonifico": None}
-        t = trovati[0]
+        t = (vivi or trovati)[0]
         stornato = not (t.get("reversed") is False and t.get("amount_reversed") == 0
                         and not isinstance(t.get("amount_reversed"), bool))
-        # CR2b: tornato indietro TUTTO («reversed: Whether the transfer has been fully reversed»,
-        # docs.stripe.com/api/transfers/object, letta il 13/12/2026) e stornato quanto l'importo
-        tutto = (t.get("reversed") is True and _intero_pos(t.get("amount_reversed"))
-                 and t.get("amount_reversed") == t.get("amount"))
         return {"ok": True, "bonifico": {"id": t["id"], "importo_cents": t.get("amount"),
                                          "valuta": str(t.get("currency") or "").lower(),
-                                         "stornato": stornato, "stornato_tutto": tutto}}
+                                         "stornato": stornato,
+                                         "stornato_tutto": _tornato_tutto(t)}}
 
     PAYOUTS = "https://api.stripe.com/v1/payouts"
     MOVIMENTI = "https://api.stripe.com/v1/balance_transactions"

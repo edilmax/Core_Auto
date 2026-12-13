@@ -840,6 +840,21 @@ class TestPilastroZero_IlBonificoAllHostNonSiPagaDueVolte(unittest.TestCase):
         r = ProviderConnect("sk", fetch=s).stato_versamento("acct_1", "R")
         self.assertEqual((r["stato"], r["bonifico"]), ("", "tr_a, tr_b"), r)
         self.assertIn("2 bonifici", r["motivo"])
+        # il rimedio a un doppio di Stripe e' stornare TUTTO quello in piu': da li' conta solo
+        # l'altro, o l'allarme gridava per sempre e il bonifico non arrivava mai a 'pagato'
+        indietro = {"reversed": True, "amount_reversed": 100}
+        for elenco, atteso in (
+                ([_bonifico("tr_a"), _bonifico("tr_b", **indietro)], ("tr_a", False)),
+                ([_bonifico("tr_a", **indietro), _bonifico("tr_b")], ("tr_b", False)),
+                ([_bonifico("tr_a", **indietro), _bonifico("tr_b", **indietro)], ("tr_a", True))):
+            with self.subTest(rimedio=[t["id"] for t in elenco if t["reversed"]]):
+                r = ProviderConnect("sk", fetch=_StripeLista(elenco)).bonifico_di("acct_1", "R")
+                self.assertTrue(r["ok"], r)
+                self.assertEqual((r["bonifico"]["id"], r["bonifico"]["stornato_tutto"]), atteso)
+        r = ProviderConnect("sk", fetch=_StripeLista(
+            [_bonifico("tr_a"), _bonifico("tr_b", amount_reversed=40)])).bonifico_di("acct_1", "R")
+        self.assertEqual((r["ok"], r.get("bonifici")), (False, ["tr_a", "tr_b"]),
+                         "stornato solo in parte: l'host ha ancora qualcosa in piu'")
         for s in (_StripeLista(lettura={"data": "x"}), _StripeLista(lettura=TimeoutError("t"))):
             with self.subTest(non_so=repr(s.lettura)[:30]):
                 r = ProviderConnect("sk", fetch=s).stato_versamento("acct_1", "R")
