@@ -9747,6 +9747,271 @@ class TestIlPagamentoAMano(_BancoDeiBonifici):
         self.assertEqual(len(stripe.bonifici), 1)
 
 
+class TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto(_BancoDeiBonifici):
+    """B1c-3 e B1c-4 (11/12). «Lo pago io a mano» porta il bonifico in 'in_transito' e lo
+    toglie a Stripe; poi niente diceva che il bonifico dalla banca fosse stato fatto davvero, e
+    il bonifico restava 'in_transito' per sempre, fuori da ogni controllo. Il pulsante nuovo
+    («Bonifico fatto dalla banca») lo chiude in 'pagato'. Si chiude solo un bonifico che Stripe
+    NON ha: uno partito su Stripe lo chiude il giro orario quando arriva in banca (B1).
+    B1c-4: se il giornale non aveva scritto la riga del bonifico a mano, il guardiano gridava
+    ogni giorno senza via d'uscita: lo stesso pulsante lo chiude."""
+
+    _rifiuto_di_stripe = TestIlPagamentoAMano._rifiuto_di_stripe
+    _soggiorno_confermato = TestIlPagamentoAMano._soggiorno_confermato
+    _lo_pago_io_a_mano = TestIlPagamentoAMano._lo_pago_io_a_mano
+
+    def _fatto(self, rif, chiave="ak"):
+        return self.g("POST", "/api/admin/payout/bonifico_fatto", {"riferimento": rif},
+                      {"X-Admin-Key": chiave})
+
+    def _preso_a_mano(self):
+        stripe = _StripeDeiBonifici(self._rifiuto_di_stripe(), ricorda_chiavi=False,
+                                    eseguito_prima=False)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.r._trasferisci_all_host(rif, netto)              # Stripe rifiuta
+        codice, risposta = self._lo_pago_io_a_mano(rif)
+        self.assertEqual(codice, 200, "premessa: %r" % (risposta,))
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito", "premessa")
+        return stripe, rif, netto
+
+    def test_B1c3_il_bonifico_fatto_dalla_banca_si_chiude_in_pagato(self):
+        stripe, rif, netto = self._preso_a_mano()
+        with self.assertLogs("core_auto.server", "WARNING") as log:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual(codice, 200, risposta)
+        self.assertEqual(risposta.get("stato"), "pagato")
+        self.assertEqual(risposta.get("importo_cents"), netto)
+        self.assertEqual(self.sis.payout.stato_di(rif), "pagato",
+                         "il bonifico fatto dalla banca resta 'in_transito' per sempre")
+        self.assertTrue(any("AZIONE: bonifico_a_mano_fatto" in r for r in log.output),
+                        log.output)
+        self.assertEqual(stripe.bonifici, [], "chiudere a mano non deve pagare con Stripe")
+        self.assertEqual(risposta.get("valuta"), "EUR")
+        codice, risposta = self._fatto(rif)                  # secondo clic
+        self.assertEqual(codice, 409, risposta)
+        self.assertEqual(risposta.get("errore"), "non_in_viaggio")
+        self.assertEqual(risposta.get("stato"), "pagato", "il pannello deve sapere perche'")
+
+    def test_B1c3_un_registro_che_non_si_legge_non_sembra_gia_chiuso(self):
+        """Caccia agli errori silenziosi (11/12): `info` torna None anche quando il database non
+        si legge; prima diventava 409 «non in viaggio», e l'operatore credeva gia' chiuso un
+        bonifico mai segnato. Ora e' 404 'bonifico_non_letto', e lo stato non cambia."""
+        _, rif, _ = self._preso_a_mano()
+        with mock.patch.object(self.sis.payout, "info", return_value=None):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (404, "bonifico_non_letto"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_B1c3_lo_stato_si_riguarda_dentro_il_lucchetto(self):
+        """Stripe si legge FUORI dal lucchetto (caccia agli errori, 11/12): se intanto lo stato e'
+        cambiato, il pulsante non scrive niente."""
+        _, rif, _ = self._preso_a_mano()
+        with mock.patch.object(self.sis.payout, "stato_di", return_value="trattenuto"), \
+                mock.patch.object(self.sis.payout, "aggiorna_stato") as scrivi:
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore"), risposta.get("stato")),
+                         (409, "non_in_viaggio", "trattenuto"), risposta)
+        scrivi.assert_not_called()
+
+    def test_B1c3_la_rotta_risponde_solo_al_POST(self):
+        """Mutazione sul PC dell'11/12: l'instradamento con `or` al posto di `and` mandava al
+        pulsante anche un GET su quell'indirizzo (e ogni POST delle rotte che vengono dopo)."""
+        _, rif, _ = self._preso_a_mano()
+        codice, _r = self.g("GET", "/api/admin/payout/bonifico_fatto", None, {"X-Admin-Key": "ak"})
+        self.assertEqual(codice, 404, _r)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_B1c3_un_bonifico_partito_su_Stripe_non_si_chiude_a_mano(self):
+        stripe = _StripeDeiBonifici(None, ricorda_chiavi=True)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.r._trasferisci_all_host(rif, netto)
+        self.assertEqual(len(stripe.bonifici), 1, "premessa: il bonifico e' su Stripe")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito", "premessa")
+        codice, risposta = self._fatto(rif)
+        self.assertEqual(codice, 409, risposta)
+        self.assertEqual(risposta.get("errore"), "bonifico_stripe")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_B1c3_un_bonifico_Connect_nel_giornale_non_si_chiude_anche_se_Stripe_non_lo_mostra(self):
+        """Un bonifico partito puo' non comparire ancora nella lista di Stripe (RV1 del
+        21/10): la riga del giornale del bonifico Connect basta a dire di no."""
+        stripe = _StripeDeiBonifici(None, ricorda_chiavi=True)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.r._trasferisci_all_host(rif, netto)
+        self.assertIn("payout_host", self._tipi(rif), "premessa")
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": True, "bonifico": None}):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "bonifico_stripe"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_B1c3_un_bonifico_Connect_che_ha_perso_la_riga_non_si_chiude_a_mano(self):
+        """Revisione /code-review dell'11/12: il bonifico Connect parte, la sua riga del giornale
+        si perde (il giornale non rompe mai un pagamento) e Stripe non lo mostra ancora. Prima il
+        pulsante lo segnava 'pagato', e B1 smetteva di seguirlo. Con un conto si chiude a mano
+        solo cio' che una persona ha potuto prendere in carico: dopo un RIFIUTO certo di Stripe."""
+        stripe = _StripeDeiBonifici(None, ricorda_chiavi=True)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        vero = self.r._giornale
+
+        def _giornale_che_perde_il_bonifico(**k):
+            if k.get("tipo") == "payout_host":
+                return None
+            return vero(**k)
+        with mock.patch.object(self.r, "_giornale", _giornale_che_perde_il_bonifico):
+            self.r._trasferisci_all_host(rif, netto)
+        self.assertEqual(len(stripe.bonifici), 1, "premessa: il bonifico e' su Stripe")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito", "premessa")
+        self.assertNotIn("payout_host", self._tipi(rif), "premessa: la riga manca")
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": True, "bonifico": None}):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "bonifico_stripe"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_B1c3_il_bonifico_di_un_host_che_non_c_e_piu_non_si_chiude_a_mano(self):
+        """CR3 (/code-review dell'11/12, riparato il 12/12): `info_host` risponde None per un
+        host che non esiste piu', e «nessun conto Stripe» lo faceva credere in mano a una
+        persona: il pulsante lo segnava 'pagato' senza rileggere Stripe. Senza la riga
+        «bonifico A MANO» non si sa chi lo paga: non si chiude, e lo seguono gli allarmi."""
+        rif = "pren-host-sparito"
+        self.sis.payout.registra_maturato(rif, "host_che_non_c_e_piu", 11, "EUR")
+        self.assertIs(self.sis.payout.aggiorna_stato(rif, "in_transito"), True, "premessa")
+        self.assertIsNone(self.sis.registro_host.info_host("host_che_non_c_e_piu"), "premessa")
+        codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (409, "bonifico_stripe"), risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito",
+                         "il bonifico di un host sparito e' stato segnato pagato a mano")
+
+    def test_B1c4_senza_la_riga_del_giornale_si_chiude_lo_stesso(self):
+        stripe = _StripeDeiBonifici(self._rifiuto_di_stripe(), ricorda_chiavi=False,
+                                    eseguito_prima=False)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.r._trasferisci_all_host(rif, netto)
+        vero = self.r._giornale
+
+        def _giornale_che_perde_il_bonifico_a_mano(**k):
+            if k.get("tipo") == "payout_host":
+                return None                                  # isolato, in silenzio
+            return vero(**k)
+        with mock.patch.object(self.r, "_giornale", _giornale_che_perde_il_bonifico_a_mano):
+            codice, _ = self._lo_pago_io_a_mano(rif)
+        self.assertEqual(codice, 200, "premessa")
+        self.assertNotIn("payout_host", self._tipi(rif), "premessa: la riga manca")
+        codice, risposta = self._fatto(rif)
+        self.assertEqual(codice, 200, risposta)
+        self.assertEqual(self.sis.payout.stato_di(rif), "pagato")
+
+    def test_B1c3_porte_chiuse_e_Stripe_muto(self):
+        _, rif, _ = self._preso_a_mano()
+        self.assertEqual(self._fatto(rif, chiave="sbagliata")[0], 401)
+        with mock.patch.object(self.r, "_puo_azione", return_value=False):
+            self.assertEqual(self._fatto(rif)[0], 403, "il ruolo 'supporto' non chiude bonifici")
+        codice, risposta = self.g("POST", "/api/admin/payout/bonifico_fatto",
+                                  {"riferimento": "R\nfinto"}, {"X-Admin-Key": "ak"})
+        self.assertEqual((codice, risposta.get("errore")), (422, "campi_non_validi"))
+        with mock.patch.object(self.sis.connect, "bonifico_di",
+                               return_value={"ok": False, "motivo": "timeout"}):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (503, "stripe_non_risponde"), risposta)
+        with mock.patch.object(self.sis.payout, "aggiorna_stato", return_value=False):
+            codice, risposta = self._fatto(rif)
+        self.assertEqual((codice, risposta.get("errore")), (503, "registro_non_aggiornato"))
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito",
+                         "un rifiuto ha cambiato lo stato del bonifico")
+
+
+class TestB1c3_IlBonificoAManoNonConfermatoSiSaEntroPocheOre(_BancoDeiBonifici):
+    """B1c-3 (11/12), il fondatore: «se noi l'abbiamo mandato e la banca l'ha preso in carico, e'
+    meglio saperlo subito, massimo in un'ora, 2» e «prima anticipiamo e meno figure di merda».
+    Il guardiano intero gira una volta al giorno: e' il passo ORARIO del suo thread a guardare i
+    bonifici presi a mano, e a gridare (ERROR, che il watchdog porta su Telegram) UNA volta per
+    bonifico, appena passate le ore della soglia senza «Bonifico fatto dalla banca»."""
+
+    _rifiuto_di_stripe = TestIlPagamentoAMano._rifiuto_di_stripe
+    _soggiorno_confermato = TestIlPagamentoAMano._soggiorno_confermato
+    _lo_pago_io_a_mano = TestIlPagamentoAMano._lo_pago_io_a_mano
+    _preso_a_mano = TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto._preso_a_mano
+    _fatto = TestB1c_IlBonificoAManoSiChiudeQuandoLaBancaLoHaFatto._fatto
+
+    def _ts(self, rif):
+        righe = [r for r in self.sis.payout.tutti(stato="in_transito")
+                 if r["prenotazione_id"] == rif]
+        self.assertEqual(len(righe), 1, "premessa: il bonifico preso a mano non e' in viaggio")
+        return righe[0]["ts"]
+
+    def test_grida_UNA_volta_appena_passate_le_ore_della_soglia(self):
+        import fase83_server as S
+        import fase186_guardiano as G
+        _s, rif, netto = self._preso_a_mano()
+        ts, detti = self._ts(rif), set()
+        soglia = G.ORE_A_MANO_SENZA_CONFERMA * 3600
+        with mock.patch.object(S.logger, "error") as err:
+            self.assertEqual(S._a_mano_non_confermati_orari(self.sis, detti, ora=lambda: ts + soglia),
+                             [], "grida prima della soglia")
+        err.assert_not_called()
+        with self.assertLogs("core_auto.server", "ERROR") as log:
+            self.assertEqual(S._a_mano_non_confermati_orari(
+                self.sis, detti, ora=lambda: ts + soglia + 1), [rif],
+                "un bonifico preso a mano e non confermato oltre la soglia non grida")
+        testa = log.records[0].getMessage()[:160]     # il watchdog ne porta 160 caratteri
+        self.assertIn("BONIFICO A MANO NON CONFERMATO", testa)
+        self.assertIn(S._rif_per_registro(rif), testa)
+        self.assertIn(str(netto), testa)
+        with mock.patch.object(S.logger, "error") as err:
+            self.assertEqual(S._a_mano_non_confermati_orari(
+                self.sis, detti, ora=lambda: ts + soglia + 7200), [])
+        err.assert_not_called()                        # una volta per bonifico, non ogni ora
+
+    def test_tace_quando_la_banca_l_ha_fatto_e_lo_dimentica(self):
+        import fase83_server as S
+        _s, rif, _n = self._preso_a_mano()
+        ts = self._ts(rif)
+        codice, risposta = self._fatto(rif)
+        self.assertEqual(codice, 200, "premessa: %r" % (risposta,))
+        detti = {rif}
+        with mock.patch.object(S.logger, "error") as err:
+            self.assertEqual(S._a_mano_non_confermati_orari(
+                self.sis, detti, ora=lambda: ts + 30 * 86400), [])
+        err.assert_not_called()
+        self.assertEqual(detti, set(), "chi e' stato confermato resta nella memoria del giro")
+
+    def test_un_registro_guasto_non_tace_e_non_ferma_il_thread(self):
+        """Gira nel thread del Guardiano: non solleva mai (un'eccezione lo fermerebbe per
+        sempre), e un registro guasto e' un ERROR «CIECO» col suo traceback, mai il silenzio."""
+        import sqlite3
+        import fase83_server as S
+        with mock.patch.object(self.sis.payout, "tutti",
+                               side_effect=sqlite3.OperationalError("disk I/O error")):
+            with self.assertLogs("core_auto.server", "ERROR") as log:
+                self.assertIsNone(S._a_mano_non_confermati_orari(self.sis, set()))
+        self.assertIn("CIECO", log.records[0].getMessage())
+        # `exc_info=False` lascia False nella riga, non None: si pretende l'eccezione VERA
+        # (sopravviveva `exc_info=True` -> `False`, mutazione sul PC dell'11/12).
+        exc = log.records[0].exc_info
+        self.assertTrue(isinstance(exc, tuple) and isinstance(exc[1], sqlite3.OperationalError),
+                        "l'errore senza il suo traceback: %r" % (exc,))
+
+    def test_il_thread_del_guardiano_lo_chiama_ogni_ora(self):
+        import ast
+        with io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fase83_server.py"),
+                     encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        tick = [n for n in ast.walk(albero)
+                if isinstance(n, ast.FunctionDef) and n.name == "_tick_guardiano"]
+        self.assertEqual(len(tick), 1, "misura non valida: il tick del guardiano non si trova")
+        chiamate = [n.func.id for n in ast.walk(tick[0])
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+        self.assertEqual(chiamate.count("_a_mano_non_confermati_orari"), 2,
+                         "il controllo dei bonifici a mano deve girare in OGNI ora: nel passo "
+                         "orario E nell'ora del giro quotidiano (caccia agli errori, 11/12)")
+
+
 class TestIlGiroDeiBonificiFermiLasciaLaTraccia(unittest.TestCase):
     """R3 (21/10): il giro dei bonifici fermi e' il PRIMO passo di `_tick_garanzia`, una
     chiusura dentro `servi()`: si legge l'albero sintattico, come

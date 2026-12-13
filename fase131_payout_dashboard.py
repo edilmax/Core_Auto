@@ -341,7 +341,11 @@ class PayoutDashboard:
         """TUTTE le righe payout (non di un singolo host). Read-only. Serve al Guardiano
         degli stati impossibili: cercare i bonifici 'maturato' fermi da troppo tempo e le
         righe il cui host non esiste piu' (payout orfano dopo una cancellazione forzata).
-        Ordine per ts crescente (le piu' vecchie prima)."""
+        Ordine per ts crescente (le piu' vecchie prima).
+        V1 (B1c, 11/12): lo legge anche il giro orario che PAGA. Un errore del database SOLLEVA
+        (prima tornava [], cioe' «nessun bonifico»: il giro non pagava nessuno e taceva, e il
+        Guardiano si diceva pulito); oltre il tetto le righe in piu' non si leggono, e lo dice
+        un ERROR col codice `tetto_raggiunto` invece del silenzio."""
         lim = limit if isinstance(limit, int) and 0 < limit <= 5000 else 2000
         sql = "SELECT prenotazione_id, host_id, minori, valuta, stato, ts FROM payout"
         par: List[Any] = []
@@ -349,17 +353,22 @@ class PayoutDashboard:
             sql += " WHERE stato=?"
             par.append(stato)
         sql += " ORDER BY ts, prenotazione_id LIMIT ?"
-        par.append(lim)
+        par.append(lim + 1)                      # una in piu': dice se il tetto ha tagliato
         con = self._apri()
         try:
-            return [{"prenotazione_id": r[0], "host_id": r[1], "minori": int(r[2]),
-                     "valuta": r[3], "stato": r[4], "ts": int(r[5])}
-                    for r in con.execute(sql, par)]
+            righe = [{"prenotazione_id": r[0], "host_id": r[1], "minori": int(r[2]),
+                      "valuta": r[3], "stato": r[4], "ts": int(r[5])}
+                     for r in con.execute(sql, par)]
         except Exception:
-            logger.warning("tutti payout fallita (ISOLATA)", exc_info=True)
-            return []
+            logger.warning("tutti payout fallita: chi legge lo sa (sollevata)", exc_info=True)
+            raise
         finally:
             con.close()
+        if len(righe) > lim:
+            logger.error("REGISTRO DEI BONIFICI OLTRE IL TETTO | codice: tetto_raggiunto | stato: "
+                         "%s | letti i %d piu' vecchi, i piu' recenti NON sono stati letti",
+                         _rif_per_registro(stato or "tutti"), lim)
+        return righe[:lim]
 
     def imposta_importo(self, prenotazione_id: str, minori: int,
                         solo_se_stato: Optional[str] = None) -> bool:

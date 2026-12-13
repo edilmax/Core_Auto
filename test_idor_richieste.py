@@ -162,7 +162,11 @@ class TestIdorRichieste(unittest.TestCase):
             # deve dire «nego e rispondo 503» (falso allarme): dice che decide la richiesta
             riga = [r for r in reg.output if "sottocodice: decidi_richiesta" in r]
             self.assertTrue(riga, reg.output)
-            self.assertNotIn("503", riga[0])
+            # solo il MESSAGGIO (12/12, PR #389): la riga porta anche il riferimento casuale e la
+            # traccia con i numeri di riga, e un «...0503...» li' faceva rossa la prova a caso
+            self.assertIn("| messaggio:", riga[0], riga[0])
+            messaggio = riga[0].split("| messaggio:", 1)[1].split("\n", 1)[0]
+            self.assertNotIn("503", messaggio)
             self.assertIn("padrone scritto sulla richiesta", riga[0])
             self.assertEqual(sis.pagamenti_pendenti.info(ref)["stato"], "in_attesa_host")
             st, out = g("POST", "/api/host/richieste/rifiuta", {"riferimento": ref}, HA)

@@ -2912,6 +2912,8 @@ class RouterHTTP:
             return self._admin_rimborsa_dovuto(body, headers)    # il pulsante, uno per volta
         if metodo == "POST" and path == "/api/admin/payout/pagato_a_mano":
             return self._admin_pagato_a_mano(body, headers)      # R1: «Lo pago io a mano»
+        if metodo == "POST" and path == "/api/admin/payout/bonifico_fatto":
+            return self._admin_bonifico_fatto(body, headers)     # B1c-3: «fatto dalla banca»
         if metodo == "GET" and path == "/api/admin/controversie":
             return self._admin_controversie(query, headers)
         if metodo == "POST" and path == "/api/admin/controversia/risolvi":
@@ -6538,6 +6540,65 @@ class RouterHTTP:
                      "valuta": riga.get("valuta") or "EUR",
                      "nota": "adesso fai il bonifico dalla banca: il sistema non lo paga piu' "
                              "da solo"}
+
+    def _admin_bonifico_fatto(self, body, headers):
+        """«BONIFICO FATTO DALLA BANCA» (B1c-3, 11/12): chiude in 'pagato' un bonifico preso in
+        carico a mano. Prima restava 'in_transito' per sempre: nessuno registrava che il
+        bonifico dalla banca fosse stato fatto, e il Guardiano non poteva distinguere un host
+        pagato da uno dimenticato. Chiude solo un bonifico che Stripe NON ha (rilettura di
+        Stripe e giornale senza bonifico Connect): uno partito su Stripe lo chiude il giro
+        orario quando arriva in banca (B1). Vale anche se il giornale non aveva scritto la riga
+        del bonifico a mano (B1c-4). Non muove soldi: cambia lo stato, dentro `_BONIFICI_LOCK`."""
+        if not self._auth_admin(headers):
+            return 401, {"errore": "unauthorized"}
+        if not self._bunker_ok_o_field(headers, azione="pagato_a_mano"):
+            return 403, {"errore": "bunker_richiesto"}
+        if not self._puo_azione(headers, "pagato_a_mano"):   # 'supporto' non chiude bonifici
+            return 403, {"errore": "permesso_negato_ruolo"}
+        dati = self._json(body)
+        if dati is None:
+            return 400, {"errore": "json_non_valido"}
+        rif = dati.get("riferimento")
+        if not (isinstance(rif, str) and _RIFERIMENTO_VALIDO.match(rif)):
+            return 422, {"errore": "campi_non_validi"}
+        pd = getattr(self._sys, "payout", None)
+        if pd is None:
+            return 503, {"errore": "payout_non_attivo"}
+        riga = pd.info(rif)
+        if riga is None:          # assente, o un registro che non si legge (`info` lo isola):
+            return 404, {"errore": "bonifico_non_letto", "riferimento": rif}   # mai «gia' chiuso»
+        if riga["stato"] != "in_transito":
+            return 409, {"errore": "non_in_viaggio", "stato": riga["stato"], "riferimento": rif}
+        # La stessa regola dell'allarme delle 2 ore (fase186): con un conto Stripe si chiude a
+        # mano solo dopo un rifiuto certo di Stripe, o un bonifico Connect che ha perso la sua
+        # riga e che Stripe non mostra ancora diventerebbe 'pagato' (/code-review, 11/12).
+        # Un giornale o un registro che non si leggono -> 500 dal router, e lo stato non cambia.
+        from fase186_guardiano import _in_mano_a_una_persona
+        if not _in_mano_a_una_persona(self._sys, riga):
+            return 409, {"errore": "bonifico_stripe", "riferimento": rif}
+        reg = getattr(self._sys, "registro_host", None)
+        acct = ((reg.info_host(riga["host_id"]) if reg is not None else None)
+                or {}).get("stripe_account_id", "")
+        if acct:
+            # Stripe FUORI dal lucchetto (anche 15 s a pagina: dentro fermerebbe ogni bonifico).
+            # Un bonifico in mano a una persona non lo paga nessun giro; lo stato si riguarda
+            # dentro il lucchetto, prima di scriverlo.
+            leggi = getattr(getattr(self._sys, "connect", None), "bonifico_di", None)
+            letto = leggi(acct, rif) if leggi is not None else None
+            if not (isinstance(letto, dict) and letto.get("ok")):
+                return 503, {"errore": "stripe_non_risponde", "riferimento": rif}
+            if letto.get("bonifico") is not None:
+                return 409, {"errore": "bonifico_stripe", "riferimento": rif}
+        with _BONIFICI_LOCK:
+            adesso = pd.stato_di(rif)       # cambiato mentre si leggeva Stripe?
+            if adesso != "in_transito":
+                return 409, {"errore": "non_in_viaggio", "stato": adesso, "riferimento": rif}
+            if pd.aggiorna_stato(rif, "pagato") is not True:
+                return 503, {"errore": "registro_non_aggiornato", "riferimento": rif}
+        logger.warning("ADMIN_ACTION | OGGETTO: %s | AZIONE: bonifico_a_mano_fatto | IP: %s",
+                       _rif_per_registro(rif), self._client_ip(headers))
+        return 200, {"stato": "pagato", "riferimento": rif, "importo_cents": riga["minori"],
+                     "valuta": riga["valuta"]}
 
     def _admin_controversie(self, query, headers):
         """Elenco delle CONTROVERSIE aperte (garanzie contestate): l'operatore le vede, sente
@@ -16567,6 +16628,38 @@ def _invarianti_orari(sistema: Any) -> Optional[Dict[str, Any]]:
     return scansiona_archivi(_oso.path.dirname(fin))
 
 
+def _a_mano_non_confermati_orari(sistema: Any, detti: set, ora: Any = None
+                                 ) -> Optional[List[str]]:
+    """B1c-3 (11/12), il fondatore: «meglio saperlo subito, massimo in un'ora, 2». Il passo
+    ORARIO del Guardiano (chiamato anche nell'ora del giro quotidiano): un bonifico in mano a
+    una persona e non chiuso con «Bonifico fatto dalla banca» oltre la soglia (fase186) grida
+    con un ERROR, che il watchdog porta su Telegram, UNA volta per bonifico (`detti`, la
+    memoria del thread: dopo un riavvio si ripete, mai il contrario). Il giro quotidiano lo
+    ripete nell'email finche' non e' chiuso. Non solleva MAI (gira nel thread del Guardiano):
+    un registro guasto e' un ERROR «CIECO» col suo perche', e ritorna None."""
+    try:
+        from fase186_guardiano import _ora, _presi_a_mano_mai_confermati
+        righe = _presi_a_mano_mai_confermati(sistema, _ora(ora))
+        detti.intersection_update({str(r.get("prenotazione_id")) for r in righe})
+        nuovi: List[str] = []
+        for r in righe:
+            rif = str(r.get("prenotazione_id"))
+            if rif in detti:
+                continue
+            detti.add(rif)
+            nuovi.append(rif)
+            logger.error("BONIFICO A MANO NON CONFERMATO | RIF: %s | %s %s | da %s ore nessuno "
+                         "ha premuto «Bonifico fatto dalla banca»: l'host potrebbe non essere "
+                         "pagato | host: %s", _rif_per_registro(rif), r.get("minori"),
+                         r.get("valuta"), r.get("ore_senza_conferma"),
+                         _rif_per_registro(r.get("host_id", "?")))
+        return nuovi
+    except Exception:
+        logger.error("BONIFICI A MANO: controllo orario CIECO | codice: lettura_fallita | per "
+                     "quest'ora nessuno guarda i bonifici presi a mano", exc_info=True)
+        return None
+
+
 def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
           cartella_statica: str = "deploy", host_key: Optional[str] = None,
           base_url: str = "", admin_key: Optional[str] = None
@@ -17221,6 +17314,7 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
         def _tick_guardiano():
             import time as _tg
             giro = 0
+            a_mano_detti: set = set()       # B1c-3: un allarme per bonifico, non uno all'ora
             while True:
                 # Casella 14 del blocco SOLDI (2026-09-06, «autorizzato» del fondatore): i cinque
                 # invarianti sugli archivi veri girano OGNI ORA (`_invarianti_orari`, riga col suo
@@ -17232,9 +17326,11 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
                     except Exception:
                         logger.error("invarianti orari: passo fallito (thread TENUTO VIVO)",
                                      exc_info=True)
+                    _a_mano_non_confermati_orari(sistema, a_mano_detti)   # non solleva mai
                     giro += 1
                     _tg.sleep(3600)
                     continue
+                _a_mano_non_confermati_orari(sistema, a_mano_detti)       # anche in quest'ora
                 try:
                     from fase186_guardiano import riassunto_html
                     from fase202_invarianti_archivi import giro_quotidiano

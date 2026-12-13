@@ -729,6 +729,12 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
                          valore={"stato": "preso_in_carico", "riferimento": rif_conf})
         self.assertEqual(am["importo_cents"], int(self.sis.payout.info(rif_conf)["minori"]))
         self.assertEqual(self.sis.payout.stato_di(rif_conf), "in_transito")
+        # B1c-3 (11/12): «Bonifico fatto dalla banca» lo chiude in 'pagato'
+        self.chiama("POST", "/api/admin/payout/bonifico_fatto", 200,
+                    [("importo_cents", int), ("valuta", str)],
+                    body={"riferimento": rif_conf}, headers=BK,
+                    valore={"stato": "pagato", "riferimento": rif_conf})
+        self.assertEqual(self.sis.payout.stato_di(rif_conf), "pagato")
 
         self.chiama("GET", "/api/admin/verifiche/fascicolo", 200, [("fascicolo", dict)],
                     query={"host_id": host_id}, headers=BK)
@@ -888,7 +894,7 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         inesistenti = provate - dichiarate
         self.assertEqual(inesistenti, set(),
                          "provate rotte che il router non dichiara: %s" % sorted(inesistenti))
-        self.assertEqual(len(dichiarate), 145,          # + lo stato dei collegamenti (30/10)
+        self.assertEqual(len(dichiarate), 146,          # + «Bonifico fatto dalla banca» (B1c, 11/12)
                          "il router ha %d rotte: la mappa del collaudo va aggiornata"
                          % len(dichiarate))
         # nessuna 5xx inattesa: solo le due dormienti dichiarate

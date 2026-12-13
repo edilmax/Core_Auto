@@ -602,15 +602,20 @@ class TestContaGiustaEControversieColLoroNome(_Base):
         self.assertIn("cambio_valuta_fermo", rep["anomalie"], rep["anomalie"])
         self.assertEqual(rep["conta"], 1, rep["anomalie"])
 
-    def test_un_archivio_che_non_sa_elencare_le_controversie_NON_grida(self):
-        """Sopravvissuto del giro sul diff (fase186:350): come gli altri controlli del
-        Guardiano, un archivio senza quel metodo non e' un'anomalia."""
+    def test_un_archivio_che_non_sa_elencare_le_controversie_e_CIECO(self):
+        """Sopravvissuto del giro sul diff (fase186:350). Prima pretendeva «pulito»: V2 del B1c
+        (11/12) l'ha girata, perche' un archivio che non sa rispondere non ha guardato niente
+        (la riga 142 del guardiano chiama un [] su guasto «una BUGIA travestita»). Cieco, e
+        lo dice: nessun'altra anomalia inventata."""
         class _GaranziaSenzaElenco:
             def aperte_scadute(self, **kw):
                 return []
+
+            def aperte(self, **kw):
+                return []
         self.sys.garanzia = _GaranziaSenzaElenco()
         rep = G.scansiona(self.sys, ora=lambda: self.now)
-        self.assertTrue(rep["pulito"], rep["anomalie"])
+        self.assertEqual(rep["anomalie"], {"controllo_cieco": ["_controversie_aperte"]})
 
     def test_un_elenco_delle_controversie_ROTTO_e_un_controllo_CIECO(self):
         class _GaranziaRotta:
@@ -682,9 +687,26 @@ class TestBonificoFermoEOrfano(_Base):
         self.assertFalse(rep["pulito"])
         self.assertIn("bonifico_fermo", rep["anomalie"])
 
-    def _in_viaggio_da(self, rif, giorni, stato="in_transito"):
+    def test_bonifico_fermo_il_confine_al_secondo(self):
+        """Mutazione sul PC dell'11/12: `<` diventato `<=` sulla soglia dei bonifici fermi non
+        lo vedeva nessuno. Alla soglia esatta tace, un secondo dopo grida."""
+        e = self.sys.registro_host.registra("confine@g.it", "password1", accetta_termini=True)
+        self.assertTrue(getattr(e, "ok", False), "registrazione host fallita: %r" % e)
+        self.sys.payout.registra_maturato("pren-fermo-confine", e.host_id, 25000, "EUR")
+        self._sposta("pren-fermo-confine", self.now - G.GIORNI_PAYOUT_FERMO * 86400)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertNotIn("bonifico_fermo", rep["anomalie"], "grida alla soglia esatta")
+        self._sposta("pren-fermo-confine", self.now - G.GIORNI_PAYOUT_FERMO * 86400 - 1)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual([r["prenotazione_id"] for r in rep["anomalie"].get("bonifico_fermo", [])],
+                         ["pren-fermo-confine"])
+
+    def _in_viaggio_da(self, rif, giorni, stato="in_transito", conto=True):
         e = self.sys.registro_host.registra("%s@g.it" % rif, "password1", accetta_termini=True)
         self.assertTrue(getattr(e, "ok", False), "registrazione host fallita: %r" % e)
+        if conto:    # un bonifico Connect parte solo verso un host col conto Stripe (B1c, 11/12)
+            self.assertTrue(self.sys.registro_host.imposta_stripe_account(
+                e.host_id, "acct_%s" % rif.replace("-", "")), "premessa: conto non collegato")
         pay = self.sys.payout
         pay.registra_maturato(rif, e.host_id, 11, "EUR")
         self.assertIs(pay.aggiorna_stato(rif, "in_transito"), True)
@@ -862,6 +884,297 @@ class TestBonificoFermoEOrfano(_Base):
         self.assertFalse(rep["pulito"])
         self.assertIn("payout_orfano", rep["anomalie"])
         self.assertEqual(rep["anomalie"]["payout_orfano"][0]["host_id"], "host_fantasma")
+
+    # ── B1c-3 (11/12): il bonifico preso A MANO che nessuno conferma ──────────────────────
+    def _preso_a_mano_da(self, rif, giorni, stato="in_transito"):
+        self._in_viaggio_da(rif, giorni, stato)
+        self.assertIsNotNone(self.sys.finanza.movimento(
+            tipo="payout_host", riferimento=rif, soggetto="host:h", importo_cents=11,
+            valuta="EUR", causale=self._causale_a_mano_di_fase83(), evento_id=None),
+            "premessa non valida: la riga del giornale non e' stata scritta")
+
+    def _a_mano(self, rep):
+        return [r["prenotazione_id"]
+                for r in rep["anomalie"].get("bonifico_a_mano_mai_confermato") or []]
+
+    def test_B1c3_un_bonifico_preso_A_MANO_e_mai_confermato_e_un_allarme(self):
+        """«Lo pago io a mano» toglieva il bonifico da OGNI controllo per sempre: se la persona
+        poi non faceva il bonifico dalla banca, l'host restava senza soldi e nessuno lo diceva.
+        Dopo la soglia il guardiano grida, col suo titolo nell'email."""
+        self._preso_a_mano_da("pren-dimenticata", 30)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), ["pren-dimenticata"],
+                         "un bonifico preso a mano e mai confermato da 30 giorni non grida: %r"
+                         % (rep["anomalie"],))
+        self.assertNotIn("bonifico_in_viaggio_senza_esito", rep["anomalie"])
+        import html
+        self.assertIn(html.escape(G._TITOLI["bonifico_a_mano_mai_confermato"]),
+                      G.riassunto_html(rep))
+
+    def _sposta(self, rif, ts):
+        con = self.sys.payout._apri()
+        with con:
+            con.execute("UPDATE payout SET ts=? WHERE prenotazione_id=?", (ts, rif))
+        con.close()
+
+    def test_B1c3_il_confine_della_soglia_al_secondo(self):
+        self._preso_a_mano_da("pren-confine", 0)
+        self._sposta("pren-confine", self.now - G.ORE_A_MANO_SENZA_CONFERMA * 3600)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), [], "grida su un bonifico a mano appena fatto")
+        self._sposta("pren-confine", self.now - G.ORE_A_MANO_SENZA_CONFERMA * 3600 - 1)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), ["pren-confine"])
+        self.assertEqual(rep["anomalie"]["bonifico_a_mano_mai_confermato"][0]
+                         ["ore_senza_conferma"], G.ORE_A_MANO_SENZA_CONFERMA)
+
+    def test_B1c3_la_soglia_e_quella_decisa_dal_fondatore(self):
+        """Il fondatore, 11/12: «e' meglio saperlo subito, massimo in un'ora, 2» («prima
+        anticipiamo e meno figure di merda»). Non sotto l'ora: chi ha preso in carico il
+        bonifico deve avere il tempo di entrare in banca e farlo."""
+        self.assertGreaterEqual(G.ORE_A_MANO_SENZA_CONFERMA, 1)
+        self.assertLessEqual(G.ORE_A_MANO_SENZA_CONFERMA, 2)
+
+    def test_B1c4_preso_a_mano_SENZA_la_riga_del_giornale_grida_lo_stesso(self):
+        """/code-review e caccia agli errori silenziosi, 11/12: la riga «bonifico A MANO» puo'
+        non essere scritta (il giornale non rompe mai un pagamento). L'allarme delle 2 ore non
+        guarda solo quella: e' nelle mani di una persona anche un bonifico verso un host SENZA
+        conto Stripe (nessun bonifico Connect puo' esserci), o dopo un RIFIUTO certo di Stripe
+        (la riga 'payout_manuale', la condizione per prenderlo in carico con un conto)."""
+        oltre = self.now - G.ORE_A_MANO_SENZA_CONFERMA * 3600 - 1
+        self._in_viaggio_da("pren-senza-conto", 0, conto=False)
+        self._sposta("pren-senza-conto", oltre)
+        self._in_viaggio_da("pren-rifiutata", 0)
+        self.assertIsNotNone(self.sys.finanza.movimento(
+            tipo="payout_manuale", riferimento="pren-rifiutata", soggetto="host:h",
+            importo_cents=11, valuta="EUR", causale="Stripe ha rifiutato il bonifico",
+            evento_id=None), "premessa non valida: la riga del rifiuto non e' stata scritta")
+        self._sposta("pren-rifiutata", oltre)
+        self._in_viaggio_da("pren-connect-3", 0)
+        self._sposta("pren-connect-3", oltre)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(sorted(self._a_mano(rep)), ["pren-rifiutata", "pren-senza-conto"],
+                         "un bonifico in mano a una persona senza la sua riga nel giornale non "
+                         "grida, o un Connect grida come se fosse a mano: %r" % (rep["anomalie"],))
+
+    def test_B1c3_un_bonifico_a_mano_CONFERMATO_tace(self):
+        self._preso_a_mano_da("pren-confermata", 30, "pagato")
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), [])
+
+    def test_B1c3_un_bonifico_Connect_non_e_un_bonifico_a_mano(self):
+        self._in_viaggio_da("pren-connect-2", 10)
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), [])
+
+    def test_B1c3_un_host_che_non_c_e_piu_non_vuol_dire_senza_conto_Stripe(self):
+        """/code-review dell'11/12, rilievo vero: `info_host` risponde None per un host che non
+        esiste piu', e «nessun conto Stripe» ne faceva un bonifico «in mano a una persona»: il
+        pulsante «Bonifico fatto dalla banca» lo chiudeva senza rileggere Stripe, e il controllo
+        dei 21 giorni lo perdeva. Senza la riga «bonifico A MANO» non si sa: resta in viaggio
+        (e lo dice anche `payout_orfano`)."""
+        pay = self.sys.payout
+        pay.registra_maturato("pren-host-sparito", "host_fantasma", 11, "EUR")
+        self.assertIs(pay.aggiorna_stato("pren-host-sparito", "in_transito"), True)
+        self._sposta("pren-host-sparito",
+                     self.now - G.GIORNI_IN_VIAGGIO_SENZA_ESITO * 86400 - 1)
+        self.assertIs(G._in_mano_a_una_persona(self.sys, pay.info("pren-host-sparito")), False,
+                      "un host sparito e' stato preso per un host senza conto Stripe")
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), [])
+        self.assertEqual([r["prenotazione_id"] for r in
+                          rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []],
+                         ["pren-host-sparito"])
+
+    def test_B1c3_senza_registro_degli_host_resta_un_bonifico_in_viaggio(self):
+        """Ramo difensivo (D19), stato costruito a mano: senza il registro degli host non si sa
+        se l'host ha un conto Stripe, e un bonifico senza righe nel giornale resta a
+        `_payout_in_viaggio`, non diventa «preso a mano» (sopravviveva `return False` ->
+        `True` alla mutazione sul PC dell'11/12)."""
+        self._in_viaggio_da("pren-senza-registro", G.GIORNI_IN_VIAGGIO_SENZA_ESITO + 1)
+        self.sys.registro_host = None
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(self._a_mano(rep), [], "senza registro e' diventato «preso a mano»")
+        self.assertEqual([r["prenotazione_id"] for r in
+                          rep["anomalie"].get("bonifico_in_viaggio_senza_esito") or []],
+                         ["pren-senza-registro"], "il bonifico e' sparito dal controllo: %r"
+                         % (rep["anomalie"],))
+
+    def test_B1c3_un_giornale_guasto_acceca_il_controllo_e_lo_dice(self):
+        self._preso_a_mano_da("pren-a-mano-2", 30)
+
+        class _GiornaleRotto:
+            def movimenti(self, *_a, **_k):
+                raise RuntimeError("giornale guasto")
+        self.sys.finanza = _GiornaleRotto()
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertIn("_presi_a_mano_mai_confermati",
+                      rep["anomalie"].get("controllo_cieco") or [])
+
+    # ── V3 (11/12): il registro degli host guasto accecava gli orfani IN SILENZIO ─────────
+    def test_V3_un_registro_degli_host_guasto_acceca_gli_orfani_e_lo_dice(self):
+        e = self.sys.registro_host.registra("v3@g.it", "password1", accetta_termini=True)
+        pay = self.sys.payout
+        pay.registra_maturato("pren-ferma-v3", e.host_id, 25000, "EUR")
+        con = pay._apri()
+        with con:
+            con.execute("UPDATE payout SET ts=? WHERE prenotazione_id=?",
+                        (self.now - 20 * 86400, "pren-ferma-v3"))
+        con.close()
+        reg = self.sys.registro_host
+
+        class _RegistroRotto:
+            def esiste_host(self, *_a, **_k):
+                raise RuntimeError("registro degli host guasto")
+
+            def __getattr__(self, nome):
+                return getattr(reg, nome)
+        self.sys.registro_host = _RegistroRotto()
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        ciechi = rep["anomalie"].get("controllo_cieco") or []
+        self.assertIn("_payout_orfani", ciechi,
+                      "il controllo degli orfani e' saltato in silenzio: %r" % (rep["anomalie"],))
+        self.assertEqual([r["prenotazione_id"] for r in rep["anomalie"].get("bonifico_fermo") or []],
+                         ["pren-ferma-v3"], "il guasto ha accecato anche i bonifici fermi")
+
+
+class TestV2_UnArchivioMoncoECiecoNonPulito(_Base):
+    """V2 (variant-analysis dell'11/12, chiusa nel B1c). «hasattr -> return []»: un archivio
+    che non sa rispondere alla domanda del controllo usciva PULITO, mentre la riga 142 dello
+    stesso guardiano chiama un [] su guasto «una BUGIA travestita». Un archivio che MANCA
+    (None, funzione spenta) resta pulito; uno che c'e' ma non risponde e' CIECO."""
+
+    def _ciechi(self):
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        return rep["anomalie"].get("controllo_cieco") or []
+
+    def test_V2_ogni_archivio_monco_acceca_il_suo_controllo(self):
+        e = self.sys.registro_host.registra("v2@g.it", "password1", accetta_termini=True)
+        self.sys.payout.registra_maturato("pren-v2", e.host_id, 100, "EUR")
+        casi = (("garanzia", ("_escrow_bloccati", "_soldi_su_rimborsata",
+                              "_controversie_aperte")),
+                ("payout", ("_payout_anomali", "_payout_orfani")),
+                ("pagamenti_pendenti", ("_soldi_su_rimborsata", "_hold_fantasma")),
+                ("inventario", ("_hold_fantasma",)))
+        for nome, attesi in casi:
+            with self.subTest(archivio=nome):
+                vero = getattr(self.sys, nome)
+                setattr(self.sys, nome, object())
+                try:
+                    ciechi = self._ciechi()
+                finally:
+                    setattr(self.sys, nome, vero)
+                for c in attesi:
+                    self.assertIn(c, ciechi, "%s monco: %s esce pulito (%r)" % (nome, c, ciechi))
+
+    def test_V2_un_archivio_spento_resta_pulito(self):
+        """L'altra direzione: una funzione spenta (None) non e' un guasto."""
+        for nome in ("garanzia", "pagamenti_pendenti", "inventario"):
+            with self.subTest(archivio=nome):
+                vero = getattr(self.sys, nome)
+                setattr(self.sys, nome, None)
+                try:
+                    self.assertEqual(self._ciechi(), [])
+                finally:
+                    setattr(self.sys, nome, vero)
+
+    def test_V2_le_prenotazioni_illeggibili_accecano_i_soldi_su_rimborsata(self):
+        """Variante della variante: `_stato_rimborso` ingoiava l'errore di `pp.info` e diceva
+        «non rimborsata», cioe' nessuna perdita, su ogni bonifico."""
+        e = self.sys.registro_host.registra("v2b@g.it", "password1", accetta_termini=True)
+        self.sys.payout.registra_maturato("pren-v2b", e.host_id, 100, "EUR")
+        pp = self.sys.pagamenti_pendenti
+
+        class _PendentiRotti:
+            def info(self, *_a, **_k):
+                raise RuntimeError("archivio delle prenotazioni guasto")
+
+            def __getattr__(self, nome):
+                return getattr(pp, nome)
+        self.sys.pagamenti_pendenti = _PendentiRotti()
+        self.assertIn("_soldi_su_rimborsata", self._ciechi())
+
+
+class TestV1_IlTettoDelleLettureSiDice(_Base):
+    """V1 (11/12): le letture del guardiano hanno un tetto; arrivati al tetto, le righe oltre
+    non sono state guardate e il controllo non puo' dirsi completo. Lo dice con un ERROR,
+    che il giro dei guasti isolati e il watchdog portano al fondatore."""
+
+    def test_V1_con_l_ARCHIVIO_VERO_si_leggono_tutte_le_righe_sotto_il_tetto(self):
+        """/code-review dell'11/12, rilievo vero: fase160 riporta un `limit` oltre il suo
+        massimo al valore di partenza (2001 -> 500 per le garanzie, 501 -> 100 per le
+        controversie). La «riga in piu'» chiesta da V1 faceva leggere al guardiano MENO righe
+        di prima, e l'ERROR del tetto non poteva mai scattare. Le prove V1 qui sotto usano un
+        archivio finto che non ha quel taglio: questa usa quello VERO."""
+        gar = self.sys.garanzia
+        vecchio = self.now - 10 * 86400
+        for i in range(750):           # 600 restano 'in_garanzia', 150 contestate qui sotto
+            self.assertTrue(gar.apri("pren-tetto-%03d" % i, 100, alloggio_id="casa",
+                                     ora_checkin_ts=vecchio), "premessa: garanzia non aperta")
+        for i in range(150):
+            self.assertTrue(gar.contesta("pren-tetto-%03d" % i, "prova").get("ok"),
+                            "premessa: contestazione non registrata")
+        lette = []
+        vera = gar.aperte
+
+        def _aperte(**k):
+            righe = vera(**k)
+            lette.append(len(righe))
+            return righe
+        gar.aperte = _aperte
+        rep = G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertEqual(lette, [600], "garanzie aperte lette dal guardiano: %r su 600" % (lette,))
+        self.assertEqual(len(rep["anomalie"].get("escrow_bloccato") or []), 600,
+                         "escrow bloccati visti: le 600 non contestate e scadute")
+        self.assertEqual(len(rep["anomalie"].get("controversia_aperta") or []), 150,
+                         "controversie viste su 150 aperte")
+
+    def test_V1_garanzie_aperte_al_tetto_lo_dicono(self):
+        class _GaranziaPiena:
+            def aperte(self, *, limit):
+                return [{"prenotazione_id": "g%d" % i, "sblocco_auto_ts": 0}
+                        for i in range(limit)]
+
+            def aperte_scadute(self, *, ora_ts, grazia_ore, limit=500):
+                return []
+
+            def contestate(self, *, limit):
+                return []
+        self.sys.garanzia = _GaranziaPiena()
+        with self.assertLogs("core_auto.guardiano", "ERROR") as log:
+            G.scansiona(self.sys, ora=lambda: self.now)
+        self.assertTrue(any("tetto_raggiunto" in r for r in log.output), log.output)
+
+    def test_V1_al_tetto_ESATTO_tace_e_oltre_taglia(self):
+        """Caccia agli errori silenziosi (11/12): con esattamente `tetto` righe non c'e' niente
+        di non guardato, e gridare sarebbe un falso allarme (regola ferrea 10). Solo la riga in
+        piu' chiesta apposta dice che ce ne sono oltre; quella non si guarda come le altre.
+        Il tetto e' `G.TETTO_GARANZIE` (CR1, 12/12: il +1 sta nel massimo di fase160)."""
+        from unittest import mock
+
+        class _GaranziaGiusta:
+            def aperte(self, *, limit):
+                return [{"prenotazione_id": "g%d" % i, "sblocco_auto_ts": 0}
+                        for i in range(min(limit, G.TETTO_GARANZIE))]
+
+            def aperte_scadute(self, *, ora_ts, grazia_ore, limit=500):
+                return []
+
+            def contestate(self, *, limit):
+                return []
+        self.sys.garanzia = _GaranziaGiusta()
+        with mock.patch.object(G.logger, "error") as errore:
+            G.scansiona(self.sys, ora=lambda: self.now)
+        errore.assert_not_called()
+        with self.assertLogs("core_auto.guardiano", "ERROR"):
+            self.assertEqual(G._al_tetto([{"n": 1}, {"n": 2}, {"n": 3}], 2, "prova"),
+                             [{"n": 1}, {"n": 2}])
+
+    def test_V1_sotto_il_tetto_tace(self):
+        from unittest import mock
+        with mock.patch.object(G.logger, "error") as errore:   # assertNoLogs: Python >= 3.10
+            G.scansiona(self.sys, ora=lambda: self.now)
+        errore.assert_not_called()
 
 
 class TestRiassuntoEmail(_Base):

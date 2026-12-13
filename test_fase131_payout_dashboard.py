@@ -163,7 +163,6 @@ class TestIBuchiDelGiudice(unittest.TestCase):
             ("aumenta_payout", ("p1", 5), False),                      # 232
             ("info", ("p1",), None),                                   # 251
             ("elenca", ("h1",), []),                                   # 281
-            ("tutti", (), []),                                         # 306
             ("imposta_importo", ("p1", 5), False),                     # 327
             ("riallinea_maturato", ("p1", 5), False),                  # busta A3
         ]
@@ -175,6 +174,12 @@ class TestIBuchiDelGiudice(unittest.TestCase):
                 self.assertIsInstance(rec.exc_info, tuple,
                                       "%s: exc_info=%r (False non e' un traceback)" % (nome, rec.exc_info))
                 self.assertIsInstance(rec.exc_info[1], sqlite3.OperationalError, nome)
+        # `tutti` (V1 del B1c, 11/12) non torna piu' []: SOLLEVA, e lascia lo stesso il traceback
+        with self.assertLogs("core_auto.payout_dashboard", level="WARNING") as cm:
+            with self.assertRaises(sqlite3.OperationalError):
+                p.tutti()
+        self.assertIsInstance(cm.records[-1].exc_info, tuple, "tutti: exc_info senza traceback")
+        self.assertIsInstance(cm.records[-1].exc_info[1], sqlite3.OperationalError)
 
     def test_riga203_240_261_318_un_id_che_non_e_una_stringa_non_trova_niente_nemmeno_se_il_numero_coincide(self):
         # SQLite confronta '123' (TEXT) con 123 (INTEGER) applicando l'affinita' TEXT: senza la
@@ -575,6 +580,51 @@ class TestB2IlBonificoTrattenutoGridaSubito(unittest.TestCase):
         self.assertEqual(len(righe), 1, righe)
         self.assertNotIn("\n", righe[0])
         self.assertIn("RIF: R92026-12-1000:00:00ERRORfinto", righe[0])
+
+
+class TestV1_UnaLetturaGuastaOTroncataNonSembraNessunBonifico(unittest.TestCase):
+    """V1 (variant-analysis dell'11/12, chiusa nel B1c). `tutti` e' letto dal giro orario che
+    PAGA (fase83 `_ritenta_bonifici_fermi`, `_segui_bonifici_in_viaggio`) e dal Guardiano.
+    (a) Su un errore del database tornava [], cioe' «nessun bonifico»: il giro orario non
+    pagava nessuno e taceva, e la sua docstring diceva il contrario («un registro che non si
+    legge solleva»). (b) Oltre il tetto le righe piu' recenti non si leggevano, in silenzio."""
+
+    class _ConnRotta:
+        def execute(self, *_a, **_k):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        def close(self):
+            pass
+
+    def test_V1a_un_database_guasto_solleva_e_non_dice_nessun_bonifico(self):
+        p = pd()
+        p.registra_maturato("p1", "h1", 100, "EUR")
+        p._apri = lambda: self._ConnRotta()
+        with self.assertLogs("core_auto.payout_dashboard", "WARNING"):
+            with self.assertRaises(sqlite3.OperationalError,
+                                   msg="un registro guasto letto come «nessun bonifico»"):
+                p.tutti(stato="maturato")
+
+    def test_V1b_oltre_il_tetto_lo_dice_con_un_ERROR_e_legge_il_tetto(self):
+        p = pd()
+        for i in range(4):
+            p.registra_maturato("p%d" % i, "h1", 100, "EUR")
+        with self.assertLogs("core_auto.payout_dashboard", "ERROR") as log:
+            righe = p.tutti(stato="maturato", limit=3)
+        self.assertEqual([r["prenotazione_id"] for r in righe], ["p0", "p1", "p2"])
+        self.assertTrue(any("tetto_raggiunto" in r and "maturato" in r for r in log.output),
+                        log.output)
+
+    def test_V1b_al_tetto_esatto_tace(self):
+        """L'altra direzione (regola ferrea 10): righe uguali al tetto non sono righe perse."""
+        p = pd()
+        for i in range(3):
+            p.registra_maturato("p%d" % i, "h1", 100, "EUR")
+        import fase131_payout_dashboard as F
+        from unittest import mock
+        with mock.patch.object(F.logger, "error") as errore:   # assertNoLogs: Python >= 3.10
+            self.assertEqual(len(p.tutti(limit=3)), 3)
+        errore.assert_not_called()
 
 
 if __name__ == "__main__":
