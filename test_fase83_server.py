@@ -19048,6 +19048,35 @@ class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
             mock.patch.object(self.sis.garanzia, "stato", return_value=senza),))
         self._resta_fermo(rif, netto, s, c, "garanzia_divisa")
 
+    def _giro_orario(self, esito):
+        with mock.patch.object(self.sis.connect, "stato_versamento", return_value=esito,
+                               create=True), \
+                mock.patch.object(fase83_server.logger, "error") as err:
+            self.r._segui_bonifici_in_viaggio()
+        return [str(x) for x in err.call_args_list]
+
+    def test_dopo_il_ripagamento_il_giro_orario_non_grida_per_il_bonifico_vecchio(self):
+        """(f3) /code-review del 13/12: dopo «Lo pago io a mano» il bonifico e' 'in_transito' a mano
+        e l'host ha un conto Stripe: il giro orario rileggeva il bonifico VECCHIO, tornato indietro,
+        e gridava «STORNATO» a ogni ora (e «DOPPIO PAGAMENTO» se Stripe non rispondeva bene). Un
+        falso allarme insegna a ignorare quelli veri (ferrea 10)."""
+        rif, _netto, tr, s, c = self._tornato_e_premuto()
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        for esito in ({"stato": "stornato", "motivo": "x", "bonifico": tr["id"], "payout": ""},
+                      {"stato": "", "motivo": "rete", "bonifico": tr["id"], "payout": ""}):
+            with self.subTest(stato=esito["stato"]):
+                gridi = [x for x in self._giro_orario(esito)
+                         if "STORNATO" in x or "DOPPIO" in x]
+                self.assertEqual(gridi, [], "falso allarme sul bonifico gia' tornato e ripagato")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito")
+
+    def test_dopo_il_ripagamento_un_bonifico_stripe_NUOVO_grida_ancora(self):
+        _rif, _netto, _tr, s, c = self._tornato_e_premuto()
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        gridi = self._giro_orario({"stato": "in_viaggio", "motivo": "", "bonifico": "tr_nuovo",
+                                   "payout": ""})
+        self.assertTrue(any("DOPPIO" in x for x in gridi), gridi)
+
     def test_un_altro_bonifico_tornato_non_copre_il_ritorno_che_manca(self):
         """silent-failure-hunter del 13/12: con due bonifici tornati indietro tutti e due Stripe ne
         mostra uno (fase101 `bonifico_di`, il primo). Se e' il doppio mai scritto nel libro, il

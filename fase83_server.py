@@ -9335,6 +9335,19 @@ class RouterHTTP:
                 stato = esito.get("stato")
                 importo = self._fmt_importo(int(r.get("minori") or 0), r.get("valuta") or "EUR")
                 bonifici = str(esito.get("bonifico") or "")
+                if bonifici and r.get("a_mano") and "," not in bonifici:
+                    # (f3) /code-review 13/12: ripagato a mano dopo uno storno (f2), Stripe mostra
+                    # il bonifico VECCHIO, gia' tornato: da seguire c'e' solo la banca. Senza il
+                    # libro letto si grida come prima (un falso allarme costa meno di uno muto).
+                    fc = getattr(self._sys, "finanza", None)
+                    chiave = "payout_host:%s:dopo_lo_storno:%s" % (rif, bonifici)
+                    try:
+                        ripagato = fc is not None and any(m.get("evento_id") == chiave
+                                                          for m in fc.movimenti(rif))
+                    except Exception:
+                        ripagato = False
+                    if ripagato:
+                        continue
                 if bonifici and ("," in bonifici or (r.get("a_mano") and stato != "stornato")):
                     # CR2b (13/12): preso in carico A MANO e Stripe ha un bonifico, o Stripe ne
                     # ha piu' d'uno per la stessa prenotazione: l'host e' pagato piu' volte. Grida

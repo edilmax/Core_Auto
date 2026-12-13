@@ -520,6 +520,9 @@ class FinancialController:
                 d["netto"] += imp
                 if sog.startswith("host:") and not d["host"]:
                     d["host"] = sog[5:]
+            elif tipo == "bonifico_tornato":
+                # (f3) 13/12: un bonifico che Stripe ha ripreso non e' reddito dell'host
+                d["netto"] -= imp
             elif tipo == "commissione":
                 d["commissione"] += imp
                 d["ha_comm"] = True
@@ -548,7 +551,7 @@ class FinancialController:
                 commiss = min(int(d["commissione"]), lordo)
                 netto = lordo - commiss
             else:
-                netto = int(d["netto"])
+                netto = max(0, int(d["netto"]))
                 commiss = max(0, lordo - netto)
             h = agg.setdefault(d["host"], {
                 "n": 0, "lordo": 0, "netto": 0, "commissioni": 0, "tasse": 0,
