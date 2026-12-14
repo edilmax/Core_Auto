@@ -1310,6 +1310,49 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v7
+      # PRIMA DELLA ZAP: DA DOVE GUARDA, E SE ARRIVA (14/12/2026). Dal 10/12 cinque ZAP su 23
+      # sono uscite rosse con «Connect timed out» verso il sito, mentre il sito rispondeva al PC
+      # e nginx non vedeva arrivare niente da GitHub: un rosso senza nome. Le macchine di GitHub
+      # cambiano indirizzo a ogni giro, e senza l'indirizzo il difetto non si puo' portare a chi
+      # gestisce la rete. Qui si scrive l'indirizzo pubblico della macchina e si prova il
+      # collegamento dalla macchina E dal contenitore della ZAP (due reti diverse); se non arriva
+      # MAI il job e' rosso col nome giusto, «non raggiungibile», invece di una scansione che non
+      # guarda niente. Guardia: test_pipeline_ci, TestLaZapDiceDaDoveGuardaQuandoNonArriva.
+      - name: Il sito si raggiunge da questa macchina di GitHub? (indirizzo e collegamento)
+        env:
+          SITO: bookinvip.com
+        run: |
+          # si stampa solo se e' davvero un indirizzo: una pagina d'errore, o una riga `::comando::`
+          # che GitHub eseguirebbe, non finisce nel registro ne' dentro la riga `::error`
+          if IP="$(curl -sS --fail --max-time 15 https://api.ipify.org 2>/dev/null)" && printf '%s' "$IP" | grep -Eqx '[0-9a-fA-F:.]{3,45}'; then :; else IP="non letto"; fi
+          echo "indirizzo pubblico di questa macchina di GitHub: $IP"
+          RIUSCITI=0
+          for TENTATIVO in 1 2 3 4 5 6; do
+            if ESITO="$(curl -sS -o /dev/null --connect-timeout 10 --max-time 20 -w 'HTTP %{http_code}, collegamento in %{time_connect}s' "https://$SITO/api/health" 2>&1)"; then
+              RIUSCITI=$((RIUSCITI + 1))
+            fi
+            echo "dalla macchina, tentativo $TENTATIVO: $ESITO"
+            sleep 5
+          done
+          if DENTRO="$(docker run --rm --entrypoint python3 ghcr.io/zaproxy/zaproxy:stable -c "import socket, time; fam = sorted({a[0].name for a in socket.getaddrinfo('$SITO', 443, proto=socket.IPPROTO_TCP)}); t = time.time(); socket.create_connection(('$SITO', 443), 10).close(); print('collegamento in %.2fs, indirizzi visti %s' % (time.time() - t, fam))" 2>&1 | tail -n 1)" && [ "${DENTRO#collegamento}" != "$DENTRO" ]; then
+            echo "dal contenitore della ZAP: $DENTRO"
+            CONTENITORE=arriva
+          else
+            echo "dal contenitore della ZAP: FALLITO ($DENTRO)"
+            CONTENITORE=non_arriva
+          fi
+          echo "collegamenti riusciti dalla macchina: $RIUSCITI su 6"
+          if [ "$RIUSCITI" -eq 0 ]; then
+            echo "::error title=Sito non raggiungibile da GitHub::da $IP nessuno dei 6 collegamenti a $SITO e' riuscito: la ZAP non puo' guardare niente. Non e' un esito di sicurezza: e' la rete fra GitHub e il server (RIPRENDI_QUI.md, voce della ZAP che non arriva)."
+            exit 1
+          fi
+          if [ "$CONTENITORE" != "arriva" ]; then
+            echo "::error title=Il contenitore della ZAP non arriva al sito::la macchina $IP arriva a $SITO ($RIUSCITI su 6), il contenitore della ZAP no: la scansione cadrebbe col solito «Connect timed out». E' la rete di Docker sulla macchina di GitHub, non il server (RIPRENDI_QUI.md, voce della ZAP che non arriva)."
+            exit 1
+          fi
+          if [ "$RIUSCITI" -lt 6 ]; then
+            echo "::warning title=Collegamento a singhiozzo::da $IP solo $RIUSCITI collegamenti su 6 a $SITO sono riusciti."
+          fi
       # FINO AL 5/11/2026 QUESTO JOB NON POTEVA DIVENTARE ROSSO PER UN BUCO. Senza file di
       # regole ZAP tratta ogni avviso come WARN ("By default all alerts found by ZAP will be
       # treated as WARNings", zaproxy.org, "ZAP - Baseline Scan") e `-I` ("do not return
