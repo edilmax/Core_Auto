@@ -14467,6 +14467,121 @@ class TestLEsameDelleGareNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertTrue(riuscita, righe)
 
 
+class TestLEsameDelCaricoNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_carico.py`, l'attrezzo della casella del carico del
+    blocco SOLDI («sotto carico (Locust ...) nessun pagamento si duplica o si perde ...»). Senza
+    rete: il giudizio sui registri, i numeri dichiarati, le precondizioni che fermano, i guasti
+    che devono vedersi, e l'archivio in memoria che il 14/12 aveva fatto misurare il banco al
+    posto del prodotto."""
+
+    def _esame(self):
+        return self._carica("esame_carico.py", "_esame_carico_sotto_guardia")
+
+    def _giudizio(self, esame, righe, conti, **kw):
+        del esame.PASSI[:]
+        esame.MUTO[0] = True
+        try:
+            esame.giudica_carico(righe, kw.get("ospiti", 4), kw.get("senza_2xx", 0), 0,
+                                 kw.get("in_memoria", []))
+            esame.giudica_conti(righe, *conti)
+            return esame.giudica(esame.PASSI)
+        finally:
+            esame.MUTO[0] = False
+            del esame.PASSI[:]
+
+    def test_UN_REGISTRO_SANO_E_VERDE_E_OGNI_GUASTO_DEI_SOLDI_E_ROSSO(self):
+        esame = self._esame()
+        righe = esame._righe_finte()
+        verde, motivi, _den = self._giudizio(esame, righe, esame._conti_finti(righe))
+        self.assertTrue(verde, motivi)
+        for rotto in ("perso", "abusivo", "doppio", "centesimo", "scambiato", "invariante"):
+            righe = esame._righe_finte()
+            self.assertFalse(self._giudizio(esame, righe, esame._conti_finti(righe, rotto))[0], rotto)
+
+    def test_DUE_ERRORI_CHE_SI_COMPENSANO_NEI_TOTALI_SONO_ROSSI(self):
+        """Misurato col guasto il 14/12: 2 pagamenti persi e 2 pagate senza soldi lasciano il
+        conto «tante pagate quanti pagamenti» VERDE. Deve gridare la riga, non il totale."""
+        esame = self._esame()
+        righe = esame._righe_finte()
+        stato, rif_pi, pagate, stripe, giudice = esame._conti_finti(righe)
+        stato = dict((r, "pagato") for r in ("R1", "R2"))      # R0 perso, R1 senza soldi
+        verde, motivi, _ = self._giudizio(esame, righe, (stato.get, rif_pi, ["R1", "R2"], stripe, giudice))
+        self.assertFalse(verde)
+        self.assertTrue(any("nessuno perso" in m for m in motivi), motivi)
+        self.assertTrue(any("senza un pagamento riuscito" in m for m in motivi), motivi)
+
+    def test_UN_5XX_NON_GESTITO_UNA_NOTIFICA_SENZA_2XX_O_UN_ARCHIVIO_IN_MEMORIA_SONO_ROSSI(self):
+        esame = self._esame()
+        righe = esame._righe_finte()
+        righe[0]["risposte"].append(["webhook", 500, False, ""])
+        self.assertFalse(self._giudizio(esame, righe, esame._conti_finti(righe))[0])
+        righe = esame._righe_finte()
+        righe[0]["risposte"].append(["webhook", 503, True, "archivio"])
+        self.assertTrue(self._giudizio(esame, righe, esame._conti_finti(righe))[0],
+                        "un 503 GESTITO (Stripe ritenta) e' un gesto corretto, non un errore")
+        righe = esame._righe_finte()
+        self.assertFalse(self._giudizio(esame, righe, esame._conti_finti(righe), senza_2xx=1)[0])
+        righe = esame._righe_finte()
+        righe[0]["risposte"].append(["webhook", -1, False, "oltre 10s"])
+        verde, motivi, _ = self._giudizio(esame, righe, esame._conti_finti(righe))
+        self.assertFalse(verde, "una notifica oltre il tempo di Stripe e' una consegna fallita")
+        self.assertTrue(any("prima che Stripe smetta di aspettare" in m for m in motivi), motivi)
+        for memoria in (["db_eventi_stripe"], None):
+            righe = esame._righe_finte()
+            self.assertFalse(self._giudizio(esame, righe, esame._conti_finti(righe),
+                                            in_memoria=memoria)[0], memoria)
+
+    def test_SENZA_CARICO_O_SENZA_CARTE_RIFIUTATE_NON_E_VERDE(self):
+        esame = self._esame()
+        righe = esame._righe_finte()
+        self.assertFalse(self._giudizio(esame, righe, esame._conti_finti(righe), ospiti=30)[0])
+        righe = [r for r in esame._righe_finte() if r["carta"] == "buona"]
+        self.assertFalse(self._giudizio(esame, righe, esame._conti_finti(righe))[0])
+        self.assertFalse(esame.giudica([])[0])
+
+    def test_I_NUMERI_SONO_DICHIARATI_E_STANNO_SOTTO_IL_TETTO_DI_STRIPE_IN_PROVA(self):
+        esame = self._esame()
+        self.assertGreaterEqual(esame.OSPITI, 20)
+        self.assertGreaterEqual(esame.DURATA_S, 60)
+        # circa cinque richieste a Stripe per ospite; il tetto in prova e' 25 al secondo
+        self.assertLessEqual(esame.OSPITI * 5.0 / esame.PACING_S, 25)
+        self.assertIsNotNone(esame.indice_casella())
+
+    def test_COL_GUASTO_O_IN_PICCOLO_NON_SI_SCRIVE_E_UNA_PRECONDIZIONE_ROTTA_FERMA(self):
+        from unittest import mock
+        esame = self._esame()
+
+        def mai(*_a, **_k):
+            raise AssertionError("la prova ha fatto partire un giro vero o ha scritto la scheda")
+        # ⛔ 14/12, visto: col controllo tolto questa prova lanciava il giro VERO col guasto contro
+        #    Stripe di prova e scriveva un rosso nella scheda. Ora, rotto il controllo, grida e basta.
+        with mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(esame, "giro", mai), \
+                mock.patch.object(esame.scheda, "registra", mai), \
+                mock.patch.object(esame, "precondizioni", lambda: (True, [])), \
+                mock.patch.object(esame.e2e, "leggi_chiave", lambda: "sk_test_finta"):
+            self.assertEqual(esame.main(["--con-guasto", "--scrivi"]), 2)
+            self.assertEqual(esame.main(["--piccolo", "--scrivi"]), 2)
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            with mock.patch.object(esame, "indice_casella", lambda: None):
+                ok, righe = esame.precondizioni(con_rete=False)
+                self.assertFalse(ok, righe)
+                with mock.patch.object(esame, "precondizioni", lambda: (False, [("finta", False, "")])):
+                    self.assertEqual(esame.main([]), 2)
+
+    def test_I_DUE_GUASTI_DEVONO_VEDERSI(self):
+        esame = self._esame()
+        self.assertEqual(len(esame.guasti_non_visti([])), 2)
+        rossi = [(r, "x " + n + " y", False, "") for r, n in esame.GUASTI]
+        self.assertEqual(esame.guasti_non_visti(rossi), [])
+
+    def test_L_ESAME_DICHIARA_COSA_NON_HA_GUARDATO_E_SA_PROVARSI(self):
+        esame = self._esame()
+        self.assertTrue(all(isinstance(r, str) and r.strip() for r in esame.NON_GUARDA))
+        riuscita, righe = esame.autoprova()
+        self.assertTrue(riuscita, righe)
+
+
 class TestLEsameDellICalNonPuoBARARE(unittest.TestCase):
     """⛔ D18 sull'attrezzo che scrive la casella 3 del Blocco 2 (`collaudi/esame_ical.py`):
     la difesa dal RITARDO dell'iCal. Le cinque cose che un metro deve saper fare PRIMA di

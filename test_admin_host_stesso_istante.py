@@ -451,5 +451,76 @@ class TestG3v2IlPagamentoNonFiniscePrimaDellaCancellazione(unittest.TestCase):
         self._controlli_soldi_zero("g3-v2 barriera")
 
 
+class TestCarico1NessunaDomandaAStripeColLucchettoDeiSoldiChiuso(unittest.TestCase):
+    """carico-1 (14/12, misurato con Locust: `collaudi/esame_carico.py`): la conferma di un
+    pagamento chiede a Stripe la commissione (tre letture: pagamento, addebito, movimento)
+    MENTRE tiene `_BONIFICI_LOCK`, il lucchetto unico di tutti i soldi. Ogni altra conferma,
+    cancellazione o rimborso della piattaforma aspetta in fila quelle tre letture: con 30
+    ospiti le notifiche hanno risposto in 69 s di mediana (Stripe smette di aspettare prima),
+    e le pile dei fili erano tutte su quel `with`. I conti tornavano: e' la fila, non i soldi.
+    Qui si guarda la cosa sola: mentre si parla con Stripe, il lucchetto e' aperto."""
+    _sistema = TestAdminHostStessoIstante._sistema
+    tearDown = TestAdminHostStessoIstante.tearDown
+    g = TestAdminHostStessoIstante.g
+    _book = TestAdminHostStessoIstante._book
+    _corpo = TestAdminHostStessoIstante._corpo
+
+    def test_la_commissione_di_stripe_si_chiede_a_lucchetto_aperto(self):
+        visti = self._paga_con_stripe_finto(esplode_la_prima=False)
+        self.assertEqual([chiuso for _, chiuso in visti], [False] * len(visti),
+                         "domanda a Stripe col lucchetto dei soldi chiuso: %r" % (visti,))
+
+    def test_se_la_lettura_fuori_esplode_la_commissione_si_legge_lo_stesso(self):
+        """La rete ha un singhiozzo proprio sulla lettura di fuori: il libro non resta senza
+        il costo del gestore, lo si chiede dentro come prima (piu' lento, mai vuoto)."""
+        visti = self._paga_con_stripe_finto(esplode_la_prima=True)
+        self.assertEqual([chiuso for _, chiuso in visti], [False, True], visti)
+
+    def test_se_fuori_stripe_dice_non_pronto_dentro_si_richiede(self):
+        """Fuori dal lucchetto Stripe risponde «non ancora» (movimento non pronto): quella
+        risposta non si riusa come definitiva, dentro si chiede di nuovo come prima."""
+        visti = self._paga_con_stripe_finto(esplode_la_prima=False, prima_non_pronta=True)
+        self.assertEqual([chiuso for _, chiuso in visti], [False, True], visti)
+
+    def _paga_con_stripe_finto(self, esplode_la_prima, prima_non_pronta=False):
+        import fase83_server
+        self._sistema(unita=2)
+        rif = self._book()
+        self.assertIsNotNone(rif)
+        visti = []
+
+        class StripeFinto:
+            def stato_sessione(self, sessione):     # la rilettura di produzione: «pagato»
+                return "paid"
+
+            def commissione_effettiva(self, pi):
+                visti.append((pi, fase83_server._BONIFICI_LOCK._is_owned()))
+                if esplode_la_prima and len(visti) == 1:
+                    raise OSError("rete giu' proprio adesso")
+                if prima_non_pronta and len(visti) == 1:
+                    return {"ok": False, "fee_cents": 0, "netto_cents": 0, "valuta": "",
+                            "motivo": "movimento non ancora pronto"}
+                return {"ok": True, "fee_cents": 27, "netto_cents": 73, "valuta": "eur",
+                        "motivo": ""}
+        self.sis.stripe = StripeFinto()
+        payload = json.dumps({"id": "evt_carico1", "type": "checkout.session.completed",
+                              "data": {"object": {"id": "cs_carico1", "payment_intent":
+                                                  "pi_carico1", "payment_status": "paid",
+                                                  "metadata": {"riferimento": rif}}}})
+        ts = str(int(time.time()))
+        mac = hmac.new(WHSEC.encode(), f"{ts}.{payload}".encode(), hashlib.sha256).hexdigest()
+        s, corpo = self.r.gestisci("POST", "/api/payments/webhook", {}, payload,
+                                   {"Stripe-Signature": "t=%s,v1=%s" % (ts, mac)})
+        self.assertEqual(s, 200, corpo)
+        self.assertEqual(self._corpo(rif)[0], "pagato")
+        self.assertTrue(visti, "premessa: la commissione non e' stata chiesta a Stripe")
+        costi = [m for m in self.sis.finanza.movimenti(rif) if m.get("tipo") == "costo_gateway"]
+        self.assertEqual([int(m.get("importo_cents") or 0) for m in costi], [27],
+                         "la commissione letta deve finire nel libro, una volta: %r" % (costi,))
+        self.assertEqual(self._corpo(rif)[1].get("costo_stripe_reale_cents"), 27,
+                         "e nel record, dalla stessa lettura")
+        return visti
+
+
 if __name__ == "__main__":
     unittest.main()
