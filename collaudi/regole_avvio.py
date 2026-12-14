@@ -514,7 +514,7 @@ NON_SONO_COLLAUDI = {
     "piano": "elenca i dieci blocchi; il suo esito lo legge gia' `piano_dei_soldi`",
     "cronometro_suite": "misura QUANTO COSTA la suite, non se passa",
     "foglio_unico": "riepilogo dei controlli, gia' stampato dal pre-fatto",
-    "bombe_a_tempo": "costa ~25 minuti e ha il suo schedario: lo legge il pre-volo",
+    "bombe_a_tempo": "costa ore (496 minuti il 14/12/2026) e ha il suo schedario: lo legge il pre-volo",
     "mappa_scoperta": "censimento del costruito-e-dimenticato, non un giudice",
     "raggiungibilita": "censimento dei moduli vivi, non un giudice",
     "piramide": "descrive il sistema di sorveglianza, non lo esercita",

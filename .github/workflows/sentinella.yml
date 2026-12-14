@@ -90,6 +90,13 @@ jobs:
           echo "-------------"
 
           if [ "$CODE" != "200" ]; then
+            # Voce 60 (s1) di RIPRENDI: da quale indirizzo guardava questa macchina di GitHub.
+            # Gli «HTTP 000» senza richieste nel registro di nginx sono lo stesso sintomo della
+            # ZAP del 14/12: senza l'indirizzo non si confronta e non si porta a chi gestisce la
+            # rete. Si stampa solo se e' davvero un indirizzo (una riga `::comando::` la
+            # eseguirebbe GitHub). Guardia: TestLaSentinellaEsterna.
+            if IP="$(curl -sS --fail --max-time 15 https://api.ipify.org 2>/dev/null)" && printf '%s' "$IP" | grep -Eqx '[0-9a-fA-F:.]{3,45}'; then :; else IP="non letto"; fi
+            echo "indirizzo pubblico di questa macchina di GitHub: $IP"
             echo "::error::IL SITO NON RISPONDE (HTTP $CODE). Questa e' la testa ESTERNA:"
             echo "::error::se il VPS fosse morto, il watchdog che gira SUL VPS non lo direbbe."
             exit 1

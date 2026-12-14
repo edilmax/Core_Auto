@@ -864,8 +864,9 @@ def main(argv=None):
         # la sua provenienza, come pretende D22: chi lo legge sa DOVE e QUANDO e' stato preso.
         # ⚠️ E non e' un dato dello strumento: e' lo strumento PIU' il carico della macchina.
         print("USO:  python collaudi/bombe_a_tempo.py --caccia"
-              "      (lungo: 156 minuti misurati il 2026-09-01, albero principale,"
-              " 147 candidati, 123 scarti su 703 date)")
+              "      (lungo: 496 minuti misurati il 2026-12-14, worktree f2 sul PC da 16 GB con"
+              " altre prove in parallelo, 170 candidati, 103 scarti su 936 date; il 2026-09-01"
+              " erano 156 minuti con 147 candidati e 123 scarti su 703 date)")
         print("      python collaudi/bombe_a_tempo.py --autoprova   (secondi)")
         print("      python collaudi/bombe_a_tempo.py --giudizio    (millisecondi)")
         return 0
