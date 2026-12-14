@@ -237,6 +237,8 @@ def riconcilia(fc: Any, chiave: str, *, giorni: int = 30, fetch: Any = None,
     confronti = {"incassi": _tot("charge", ["incasso"], entrati),
                  "rimborsi": _tot("refund", ["rimborso"], secondi_cents),
                  "transfer": _tot("transfer", ["payout_host"]),
+                 # (f) 13/12: un bonifico stornato torna nel saldo con la sua categoria
+                 "storni_bonifici": _tot("transfer_reversal", ["bonifico_tornato"]),
                  "contestazioni": _tot("dispute", [])}
     fantasmi = len(solo_stripe) + len(solo_giornale) + len(importo_diverso) + len(doppio)
     ok = (fantasmi == 0

@@ -11596,6 +11596,10 @@ class RouterHTTP:
         try:
             _o = ((dati or {}).get("object", {}) or {}).get("id", "")
             _oggetto_id = _o if isinstance(_o, str) else ""
+            # (f) 13/12: lo stesso bonifico torna indietro anche a rate, un avviso per rata: il
+            # fatto e' il bonifico CON quanto e' tornato in tutto fino a quel momento
+            if tipo == "transfer.reversed" and _oggetto_id:
+                _oggetto_id += ":%s" % (dati["object"].get("amount_reversed"),)
         except Exception:
             _oggetto_id = ""
         if _archivio is not None and _evt:
@@ -12014,6 +12018,8 @@ class RouterHTTP:
             esito_perso = self._contestazione_carta((dati or {}).get("object", {}) or {})
         elif tipo == "charge.dispute.closed":
             self._contestazione_chiusa((dati or {}).get("object", {}) or {})
+        elif tipo == "transfer.reversed":
+            esito_perso = self._bonifico_tornato((dati or {}).get("object", {}) or {})
         elif str(tipo).startswith("identity.verification_session."):
             # STRIPE IDENTITY (Incr.11): il webhook porta l'ESITO (mai il documento).
             # ISOLATO: qualunque errore qui non tocca il resto del webhook.
@@ -12052,6 +12058,64 @@ class RouterHTTP:
                          esito_perso, tipo)
             return 503, {"errore": "esito_non_applicato", "sottocodice": esito_perso}
         return 200, {"ricevuto": True, "tipo": tipo}
+
+    def _bonifico_tornato(self, obj):
+        """(f) (13/12/2026, «autorizzato»). Un bonifico all'host stornato su Stripe: il rimedio
+        a una contestazione persa (decisione del fondatore del 22/11, vedi `_contestazione_chiusa`).
+        Stripe rimette i soldi nel nostro saldo, anche a rate, e l'avviso `transfer.reversed`
+        porta il bonifico con `amount_reversed`, il totale tornato fino a quel momento
+        (docs.stripe.com/api/transfers/object, letta il 13/12/2026). Il libro scrive la
+        differenza fra quel totale e cio' che ha gia' scritto per lo stesso bonifico, una riga per
+        totale: avvisi ripetuti o fuori ordine non raddoppiano. Si conta solo un bonifico che il
+        libro ha scritto partito (`payout_host`, causale col suo id): stornare un doppio di Stripe
+        mai scritto (il rimedio di CR2b) non tocca il reddito dell'host. Se era 'in_transito' si
+        ferma ('trattenuto'): decide una persona. -> "" fatto o niente da fare, altrimenti il
+        codice per cui Stripe deve riprovare."""
+        meta = obj.get("metadata")
+        rif = meta.get("riferimento") if isinstance(meta, dict) else None
+        tid, tornati = obj.get("id"), _intero_positivo(obj.get("amount_reversed"))
+        fc = getattr(self._sys, "finanza", None)
+        if not (isinstance(rif, str) and rif and isinstance(tid, str) and tid and tornati
+                and fc is not None):
+            return ""
+        # /code-review del 13/12: due avvisi dello stesso bonifico insieme leggevano tutti e due
+        # «gia' scritto 0» e il libro contava troppo: lettura, somma e scrittura sotto la chiave
+        with _BONIFICI_LOCK:
+            movimenti = fc.movimenti(rif)
+            partito = [m for m in movimenti if m.get("tipo") == "payout_host"
+                       and m.get("causale") == "bonifico Connect %s all'host" % tid]
+            if not partito:
+                # ERROR e non WARNING (/code-review): atteso dopo lo storno di un doppio, ma se il
+                # libro ha perso la riga della partenza nessun altro lo dice adesso
+                logger.error("BONIFICO TORNATO INDIETRO SENZA PARTENZA NEL LIBRO | codice: "
+                             "tornato_non_nel_libro | RIF: %s | bonifico %s | messaggio: libro "
+                             "intatto; normale se una persona ha stornato un bonifico DOPPIO, "
+                             "altrimenti il libro ha perso la partenza: guardare su Stripe",
+                             _rif_per_registro(rif), _testo_per_registro(tid))
+                return ""
+            chiave = "bonifico_tornato:%s:" % tid
+            gia = sum(int(m["importo_cents"]) for m in movimenti
+                      if str(m.get("evento_id") or "").startswith(chiave))
+            if tornati > gia:
+                if fc.movimento(tipo="bonifico_tornato", riferimento=rif,
+                                soggetto=partito[0]["soggetto"], importo_cents=tornati - gia,
+                                valuta=partito[0]["valuta"], evento_id=chiave + str(tornati),
+                                causale="bonifico Connect %s tornato indietro da Stripe: %d in "
+                                        "tutto" % (tid, tornati)) is None:
+                    return "bonifico_tornato_non_scritto"
+                logger.error("BONIFICO TORNATO INDIETRO | codice: transfer_reversed | RIF: %s | %s | "
+                             "IMPORTO: %s di %s | bonifico %s | messaggio: scritto nel libro; se era "
+                             "in viaggio resta fermo, decide una persona", _rif_per_registro(rif),
+                             _testo_per_registro(partito[0]["soggetto"]),
+                             self._fmt_importo(tornati, partito[0]["valuta"]),
+                             self._fmt_importo(int(partito[0]["importo_cents"]),
+                                               partito[0]["valuta"]),
+                             _testo_per_registro(tid))
+            pd = getattr(self._sys, "payout", None)
+            if (pd is not None and pd.stato_di(rif) == "in_transito"
+                    and pd.aggiorna_stato(rif, "trattenuto") is not True):
+                return "bonifico_tornato_non_fermato"
+        return ""
 
     def _contestazione_carta(self, obj):
         """C53-B1-4: l'ospite contesta l'addebito con la sua banca (chargeback). Stripe toglie

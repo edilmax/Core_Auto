@@ -62,7 +62,10 @@ TIPI_GIORNALE = ("nota_debito", "nota_credito", "penale_offset", "penale_incassa
                  "ritenuta",
                  # 25/11 (g1, «autorizzato»): un SECONDO pagamento sulla stessa prenotazione, da
                  # rendere tutto all'ospite (fase83 webhook, causale «restituire» o «annullare»)
-                 "secondo_pagamento")
+                 "secondo_pagamento",
+                 # (f) 13/12 («autorizzato»): un bonifico all'host stornato su Stripe
+                 # (fase83 webhook `transfer.reversed`)
+                 "bonifico_tornato")
 
 # mappatura tipo -> (conto_dare, conto_avere) per i movimenti ordinari: partita doppia
 # leggibile a colpo d'occhio nell'audit (cassa piattaforma vs debiti verso host/ospite/comune).
@@ -128,6 +131,11 @@ _CONTI_MOVIMENTO = {
     # e' cassa nostra ne' debito verso l'host; la riga e' la memoria immutabile del SUO pagamento
     # (evento_id `secondo_pagamento:<pi_>`), da cui la lista dei rimborsi dovuti lo ritrova.
     "secondo_pagamento":  ("promemoria_secondo_pagamento", "promemoria_secondo_pagamento"),
+    # `bonifico_tornato` (13/12, f): il contrario di `payout_host`. Dopo una contestazione persa
+    # il bonifico si storna (decisione del 22/11) e Stripe rimette i soldi nel NOSTRO saldo; senza
+    # questa riga il libro diceva «host pagato» e la cassa non li aveva. Il DAC7 non lo legge:
+    # se una contestazione persa cambia il reddito dell'host lo dice il commercialista.
+    "bonifico_tornato":   ("cassa_piattaforma", "debiti_vs_host"),
 }
 
 
