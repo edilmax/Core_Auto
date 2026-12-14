@@ -1148,6 +1148,9 @@ class TestTrigger(unittest.TestCase):
         attesi = {
             "ci.yml": {"contents": "read"},
             "sentinella.yml": {"contents": "read"},
+            # 14/12/2026: la caccia alle bombe a pezzi legge e basta; lo schedario esce come
+            # allegato e si porta su master con una PR, mai scritto dal giro.
+            "bombe.yml": {"contents": "read"},
             "codeql.yml": {"contents": "read", "security-events": "write"},
         }
         cartella = os.path.join(QUI, ".github", "workflows")
@@ -8630,6 +8633,321 @@ class TestLeBombeATempo(_GuardieSugliAttrezziDelLavoro):
                          "grida: e' un ornamento. Ha detto: %s" % dettaglio[:200])
         self.assertIn("test_iniettato", dettaglio,
                       "il pre-volo deve riportare il giudizio VERO, non riassumerlo")
+
+    # ----------------------------------------------------------------------------------------
+    # 14/12/2026: LA CACCIA A PEZZI. Sul PC del fondatore la caccia e' durata 496 minuti (wt_f2,
+    # 170 candidati, 103 scarti) e, scaduto lo schedario, ha fermato OGNI commit per una notte.
+    # Il fondatore: «trova un nuovo sistema affidabile per accellerare senza trascurare nulla».
+    # Le passate si dividono fra piu' macchine di GitHub (`.github/workflows/bombe.yml`) e un
+    # ultimo passo le riunisce. Queste guardie pretendono che dividere non perda niente.
+    # ----------------------------------------------------------------------------------------
+    def test_I_PEZZI_DIVIDONO_IL_LAVORO_SENZA_BUCHI_NE_DOPPIONI(self):
+        """Ogni passata del giro intero (l'orizzonte su tutti i candidati e ogni scarto del
+        piano) sta in UN pezzo e in uno solo, per qualunque numero di pezzi; e la divisione e'
+        la stessa a ogni chiamata, perche' i pezzi la calcolano ognuno per conto suo su
+        macchine diverse e un pezzo che la vedesse diversa lascerebbe un buco."""
+        bt = self.bt()
+        piano = {g: ["test_f%d.py" % (i % 7) for i in range(g % 5 + 1)]
+                 for g in (1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 400)}
+        attese = [("orizzonte", None)] + [("scarto", g) for g in sorted(piano)]
+        for di in range(1, 10):
+            with self.subTest(di=di):
+                parti = bt.dividi_lavoro(piano, 170, di)
+                self.assertEqual(di, len(parti), "%d pezzi chiesti, %d dati" % (di, len(parti)))
+                tutte = [lav for parte in parti for lav in parte]
+                self.assertEqual(sorted(attese, key=repr), sorted(tutte, key=repr),
+                                 "con %d pezzi una passata manca o e' doppia" % di)
+                self.assertEqual(parti, bt.dividi_lavoro(piano, 170, di),
+                                 "la divisione cambia da una chiamata all'altra")
+
+    def test_UNIRE_RIFIUTA_PEZZI_MANCANTI_O_CHE_NON_SI_PARLANO(self):
+        """D18 punto 1 per il passo che riunisce: un pezzo che manca, o che ha guardato un
+        altro commit, un altro giorno o un altro piano, NON da' un verde con meno passate: da'
+        NON ESEGUITO e dice perche'. E il caso sano (tutti i pezzi, nessun rosso) da' OK con le
+        stesse grandezze dichiarate di un giro intero."""
+        bt = self.bt()
+        oggi = str(bt.oggi_vero())
+        piano = {3: ["test_a.py"], 9: ["test_a.py", "test_b.py"], 27: ["test_b.py"]}
+        parti = bt.dividi_lavoro(piano, 2, 2)
+
+        def pezzo(k, **diversi):
+            p = {"esito": "OK", "pezzo": k, "di": 2, "oggi": oggi, "commit": "c" * 40,
+                 "candidati": 2, "file_di_test": 5, "eseguiti": 11, "rossi_a_orologio_fermo": [],
+                 "trovati": {}, "lavori": parti[k], "scarti_provati": [3, 9, 27],
+                 "date_esaminate": 4, "file_senza_date_future": 0}
+            p.update(diversi)
+            return p
+
+        sano = bt.unisci_pezzi([pezzo(0), pezzo(1)], cerca_il_giorno=False)
+        self.assertEqual("OK", sano["esito"], "due pezzi sani e coerenti: %r" % (sano,))
+        self.assertEqual([], sano["bombe"])
+        for chiave in ("scarti_provati", "candidati", "eseguiti", "date_esaminate"):
+            self.assertIn(chiave, sano, "lo schedario riunito non dichiara %s" % chiave)
+
+        guasti = {
+            "un pezzo manca": [pezzo(0)],
+            "un pezzo e' doppio": [pezzo(0), pezzo(0)],
+            "un altro commit": [pezzo(0), pezzo(1, commit="d" * 40)],
+            "un altro giorno": [pezzo(0), pezzo(1, oggi="2000-01-01")],
+            "un altro piano": [pezzo(0), pezzo(1, scarti_provati=[3, 9])],
+            "passate perse": [pezzo(0), pezzo(1, lavori=[])],
+            "un pezzo rosso a orologio fermo": [pezzo(0), pezzo(1, esito="NON ESEGUITO",
+                                                             rossi_a_orologio_fermo=["t.T.x"])],
+            # (14/12, cacciatore di errori silenziosi) un giro che non ha eseguito niente e'
+            # coerente con se stesso: tutti i pezzi dicono 0, e prima l'unione scriveva OK
+            "nessun test eseguito": [pezzo(0, eseguiti=0), pezzo(1, eseguiti=0)],
+            "nessun candidato": [pezzo(0, candidati=0), pezzo(1, candidati=0)],
+            # due «sconosciuto» uguali non sono un confronto, sono due vuoti (S1)
+            "commit illeggibile": [pezzo(0, commit="sconosciuto"),
+                                   pezzo(1, commit="sconosciuto")],
+            "pezzi di DUE giorni fa": [pezzo(0, oggi=str(bt.oggi_vero()
+                                                         - datetime.timedelta(days=2))),
+                                       pezzo(1, oggi=str(bt.oggi_vero()
+                                                         - datetime.timedelta(days=2)))],
+            "pezzi di domani": [pezzo(0, oggi=str(bt.oggi_vero() + datetime.timedelta(days=1))),
+                                pezzo(1, oggi=str(bt.oggi_vero() + datetime.timedelta(days=1)))],
+        }
+        for nome, pezzi in guasti.items():
+            with self.subTest(guasto=nome):
+                esito = bt.unisci_pezzi(pezzi, cerca_il_giorno=False)
+                self.assertEqual("NON ESEGUITO", esito["esito"],
+                                 "%s, e l'unione dice %r: un giro con passate mancanti o "
+                                 "incoerenti e' passato per una misura" % (nome, esito.get("esito")))
+                self.assertTrue(esito.get("motivo") or esito.get("rossi_a_orologio_fermo"),
+                                "%s: NON ESEGUITO senza dire perche'" % nome)
+
+    def test_UNIRE_PRENDE_IL_PRIMO_GIORNO_ROSSO_FRA_TUTTI_I_PEZZI(self):
+        """Lo stesso test rosso in due pezzi a scarti diversi: vale il piu' vicino, come nel giro
+        intero (che tiene il minimo). Prendere quello dell'ultimo pezzo letto sposterebbe una
+        bomba piu' lontano di quanto e', e il pre-volo griderebbe tardi."""
+        bt = self.bt()
+        oggi = str(bt.oggi_vero())
+        piano = {3: ["test_a.py"], 9: ["test_a.py"]}
+        parti = bt.dividi_lavoro(piano, 1, 2)
+        comune = {"esito": "OK", "di": 2, "oggi": oggi, "commit": "c" * 40, "candidati": 1,
+                  "file_di_test": 1, "eseguiti": 1, "rossi_a_orologio_fermo": [],
+                  "scarti_provati": [3, 9], "date_esaminate": 2, "file_senza_date_future": 0}
+        pezzi = [dict(comune, pezzo=0, lavori=parti[0], trovati={"test_a.T.t": 9}),
+                 dict(comune, pezzo=1, lavori=parti[1], trovati={"test_a.T.t": 3})]
+        for ordine in (pezzi, pezzi[::-1]):
+            esito = bt.unisci_pezzi(ordine, cerca_il_giorno=False)
+            self.assertEqual("OK", esito["esito"], esito)
+            giorni = [b["giorni"] for b in esito["bombe"] if b["test"] == "test_a.T.t"]
+            self.assertEqual([3], giorni, "la bomba e' rossa a 3 giorni, l'unione dice %r" % giorni)
+
+    def test_UNIRE_ACCETTA_I_PEZZI_DI_IERI_E_CORREGGE_IL_GIORNO(self):
+        """(14/12, /code-review) I giri programmati di GitHub partono in ritardo (misurato sulla
+        ZAP: 13-16 ore): i pezzi possono finire prima di mezzanotte UTC e l'unione dopo. I
+        giorni dei pezzi contano da IERI: un test rosso a 3 giorni da ieri esplode fra 2 da
+        oggi. Prima l'unione rifiutava tutto il giro; contare da oggi lo sposterebbe in avanti."""
+        bt = self.bt()
+        ieri = str(bt.oggi_vero() - datetime.timedelta(days=1))
+        piano = {3: ["test_a.py"]}
+        parti = bt.dividi_lavoro(piano, 1, 1)
+        pezzo = {"esito": "OK", "pezzo": 0, "di": 1, "oggi": ieri, "commit": "c" * 40,
+                 "candidati": 1, "file_di_test": 1, "eseguiti": 1, "rossi_a_orologio_fermo": [],
+                 "scarti_provati": [3], "date_esaminate": 1, "file_senza_date_future": 0,
+                 "lavori": parti[0], "trovati": {"test_a.T.t": 3}}
+        esito = bt.unisci_pezzi([pezzo], cerca_il_giorno=False)
+        self.assertEqual("OK", esito["esito"], esito)
+        self.assertEqual([("test_a.T.t", 2)], [(b["test"], b["giorni"]) for b in esito["bombe"]])
+
+    def test_UNA_BOMBA_SENZA_GIORNO_NON_SPARISCE_DAL_GIUDIZIO(self):
+        """(14/12, cacciatore di errori silenziosi, VERO sul codice e c'era gia' prima) Un test
+        trovato rosso a orologio spostato ma che la ricerca del giorno trova rosso gia' a
+        orologio fermo (instabile, o un file che non si importa) finiva nello schedario con
+        `giorni: null`, e il giudizio lo SALTAVA: OK con una bomba dentro."""
+        bt = self.bt()
+        oggi = datetime.date.today()
+        schedario = {"esito": "OK", "misurato_il": str(oggi), "commit": "abc1234",
+                     "candidati": 1, "file_di_test": 1, "eseguiti": 1, "non_giudicabili": [],
+                     "scarti_provati": [5], "date_esaminate": 1, "file_senza_date_future": 0,
+                     "bombe": [{"test": "test_x.T.test_senza_giorno", "giorni": None,
+                                "confine_confermato": False}]}
+        stato, dettaglio = bt.giudizio_dallo_schedario(schedario, oggi=oggi)
+        self.assertEqual("ROSSO", stato, "una bomba senza giorno e' passata per verde: %s"
+                         % dettaglio[:300])
+        self.assertIn("test_x.T.test_senza_giorno", dettaglio)
+
+    def test_UN_FILE_CHE_NON_SI_IMPORTA_SI_CHIAMA_COL_SUO_NOME(self):
+        """(14/12, cacciatore di errori silenziosi) Un file di test che non si importa diventa per
+        `unittest` un `unittest.loader._FailedTest.<file>`: con quel nome l'attrezzo cercava il
+        modulo `unittest` e rieseguiva un nome che non esiste. Deve chiamarsi col suo file."""
+        bt = self.bt()
+        cartella = tempfile.mkdtemp(prefix="bombe_rotto_")
+        try:
+            with io.open(os.path.join(cartella, "test_rotto_apposta.py"), "w",
+                         encoding="utf-8") as f:
+                f.write("raise ImportError('rotto apposta')\n")
+            _, rossi = bt.esegui_fuori(["test_rotto_apposta"], 0, percorso_extra=cartella,
+                                       radice=cartella)
+        finally:
+            shutil.rmtree(cartella, ignore_errors=True)
+        self.assertEqual({"test_rotto_apposta"}, set(rossi))
+
+    def test_UN_PEZZO_A_CAVALLO_DELLA_MEZZANOTTE_NON_VALE(self):
+        """(14/12, cacciatore di errori silenziosi e /code-review) Le passate spostano l'orologio
+        a partire dall'ora VERA del momento: se un pezzo comincia un giorno e finisce il dopo,
+        meta' dei suoi scarti conta da un giorno e meta' dall'altro. Non vale, e lo dice."""
+        from unittest import mock
+        bt = self.bt()
+        cartella = tempfile.mkdtemp(prefix="bombe_mezzanotte_")
+        oggi = bt.oggi_vero()
+        giorni = iter([oggi])
+        try:
+            with io.open(os.path.join(cartella, "test_con_data.py"), "w", encoding="utf-8") as f:
+                f.write("import unittest\n\n\nclass T(unittest.TestCase):\n"
+                        "    def test_sano(self):\n        self.assertTrue('%s')\n"
+                        % (oggi + datetime.timedelta(days=5)).isoformat())
+            vecchia = os.getcwd()
+            try:
+                with mock.patch.object(bt, "oggi_vero",
+                                       lambda: next(giorni, oggi + datetime.timedelta(days=1))):
+                    esito = bt.caccia(radice=cartella, cerca_il_giorno=False,
+                                      percorso_extra=cartella, pezzo=(0, 1))
+            finally:
+                os.chdir(vecchia)
+        finally:
+            shutil.rmtree(cartella, ignore_errors=True)
+        self.assertEqual("NON ESEGUITO", esito["esito"], esito)
+        self.assertIn("mezzanotte", esito.get("motivo", ""))
+
+    def test_UN_PEZZO_CHE_SI_FERMA_LASCIA_IL_SUO_FILE_COL_MOTIVO(self):
+        """(14/12, cacciatore di errori silenziosi) Un pezzo che si ferma senza scrivere il suo
+        file lascia all'unione solo «pezzo mancante», e il perche' resta in un registro fra
+        otto. Deve scriverlo lui, NON ESEGUITO col motivo."""
+        cartella = tempfile.mkdtemp(prefix="bombe_pezzo_")
+        uscita_f = os.path.join(cartella, "pezzo-9.json")
+        try:
+            uscita, testo, _ = self._esegui("bombe_a_tempo.py", "--caccia", "--pezzo", "9",
+                                            "--di", "8", "--uscita", uscita_f)
+            self.assertEqual(1, uscita, testo[-800:])
+            self.assertTrue(os.path.isfile(uscita_f), "il pezzo non ha lasciato il suo file")
+            with io.open(uscita_f, encoding="utf-8") as f:
+                scritto = json.load(f)
+        finally:
+            shutil.rmtree(cartella, ignore_errors=True)
+        self.assertEqual("NON ESEGUITO", scritto["esito"])
+        self.assertTrue(scritto.get("motivo"))
+        self.assertEqual(9, scritto.get("pezzo"))
+
+    def test_L_AUTOPROVA_PROVA_ANCHE_LA_CACCIA_A_PEZZI(self):
+        """D18 punto 2 per la caccia a pezzi: sugli stessi test gemelli, il giro diviso in tre
+        pezzi e riunito deve vedere le STESSE tre bombe del giro intero (gradino, finestra, quella
+        che invecchia). Una divisione che perde la passata all'orizzonte perde proprio quella che
+        invecchia, ed e' la forma piu' facile da rompere spezzando il lavoro."""
+        uscita, testo, _ = self._esegui("bombe_a_tempo.py", "--autoprova")
+        self.assertEqual(0, uscita, "l'autoprova e' fallita:\n%s" % testo[-1500:])
+        righe = [r for r in testo.splitlines() if "A PEZZI" in r]
+        self.assertTrue(righe, "l'autoprova non prova la caccia a pezzi:\n%s" % testo[-1500:])
+        self.assertTrue(all(r.strip().startswith("OK") for r in righe), righe)
+        self.assertIn("gradino SI", righe[0])
+        self.assertIn("finestra SI", righe[0])
+        self.assertIn("invecchia SI", righe[0])
+
+
+class TestLaCacciaAlleBombeGiraSuGitHubAPezzi(unittest.TestCase):
+    """`.github/workflows/bombe.yml` (14/12/2026). La caccia sul PC dura ore e, quando lo
+    schedario scade (30 giorni), ferma ogni commit. Qui si pretende la FORMA che la rende
+    affidabile su GitHub: gira da sola abbastanza spesso da non scadere mai, i pezzi sono tutti
+    quelli dichiarati, il passo che riunisce aspetta tutti e grida quando trova una bomba
+    vicina, e nessun passo si spegne da solo. Il COMPORTAMENTO dell'attrezzo lo provano le
+    guardie di `TestLeBombeATempo`; il giro vero si legge nella tabella dei job."""
+
+    PERCORSO = os.path.join(QUI, ".github", "workflows", "bombe.yml")
+
+    def setUp(self):
+        self.assertTrue(os.path.isfile(self.PERCORSO),
+                        "la caccia alle bombe su GitHub non c'e': torna a girare solo sul PC, "
+                        "per ore, e lo schedario scade fermando ogni commit")
+        with io.open(self.PERCORSO, encoding="utf-8") as f:
+            self.testo = f.read()
+        self.doc = yaml.safe_load(self.testo)
+        self.jobs = self.doc.get("jobs") or {}
+
+    def _run(self, job):
+        return "\n".join(p.get("run") or "" for p in (self.jobs.get(job) or {}).get("steps") or [])
+
+    def test_GIRA_DA_SOLA_PRIMA_CHE_LO_SCHEDARIO_SCADA(self):
+        """Il giorno del mese del `cron`: fra un giro e il successivo (anche a cavallo del mese
+        piu' lungo) non devono passare piu' giorni di quanti lo schedario ne regga, meno una
+        settimana di margine per i ritardi di GitHub sui giri programmati (misurati sulla ZAP:
+        13-16 ore)."""
+        bt = TestLeBombeATempo.bt()
+        on = self.doc.get(True) or self.doc.get("on") or {}
+        self.assertIn("workflow_dispatch", on, "non si puo' avviare a mano")
+        voci = on.get("schedule") or []
+        self.assertTrue(voci, "non e' programmata: girerebbe solo a mano, cioe' mai")
+        giorni = set()
+        for v in voci:
+            campi = str(v.get("cron", "")).split()
+            self.assertEqual(5, len(campi), v)
+            self.assertEqual(("*", "*"), (campi[3], campi[4]), "mese e giorno della settimana "
+                             "devono restare liberi: il conto qui sotto vale solo cosi'")
+            # (14/12, /code-review) i giri programmati partono in ritardo (ZAP: 13-16 ore):
+            # partendo presto nel giorno UTC i pezzi finiscono lo stesso giorno, e un pezzo a
+            # cavallo della mezzanotte non vale (`caccia`)
+            self.assertLessEqual(int(campi[1]), 2, "parte troppo tardi nel giorno UTC: %s" % v)
+            giorni |= {int(x) for x in campi[2].split(",")}
+        giorni = sorted(giorni)
+        self.assertTrue(giorni and giorni[-1] <= 28, "un giorno oltre il 28 salta febbraio")
+        buchi = [b - a for a, b in zip(giorni, giorni[1:])] + [giorni[0] + 31 - giorni[-1]]
+        self.assertLessEqual(max(buchi), bt.GIORNI_SCHEDARIO_VECCHIO - 7,
+                             "fra due giri passano fino a %d giorni: lo schedario scade prima"
+                             % max(buchi))
+
+    def test_I_PEZZI_SONO_TUTTI_E_IL_NUMERO_E_LO_STESSO_OVUNQUE(self):
+        pezzo = self.jobs.get("pezzo") or {}
+        strategia = pezzo.get("strategy") or {}
+        self.assertIs(False, strategia.get("fail-fast"),
+                      "con fail-fast un pezzo rosso annulla gli altri: si perde la misura")
+        numeri = (strategia.get("matrix") or {}).get("pezzo")
+        self.assertTrue(numeri, "nessuna matrice di pezzi")
+        self.assertEqual(list(range(len(numeri))), numeri, "i pezzi devono essere 0..N-1")
+        comando = self._run("pezzo")
+        self.assertIn("collaudi/bombe_a_tempo.py --caccia", comando)
+        self.assertRegex(comando, r"--pezzo \$\{\{ *matrix\.pezzo *\}\}")
+        m = re.search(r"--di (\d+)", comando)
+        self.assertTrue(m, "il pezzo non dice in quanti pezzi e' diviso il giro")
+        self.assertEqual(len(numeri), int(m.group(1)),
+                         "la matrice ha %d pezzi ma il comando ne dichiara %s: una parte del "
+                         "giro non girerebbe mai" % (len(numeri), m.group(1)))
+
+    def test_UNIRE_ASPETTA_TUTTI_E_GRIDA_SU_UNA_BOMBA_VICINA(self):
+        unisci = self.jobs.get("unisci") or {}
+        self.assertIn("pezzo", unisci.get("needs") or [], "l'unione non aspetta i pezzi")
+        self.assertIn("cancelled", str(unisci.get("if", "")),
+                      "l'unione deve girare anche se un pezzo e' rosso (e dire NON ESEGUITO), "
+                      "ma non se il giro e' stato annullato")
+        comando = self._run("unisci")
+        self.assertIn("collaudi/bombe_a_tempo.py --unisci", comando)
+        self.assertIn("collaudi/bombe_a_tempo.py --giudizio", comando,
+                      "senza il giudizio l'unione scrive lo schedario e resta verde anche con "
+                      "una bomba che esplode domani: nessuno riceve l'avviso")
+        self.assertLess(comando.index("--unisci"), comando.index("--giudizio"))
+
+    def test_UN_PEZZO_RIFATTO_SOSTITUISCE_IL_SUO_ALLEGATO_E_NESSUN_GIRO_SI_PERDE(self):
+        """(14/12, /code-review) «Rifai i job falliti»: il pezzo rifatto deve poter sostituire
+        l'allegato del tentativo rosso (upload-artifact rifiuta un nome gia' usato nello stesso
+        giro senza `overwrite`), se no l'unione rilegge il vecchio NON ESEGUITO. E niente
+        `concurrency`: GitHub tiene in coda UN solo giro e cancella quello in attesa quando ne
+        arriva un altro (cacciatore di errori silenziosi), e un giro programmato perso avvicina
+        la scadenza dello schedario."""
+        self.assertNotIn("concurrency", self.doc)
+        caricati = 0
+        for job in self.jobs.values():
+            for passo in job.get("steps") or []:
+                if str(passo.get("uses", "")).startswith("actions/upload-artifact@"):
+                    caricati += 1
+                    self.assertIs(True, (passo.get("with") or {}).get("overwrite"), passo)
+        self.assertEqual(2, caricati, "premessa: un allegato per pezzo e lo schedario")
+
+    def test_NESSUN_PASSO_SI_SPEGNE_DA_SOLO(self):
+        self.assertNotIn("continue-on-error", self.testo)
+        for job in self.jobs:
+            for riga in self._run(job).splitlines():
+                self.assertNotIn("|| true", riga, "%s: %r" % (job, riga))
+        self.assertEqual({"contents": "read"}, self.doc.get("permissions"))
 
 
 class TestIlPreFattoVedeIProblemiPRIMA(_GuardieSugliAttrezziDelLavoro):
