@@ -140,7 +140,8 @@ COSA_NON_GUARDA = (
     "dichiarazione e' sbagliata, il confronto e' sbagliato con lei",
     "gli `skipTest` li giudica sui file `test_*.py` della radice, non su `collaudi/`",
     "le bombe a tempo NON le cerca adesso: legge lo schedario gia' misurato da "
-    "`collaudi/bombe_a_tempo.py` (cercarle davvero costa ~25 minuti). Se quello schedario e' "
+    "`collaudi/bombe_a_tempo.py` (cercarle davvero: 496 minuti misurati il 14/12/2026 su questo PC, "
+    "103 scarti su 936 date, con altre prove in parallelo). Se quello schedario e' "
     "vecchio di piu' di 30 giorni questo controllo diventa ROSSO invece di tacere, perche' "
     "una misura scaduta non e' una misura",
     "le caselle SCADUTE le guarda SOLO quando si dichiara uno scopo (`--scopo`) che tocca la "

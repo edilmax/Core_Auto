@@ -47,6 +47,15 @@ volte questo giro e trova ESATTAMENTE quanto i due punti di prima (banco del 202
 forme a verita' nota: 3 su 6 per tutt'e due). **La griglia non sa dove guardare; le date lo
 sanno.**
 
+⚡ A PEZZI, SULLE MACCHINE DI GITHUB (2026-12-14). Il 14/12 il giro intero sul PC e' durato
+496 minuti e, scaduto lo schedario, ha fermato ogni commit per una notte. Le passate si
+dividono (`dividi_lavoro`) e girano in parallelo in `.github/workflows/bombe.yml`:
+      python collaudi/bombe_a_tempo.py --caccia --pezzo K --di N --uscita pezzo-K.json
+      python collaudi/bombe_a_tempo.py --unisci pezzo-*.json      (scrive lo schedario)
+Ogni pezzo rifa' l'autoprova e la passata a orologio fermo sulla sua macchina; l'unione
+rifiuta (NON ESEGUITO) pezzi mancanti, doppi, o che hanno guardato un altro commit, un altro
+giorno o un altro piano, e solo lei cerca il giorno esatto di ogni bomba.
+
 📚 FONTI (D25, lette il 2026-08-13 -- per esteso in REGISTRO_INGEGNERIA.md, appendice R1):
    · Luo, Hariri, Eloussi, Marinov, *An empirical analysis of flaky tests*, FSE 2014:
      «time» e' una delle 10 cause radice riconosciute dei test instabili.
@@ -319,6 +328,29 @@ def piano_di_campionamento(radice=RADICE, orizzonte=ORIZZONTE, oggi=None, cand=N
                    "scarti_provati": sorted(piano)}
 
 
+def dividi_lavoro(piano, quanti_candidati, di):
+    """Le passate del giro intero divise in `di` pezzi: una lista di `di` liste di lavori,
+    dove un lavoro e' ("orizzonte", None) oppure ("scarto", giorni).
+
+    ⛔ NASCE IL 2026-12-14: sul PC il giro intero e' durato 496 minuti (103 scarti) e, scaduto
+    lo schedario, ha fermato ogni commit per una notte. Diviso fra piu' macchine di GitHub,
+    ogni pezzo fa una parte delle passate e `unisci_pezzi` le rimette insieme.
+    ⚠️ OGNI PEZZO LA CALCOLA PER CONTO SUO, su una macchina diversa: per questo dipende SOLO
+    dal piano (che i pezzi confrontano fra loro all'unione) e non dall'ordine dei dizionari o
+    dal caso. Il peso di una passata e' il numero di file che esegue (l'orizzonte li esegue
+    tutti); si assegna dalla piu' pesante al pezzo piu' scarico, a parita' il primo. Dentro
+    ogni pezzo l'ordine resta quello del giro intero: prima l'orizzonte, poi gli scarti."""
+    lavori = [(("orizzonte", None), quanti_candidati)]
+    lavori += [(("scarto", g), len(piano[g])) for g in sorted(piano)]
+    parti, carichi = [[] for _ in range(di)], [0] * di
+    for lavoro, peso in sorted(lavori, key=lambda c: -c[1]):
+        k = carichi.index(min(carichi))
+        parti[k].append(lavoro)
+        carichi[k] += peso
+    ordine = [lav for lav, _ in lavori]
+    return [sorted(p, key=ordine.index) for p in parti]
+
+
 def avvia_processi(modulo, classe, radice=RADICE):
     """⛔ Un test che avvia un processo esterno NON e' giudicabile da qui: il figlio vede
     l'ora vera. Si dichiara, non si conta fra i sani e nemmeno fra le bombe."""
@@ -385,14 +417,22 @@ def esegui(nomi, giorni):
     vai_a(giorni)
     caricatore = unittest.TestLoader()
     suite = unittest.TestSuite()
+    # ⛔ UN NOME CHE NON SI CARICA E' UN ROSSO, non un test in meno (14/12, cacciatore di
+    # errori silenziosi): prima l'eccezione si ingoiava e il test spariva dal giro in silenzio.
+    non_caricati = set()
     for n in nomi:
         try:
             suite.addTests(caricatore.loadTestsFromName(n[:-3] if n.endswith(".py") else n))
         except Exception:
-            pass
+            non_caricati.add(n[:-3] if n.endswith(".py") else n)
     esito = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
-    rossi = set(c.id() for c, _ in list(esito.failures) + list(esito.errors))
-    return esito.testsRun, rossi
+    # ⛔ Un file che non si importa, per `unittest`, e' `unittest.loader._FailedTest.<file>`:
+    # con quel nome la caccia cercava il modulo `unittest` e rieseguiva un nome che non esiste
+    # (14/12). Si chiama col suo file, che si puo' rieseguire e aprire.
+    finto = "unittest.loader._FailedTest."
+    rossi = set(c.id()[len(finto):] if c.id().startswith(finto) else c.id()
+                for c, _ in list(esito.failures) + list(esito.errors))
+    return esito.testsRun, rossi | non_caricati
 
 
 def giorno_di_esplosione(nome, orizzonte=ORIZZONTE, percorso_extra=None, radice=RADICE,
@@ -434,8 +474,14 @@ def giorno_di_esplosione(nome, orizzonte=ORIZZONTE, percorso_extra=None, radice=
 
 
 def caccia(radice=RADICE, orizzonte=ORIZZONTE, cerca_il_giorno=True,
-           percorso_extra=None):
+           percorso_extra=None, pezzo=None):
     """Il giro completo. Ritorna un dizionario pronto per lo schedario.
+
+    Con `pezzo=(k, di)` fa solo la sua parte delle passate (`dividi_lavoro`) e ritorna un
+    PEZZO, non uno schedario: i rossi trovati, senza cercarne il giorno esatto. Lo cerca
+    `unisci_pezzi`, una volta sola, quando tutti i pezzi sono arrivati. ⚠️ La passata a
+    orologio FERMO la fa ogni pezzo, sulla sua macchina: e' D18 punto 1, e una macchina che
+    non l'ha fatta non sa se i suoi rossi li causa il tempo o lei.
 
     ⛔ `percorso_extra` E' LA CUCITURA CHE RENDE QUESTO ATTREZZO COLLAUDABILE DA SOLO, e non
     e' un vezzo: senza, `radice` NON arriva al processo figlio (che si rimette sempre su
@@ -450,29 +496,72 @@ def caccia(radice=RADICE, orizzonte=ORIZZONTE, cerca_il_giorno=True,
     if radice not in sys.path:
         sys.path.insert(0, radice)
     os.chdir(radice)
-    cand = candidati(radice, orizzonte)
+    # ⛔ IL GIORNO SI LEGGE UNA VOLTA, PRIMA DI TUTTO (14/12, /code-review): il piano conta gli
+    # scarti da questo giorno, e un pezzo lo scrive nel suo file. Prima si leggeva alla fine.
+    inizio = oggi_vero()
+    cand = candidati(radice, orizzonte, inizio)
     # ⛔ OGNI PASSATA IN UN PROCESSO NUOVO: vedi `esegui_fuori`. Nello stesso processo, i
     # test che calcolano le date all'import vengono accusati da innocenti.
     quanti, base = esegui_fuori(cand, 0, percorso_extra=percorso_extra, radice=radice)
     if base:
-        return {"esito": "NON ESEGUITO", "rossi_a_orologio_fermo": sorted(base),
-                "candidati": len(cand), "file_di_test": len(file_di_test(radice)),
-                "eseguiti": quanti, "bombe": [], "non_giudicabili": []}
-    # [1] la passata all'ORIZZONTE, su TUTTI: prende la famiglia a GRADINO, quella che una
-    #     volta rossa resta rossa. E' l'unica che l'attrezzo sapesse vedere.
-    _, dopo = esegui_fuori(cand, orizzonte, percorso_extra=percorso_extra, radice=radice)
-    trovati = dict((t, orizzonte) for t in (dopo - base))
-
-    # [2] il PIANO: per ogni data cablata futura, lo scarto che la porta su oggi. Prende la
-    #     famiglia a FINESTRA -- quella che guarisce da sola e che all'orizzonte e' verde
-    #     per costruzione, quindi al passo [1] e' invisibile per quanto lontano si guardi.
-    piano, dettaglio = piano_di_campionamento(radice, orizzonte, cand=cand)
-    for g in sorted(piano):
-        _, rossi = esegui_fuori(piano[g], g, percorso_extra=percorso_extra, radice=radice)
+        esito = {"esito": "NON ESEGUITO", "rossi_a_orologio_fermo": sorted(base),
+                 "candidati": len(cand), "file_di_test": len(file_di_test(radice)),
+                 "eseguiti": quanti, "bombe": [], "non_giudicabili": []}
+        if pezzo is not None:
+            esito.update(pezzo=pezzo[0], di=pezzo[1])
+        return esito
+    piano, dettaglio = piano_di_campionamento(radice, orizzonte, inizio, cand=cand)
+    k, di = pezzo if pezzo is not None else (0, 1)
+    lavori = dividi_lavoro(piano, len(cand), di)[k]
+    trovati = {}
+    for tipo, g in lavori:
+        if tipo == "orizzonte":
+            # [1] la passata all'ORIZZONTE, su TUTTI: prende la famiglia a GRADINO, quella
+            #     che una volta rossa resta rossa. E' l'unica che l'attrezzo sapesse vedere.
+            g, nomi = orizzonte, cand
+        else:
+            # [2] il PIANO: per ogni data cablata futura, lo scarto che la porta su oggi.
+            #     Prende la famiglia a FINESTRA -- quella che guarisce da sola e che
+            #     all'orizzonte e' verde per costruzione, quindi al passo [1] e' invisibile
+            #     per quanto lontano si guardi.
+            nomi = piano[g]
+        _, rossi = esegui_fuori(nomi, g, percorso_extra=percorso_extra, radice=radice)
         for t in (rossi - base):
             if g < trovati.get(t, orizzonte + 1):
                 trovati[t] = g
+    vai_a(0)
+    if pezzo is not None:
+        if oggi_vero() != inizio:
+            # ⛔ Ogni passata sposta l'orologio a partire dall'ora VERA del momento: dopo la
+            # mezzanotte gli scarti contano dal giorno dopo, prima da questo. Un pezzo cosi'
+            # ha misurato meta' da un giorno e meta' dall'altro, e non si puo' correggere.
+            return {"esito": "NON ESEGUITO", "pezzo": k, "di": di,
+                    "motivo": "il pezzo e' cominciato il %s ed e' finito il %s: a cavallo "
+                              "della mezzanotte UTC le passate non contano dallo stesso "
+                              "giorno. Si rifa' il giro" % (inizio, oggi_vero()),
+                    "rossi_a_orologio_fermo": [], "bombe": [], "non_giudicabili": []}
+        esito = {"esito": "OK", "pezzo": k, "di": di, "oggi": str(inizio),
+                 "commit": (_git(radice, "rev-parse", "HEAD") or "sconosciuto").strip(),
+                 "rossi_a_orologio_fermo": [], "candidati": len(cand),
+                 "file_di_test": len(file_di_test(radice)), "eseguiti": quanti,
+                 "trovati": trovati, "lavori": [list(lav) for lav in lavori]}
+        esito.update(dettaglio)
+        return esito
+    esito = {"esito": "OK", "rossi_a_orologio_fermo": [], "candidati": len(cand),
+             "file_di_test": len(file_di_test(radice)), "eseguiti": quanti}
+    esito.update(_bombe_dai_trovati(trovati, orizzonte, cerca_il_giorno, percorso_extra,
+                                    radice))
+    # ⛔ IL PIANO VA NELLO SCHEDARIO, e non e' un ornamento: senza, `"bombe": []` e' un vuoto
+    # che non dice se non c'era niente o se non si e' guardato. Con questi campi quel vuoto
+    # diventa «nessuna bomba FRA GLI SCARTI ELENCATI», che e' una misura e si puo' contestare.
+    esito.update(dettaglio)
+    return esito
 
+
+def _bombe_dai_trovati(trovati, orizzonte, cerca_il_giorno, percorso_extra, radice):
+    """{test: primo scarto rosso} -> bombe col loro giorno e non giudicabili. La stessa per il
+    giro intero e per l'unione dei pezzi: una copia, il giorno che una delle due cambia,
+    darebbe due verdetti diversi sugli stessi rossi."""
     bombe, non_giudicabili = [], []
     for pieno in sorted(trovati):
         pezzi = pieno.split(".")
@@ -488,13 +577,96 @@ def caccia(radice=RADICE, orizzonte=ORIZZONTE, cerca_il_giorno=True,
             voce["esplode_il"] = str(oggi_vero() + _dt.timedelta(days=giorni))
         bombe.append(voce)
     vai_a(0)
-    esito = {"esito": "OK", "rossi_a_orologio_fermo": [], "candidati": len(cand),
-             "file_di_test": len(file_di_test(radice)), "eseguiti": quanti,
-             "bombe": bombe, "non_giudicabili": non_giudicabili}
-    # ⛔ IL PIANO VA NELLO SCHEDARIO, e non e' un ornamento: senza, `"bombe": []` e' un vuoto
-    # che non dice se non c'era niente o se non si e' guardato. Con questi campi quel vuoto
-    # diventa «nessuna bomba FRA GLI SCARTI ELENCATI», che e' una misura e si puo' contestare.
-    esito.update(dettaglio)
+    return {"bombe": bombe, "non_giudicabili": non_giudicabili}
+
+
+# I campi che tutti i pezzi di uno stesso giro devono avere UGUALI: se uno diverge, i pezzi non
+# hanno guardato la stessa cosa e metterli insieme sarebbe sommare misure diverse.
+_CAMPI_COMUNI = ("di", "oggi", "commit", "candidati", "file_di_test", "eseguiti",
+                 "scarti_provati", "date_esaminate", "file_senza_date_future")
+
+
+def unisci_pezzi(pezzi, orizzonte=ORIZZONTE, cerca_il_giorno=True, percorso_extra=None,
+                 radice=RADICE, commit_atteso=None):
+    """I pezzi di `caccia(pezzo=...)` rimessi insieme in un esito da schedario.
+
+    ⛔ D18 punto 1 PER L'UNIONE: un pezzo che manca, che e' doppio, che ha guardato un altro
+    commit, un altro giorno o un altro piano, o le cui passate non coprono il giro intero, NON
+    da' un verde con meno passate: da' NON ESEGUITO e dice perche' (`motivo`). Un giro a cui
+    manca un pezzo sembrerebbe identico a uno senza bombe in quel pezzo -- ed e' esattamente
+    il vuoto ambiguo che il 2026-09-01 ha lasciato passare una bomba gia' esplosa.
+    Di ogni test rosso vale il PRIMO scarto rosso fra tutti i pezzi, come nel giro intero."""
+    def fermo(motivo, rossi=()):
+        return {"esito": "NON ESEGUITO", "motivo": motivo,
+                "rossi_a_orologio_fermo": sorted(rossi), "bombe": [], "non_giudicabili": []}
+
+    if not pezzi:
+        return fermo("nessun pezzo letto")
+    rossi = set()
+    for p in pezzi:
+        if p.get("esito") != "OK":
+            rossi |= set(p.get("rossi_a_orologio_fermo") or [])
+    if rossi or any(p.get("esito") != "OK" for p in pezzi):
+        return fermo("un pezzo non ha potuto giudicare: %d test rossi gia' a orologio fermo"
+                     % len(rossi), rossi)
+    for campo in _CAMPI_COMUNI:
+        valori = set(json.dumps(p.get(campo), sort_keys=True) for p in pezzi)
+        if len(valori) != 1:
+            return fermo("i pezzi non hanno guardato la stessa cosa: `%s` diverso (%s)"
+                         % (campo, ", ".join(sorted(valori))))
+    primo = pezzi[0]
+    di = primo["di"]
+    numeri = sorted(p.get("pezzo") for p in pezzi)
+    if numeri != list(range(di)):
+        return fermo("pezzi attesi 0..%d, arrivati %r" % (di - 1, numeri))
+    if not primo["candidati"] or not primo["eseguiti"]:
+        # ⛔ (14/12, cacciatore di errori silenziosi) pezzi coerenti fra loro e VUOTI: un giro
+        # che non ha eseguito niente non ha trovato niente, e prima diceva OK.
+        return fermo("il giro non ha guardato niente: %r candidati, %r test eseguiti"
+                     % (primo["candidati"], primo["eseguiti"]))
+    if not primo["commit"] or primo["commit"] == "sconosciuto":
+        return fermo("i pezzi non sanno che commit hanno guardato (S1: due vuoti uguali non "
+                     "sono un confronto)")
+    # ⛔ I PEZZI DI IERI VALGONO, CON IL GIORNO CORRETTO (14/12, /code-review): i giri
+    # programmati partono in ritardo (ZAP: 13-16 ore) e l'unione puo' cadere dopo la mezzanotte
+    # UTC. Un test rosso a 3 giorni da ieri esplode fra 2 da oggi. Piu' indietro di un giorno,
+    # o nel futuro, non e' un ritardo: e' un giro sbagliato.
+    try:
+        giorno_pezzi = _dt.date(*[int(x) for x in str(primo["oggi"]).split("-")])
+    except (TypeError, ValueError):
+        return fermo("i pezzi non dicono che giorno hanno misurato: %r" % (primo["oggi"],))
+    ritardo = (oggi_vero() - giorno_pezzi).days
+    if ritardo not in (0, 1):
+        return fermo("i pezzi hanno misurato il %s e oggi e' il %s: oltre un giorno (o nel "
+                     "futuro) i loro giorni non valgono piu' da qui"
+                     % (giorno_pezzi, oggi_vero()))
+    if commit_atteso is not None and primo["commit"] != commit_atteso:
+        return fermo("i pezzi hanno guardato il commit %s, qui c'e' %s"
+                     % (primo["commit"], commit_atteso))
+    fatti = [tuple(lav) for p in pezzi for lav in (p.get("lavori") or [])]
+    attesi = [("orizzonte", None)] + [("scarto", g) for g in primo["scarti_provati"]]
+    if sorted(fatti, key=repr) != sorted(attesi, key=repr):
+        return fermo("le passate dei pezzi non sono quelle del giro intero: mancano %r, "
+                     "in piu' o doppie %r"
+                     % (sorted(set(attesi) - set(fatti), key=repr),
+                        sorted(set(f for f in fatti if fatti.count(f) > 1)
+                               | (set(fatti) - set(attesi)), key=repr)))
+    trovati = {}
+    for p in pezzi:
+        for t, g in (p.get("trovati") or {}).items():
+            if g < trovati.get(t, orizzonte + 1):
+                trovati[t] = g
+    # da qui i giorni contano da OGGI, come lo schedario (`misurato_il` e' oggi). Uno che col
+    # ritardo arriva a 0 o sotto e' gia' esploso: la ricerca del giorno lo trova rosso a
+    # orologio fermo e il giudizio grida (bomba senza giorno).
+    trovati = dict((t, g - ritardo) for t, g in trovati.items())
+    esito = {"esito": "OK", "rossi_a_orologio_fermo": [], "pezzi": di,
+             "pezzi_misurati_il": str(giorno_pezzi)}
+    for campo in ("candidati", "file_di_test", "eseguiti", "scarti_provati",
+                  "date_esaminate", "file_senza_date_future"):
+        esito[campo] = primo[campo]
+    esito.update(_bombe_dai_trovati(trovati, orizzonte, cerca_il_giorno, percorso_extra,
+                                    radice))
     return esito
 
 
@@ -559,6 +731,18 @@ def giudizio_dallo_schedario(schedario, oggi=None, giorni_allarme=GIORNI_ALLARME
                 "giorni non e' piu' una misura, e' un ricordo (D22). Rifallo:\n"
                 "      python collaudi/bombe_a_tempo.py --caccia"
                 % (eta, schedario["misurato_il"], schedario.get("commit", "?"), vecchio))
+    # ⛔ UNA BOMBA SENZA GIORNO NON E' UNA BOMBA LONTANA (14/12, cacciatore di errori
+    # silenziosi): e' un test trovato rosso a orologio spostato che la ricerca del giorno ha
+    # trovato rosso GIA' a orologio fermo -- instabile, o esploso nel frattempo. Prima qui
+    # sotto si saltava, e lo schedario diceva OK con una bomba dentro.
+    senza_giorno = sorted(b.get("test", "?") for b in schedario.get("bombe") or []
+                          if b.get("giorni") is None)
+    if senza_giorno:
+        return ("ROSSO",
+                "%d test sono rossi a orologio spostato ma la ricerca del giorno li ha trovati "
+                "rossi gia' a orologio fermo (instabili, o gia' esplosi): non si sa quando "
+                "esplodono, quindi non si puo' dire che siano lontani. Si aprono uno per uno:"
+                "\n      %s" % (len(senza_giorno), "\n      ".join(senza_giorno)))
     vicine = []
     for b in schedario.get("bombe") or []:
         g = b.get("giorni")
@@ -769,6 +953,43 @@ def autoprova(radice=RADICE):
                     "prende SOLO il campione all'orizzonte. Se quello e' stato tolto per "
                     "risparmiare il 39 per cento del giro, questa riga e' il motivo per cui "
                     "non si poteva.")
+
+            # ⛔ E LA CACCIA A PEZZI (2026-12-14), sugli stessi gemelli: tre pezzi, poi
+            # l'unione, e devono vedere le STESSE bombe dello stesso giorno del giro intero.
+            # Tre pezzi per due passate apposta: un pezzo resta senza lavoro, ed e' il caso
+            # che una divisione sbagliata rompe per primo. ⚠️ Si chiamano `caccia()` e
+            # `unisci_pezzi()` VERE, per la stessa ragione scritta qui sopra.
+            # ⚠️ Ogni pezzo passa da JSON e torna, come fa su GitHub (file -> allegato ->
+            # file): le coppie diventano liste, e un'unione che lo dimentica vede passate
+            # «mancanti» dove non manca niente.
+            vecchia_cwd = os.getcwd()
+            try:
+                parti = [json.loads(json.dumps(caccia(radice=cartella, cerca_il_giorno=False,
+                                                      percorso_extra=cartella,
+                                                      pezzo=(k, 3))))
+                         for k in range(3)]
+            finally:
+                os.chdir(vecchia_cwd)
+            # La cartella dei gemelli non e' un repository: il commit e' «sconosciuto» e
+            # l'unione lo rifiuta (giustamente: lo prova la sua guardia). Qui si dichiara.
+            for p in parti:
+                p["commit"] = "albero finto dell'autoprova"
+            unito = unisci_pezzi(parti, cerca_il_giorno=False, percorso_extra=cartella,
+                                 radice=cartella)
+            viste_p = set(b["test"].split(".")[-1] for b in (unito.get("bombe") or []))
+            uguale = (sorted((b["test"], b["giorni"]) for b in unito.get("bombe") or [])
+                      == sorted((b["test"], b["giorni"]) for b in esito.get("bombe") or []))
+            g_p = "test_LA_BOMBA_data_cablata_dichiarata_futura" in viste_p
+            f_p = "test_LA_BOMBA_A_FINESTRA_che_guarisce_da_sola" in viste_p
+            i_p = "test_LA_BOMBA_CHE_INVECCHIA_data_gia_passata" in viste_p
+            ok = unito.get("esito") == "OK" and g_p and f_p and i_p and uguale
+            riuscita = riuscita and ok
+            righe.append("  %-6s la caccia A PEZZI (3) vede:  gradino %s  ·  finestra %s  ·  "
+                         "invecchia %s   (uguale al giro intero: %s; esito %s%s)"
+                         % ("OK" if ok else "ROSSO", "SI" if g_p else "NO",
+                            "SI" if f_p else "NO", "SI" if i_p else "NO",
+                            "SI" if uguale else "NO", unito.get("esito"),
+                            (" -- " + unito["motivo"]) if unito.get("motivo") else ""))
         finally:
             vai_a(0)
     finally:
@@ -856,7 +1077,7 @@ def main(argv=None):
         print("%s  %s" % (stato, dettaglio))
         return 0 if stato == "OK" else 1
 
-    if "--caccia" not in argv:
+    if "--caccia" not in argv and "--unisci" not in argv:
         print(__doc__)
         # ⛔ IL COSTO E' MISURATO, NON STIMATO -- e la stima che c'era qui era falsa di sei
         # volte. Diceva «~25 minuti», provenienza ignota, e ci si era costruita sopra una
@@ -864,8 +1085,9 @@ def main(argv=None):
         # la sua provenienza, come pretende D22: chi lo legge sa DOVE e QUANDO e' stato preso.
         # ⚠️ E non e' un dato dello strumento: e' lo strumento PIU' il carico della macchina.
         print("USO:  python collaudi/bombe_a_tempo.py --caccia"
-              "      (lungo: 156 minuti misurati il 2026-09-01, albero principale,"
-              " 147 candidati, 123 scarti su 703 date)")
+              "      (lungo: 496 minuti misurati il 2026-12-14, worktree f2 sul PC da 16 GB con"
+              " altre prove in parallelo, 170 candidati, 103 scarti su 936 date; il 2026-09-01"
+              " erano 156 minuti con 147 candidati e 123 scarti su 703 date)")
         print("      python collaudi/bombe_a_tempo.py --autoprova   (secondi)")
         print("      python collaudi/bombe_a_tempo.py --giudizio    (millisecondi)")
         return 0
@@ -873,18 +1095,81 @@ def main(argv=None):
     print("=" * 86)
     print("💣 CACCIA ALLE BOMBE A TEMPO — si sposta l'orologio e si guarda chi diventa rosso")
     print("=" * 86)
+    # ⛔ UN PEZZO NON SCRIVE LO SCHEDARIO: scrive la sua parte in `--uscita`, e la scrive
+    # SEMPRE, anche quando si ferma (autoprova fallita, pezzo fuori elenco, eccezione), perche'
+    # l'unione deve poter dire QUALE pezzo e perche' invece di «pezzo mancante» (14/12).
+    pezzo_k = pezzo_di = uscita = None
+    if "--pezzo" in argv:
+        pezzo_k = int(argv[argv.index("--pezzo") + 1])
+        pezzo_di = int(argv[argv.index("--di") + 1])
+        uscita = argv[argv.index("--uscita") + 1]
+
+    def scrivi_pezzo(esito):
+        with io.open(uscita, "w", encoding="utf-8") as f:
+            json.dump(esito, f, indent=1, ensure_ascii=False, sort_keys=True)
+
+    def pezzo_fermo(motivo):
+        print("⛔ NON ESEGUITO — %s" % motivo)
+        scrivi_pezzo({"esito": "NON ESEGUITO", "pezzo": pezzo_k, "di": pezzo_di,
+                      "motivo": motivo, "rossi_a_orologio_fermo": [], "bombe": [],
+                      "non_giudicabili": []})
+        return 1
+
     riuscita, righe = autoprova()
     for r in righe:
         print(r)
     if not riuscita:
         print("⛔ FERMO: l'autoprova e' fallita. Un attrezzo che non si comporta come promette")
         print("   non puo' giudicare nessuno (D18 punto 1).")
+        if uscita:
+            pezzo_fermo("l'autoprova e' fallita su questa macchina")
         return 1
     print("-" * 86)
-    esito = caccia()
+    if uscita:
+        k, di = pezzo_k, pezzo_di
+        if not 0 <= k < di:
+            return pezzo_fermo("pezzo %d fuori da 0..%d" % (k, di - 1))
+        try:
+            esito = caccia(pezzo=(k, di))
+        except Exception as e:
+            pezzo_fermo("il pezzo si e' fermato: %s: %s" % (type(e).__name__, e))
+            raise
+        scrivi_pezzo(esito)
+        if esito.get("motivo"):
+            print("⛔ NON ESEGUITO — %s" % esito["motivo"])
+        print("pezzo %d di %d: %s · %d passate · %d test rossi trovati · scritto in %s"
+              % (k, di, esito["esito"], len(esito.get("lavori") or []),
+                 len(esito.get("trovati") or {}), uscita))
+        for r in esito["rossi_a_orologio_fermo"][:10]:
+            print("     rosso a orologio fermo: %s" % r)
+        return 0 if esito["esito"] == "OK" else 1
+    if "--unisci" in argv:
+        nomi_p = []
+        for a in argv[argv.index("--unisci") + 1:]:
+            if a.startswith("--"):
+                break
+            nomi_p.append(a)
+        pezzi, illeggibili = [], []
+        for nome in nomi_p:
+            try:
+                with io.open(nome, encoding="utf-8") as f:
+                    pezzi.append(json.load(f))
+            except (OSError, ValueError) as e:
+                illeggibili.append("%s (%s)" % (nome, e))
+        if illeggibili:
+            esito = {"esito": "NON ESEGUITO", "rossi_a_orologio_fermo": [],
+                     "motivo": "pezzi illeggibili: %s" % "; ".join(illeggibili)}
+        else:
+            esito = unisci_pezzi(pezzi, commit_atteso=(
+                _git(RADICE, "rev-parse", "HEAD") or "sconosciuto").strip())
+    else:
+        esito = caccia()
     if esito["esito"] != "OK":
-        print("⛔ NON ESEGUITO — %d test sono rossi GIA' a orologio fermo:"
-              % len(esito["rossi_a_orologio_fermo"]))
+        if esito.get("motivo"):
+            print("⛔ NON ESEGUITO — %s" % esito["motivo"])
+        if esito["rossi_a_orologio_fermo"] or not esito.get("motivo"):
+            print("⛔ NON ESEGUITO — %d test sono rossi GIA' a orologio fermo:"
+                  % len(esito["rossi_a_orologio_fermo"]))
         for r in esito["rossi_a_orologio_fermo"][:10]:
             print("     %s" % r)
         print("   Il verdetto sul tempo non varrebbe: non si saprebbe se il rosso l'ha")
