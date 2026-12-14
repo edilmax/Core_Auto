@@ -242,6 +242,11 @@ ECCEZIONI.update({
 # busybox solo busybox e busybox-binsh), e il programma busybox non contiene l'applet httpd.
 # CVE-2026-120666: AES-SIV ignora i dati autenticati passati dopo il testo. AES-SIV non e' un cifrario di TLS: nginx,
 # nginx-debug e libssl non nominano «SIV» (lo nomina solo libcrypto, che lo contiene per forza).
+# 14/12/2026, RIMISURATA la voce di busybox (scadeva il 15/12; la caccia alle bombe a tempo ha visto l'esame ROSSO al
+# 16/12): l'immagine del compose (nginx 1.31.11) ha ancora busybox 1.37.0-r31, e anche la 1.31.11-alpine RICOSTRUITA
+# da Docker il 14/12 alle 01:51 UTC (indice sha256:25a0ee12...) la ha ancora: nessuna immagine ufficiale porta la
+# r32. La prova regge su tutte e due (esame girato quel giorno con l'impronta nuova: verde, busybox ed zlib solo come
+# eccezioni). Nuova scadenza corta, apposta: si aspetta l'immagine con la r32, poi questa voce cade da sola (versione).
 ECCEZIONI.update({
     ("busybox", "ALPINE-CVE-2026-140044"): {
         "motivo": "la falla e' nel servizio httpd di BusyBox avviato da openrc (busybox-extras-openrc): nell'immagine "
@@ -250,7 +255,7 @@ ECCEZIONI.update({
         "prove": ({"file": "lib/apk/db/installed", "esatto": True, "presenti": ("P:busybox\n", "P:nginx\n"),
                    "simboli_assenti": ("P:busybox-extras", "P:openrc")},
                   {"file": "bin/busybox", "esatto": True, "presenti": ("BusyBox",), "simboli_assenti": ("httpd",)}),
-        "contesto_nginx": True, "dal": "2026-12-02", "scadenza": "2026-12-15"},
+        "contesto_nginx": True, "dal": "2026-12-14", "scadenza": "2026-12-28"},
     ("openssl", "ALPINE-CVE-2026-120666"): {
         "motivo": "la falla e' in AES-SIV, che non e' un cifrario di TLS: nginx e libssl non lo nominano",
         "versione": "3.5.9-r1",
