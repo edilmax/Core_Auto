@@ -999,6 +999,25 @@ class TestLaSentinellaEsterna(unittest.TestCase):
                          "perdono per il campo assente, tolto il 2026-08-15 dopo il deploy. "
                          "Rimetterlo rende questa testa cieca a meta'")
 
+    def test_QUANDO_GRIDA_dice_da_quale_indirizzo_guardava(self):
+        """Voce 60 di RIPRENDI, (s1), aperta dall'11/10: gli «HTTP 000» della sentinella
+        arrivavano senza nessuna richiesta nel registro di nginx -- lo STESSO sintomo della ZAP
+        del 14/12 -- e senza l'indirizzo della macchina di GitHub non si puo' ne' confrontare
+        coi giri buoni ne' portare a chi gestisce la rete. Sul ramo «il sito non risponde» la
+        sentinella scrive il proprio indirizzo pubblico, letto con `--fail` e stampato solo se
+        e' davvero un indirizzo (una riga `::comando::` la eseguirebbe GitHub)."""
+        s = self._script()
+        ramo = s[s.find('if [ "$CODE" != "200" ]'):]
+        ramo = ramo[:ramo.find("fi")]
+        self.assertIn("api.ipify.org", ramo,
+                      "sul ramo «il sito non risponde» la sentinella non dice da quale "
+                      "indirizzo guardava")
+        riga = [r for r in ramo.splitlines() if "api.ipify.org" in r]
+        self.assertIn("--fail", riga[0] if riga else "",
+                      "l'indirizzo va letto con `--fail`: una pagina d'errore non e' un indirizzo")
+        self.assertIn("grep -Eqx '[0-9a-fA-F:.]{3,45}'", ramo,
+                      "l'indirizzo letto va controllato prima di stamparlo")
+
     def _shell_posix(self):
         """Una shell POSIX PROVATA prima di usarla (D18 punto 1), come in `test_watchdog.py`: su
         Windows la porta Git, e `bash` dal PATH e' quasi sempre il lanciatore di WSL, che si lancia
@@ -1288,6 +1307,106 @@ class TestLoZapPuoDiventareRossoDavvero(unittest.TestCase):
             senza, [],
             "regole sotto FAIL senza il motivo nel quarto campo: %r. Un avviso declassato in "
             "silenzio e' proprio il verde che questa guardia esiste per impedire" % senza)
+
+
+class TestLaZapDiceDaDoveGuardaQuandoNonArriva(unittest.TestCase):
+    """Il 14/12/2026: 5 ZAP su 23 dal 10/12 sono uscite rosse con lo stesso «Job spider failed
+    to access URL https://bookinvip.com : Connect timed out» (giri 48530643006, 48611296693,
+    49158218660 tentativo 1, 49193589625, 49203895412), mentre il sito rispondeva al PC e al
+    guardiano esterno, e nei registri di nginx non arrivava NESSUNA richiesta da GitHub.
+
+    Un rosso cosi' non dice niente: non e' un buco di sicurezza (la scansione non e' nemmeno
+    partita) e non dice da dove si guardava. Le macchine di GitHub cambiano indirizzo a ogni
+    giro, da un gruppo condiviso del cloud, e alcune reti rifiutano certi gruppi per
+    «reputazione» (docs.github.com, «About GitHub's IP addresses»; un caso raccontato su
+    Hostinger: station.railway.com, «Hostinger blocks Railway IPs»). Senza l'indirizzo il
+    difetto non si puo' nemmeno portare a chi gestisce la rete.
+
+    Queste guardie pretendono, PRIMA della ZAP, un passo che: scrive l'indirizzo pubblico
+    della macchina, prova il collegamento al sito dalla macchina E dal contenitore della ZAP
+    (sono due reti diverse), e se non arriva MAI esce rosso col SUO nome -- «non
+    raggiungibile», non «sicurezza peggiorata» -- invece di lasciar partire una scansione che
+    non puo' guardare niente (sbaglio S7)."""
+
+    def setUp(self):
+        self.job = _doc_ci()["jobs"]["zap"]
+        self.passi = self.job.get("steps", [])
+        lancia = [i for i, p in enumerate(self.passi)
+                  if "zap-baseline.py" in str(p.get("run", ""))]
+        self.assertEqual(len(lancia), 1,
+                         "PREMESSA MANCANTE, controllo NON ESEGUITO: serve UN passo che lancia "
+                         "zap-baseline.py; trovati %d" % len(lancia))
+        self.i_zap = lancia[0]
+
+    def _passo_della_diagnosi(self):
+        cand = [i for i, p in enumerate(self.passi)
+                if "Sito non raggiungibile da GitHub" in str(p.get("run", ""))]
+        self.assertEqual(
+            len(cand), 1,
+            "nel job `zap` manca il passo che, prima della ZAP, dice da quale indirizzo guarda "
+            "la macchina di GitHub e se il sito si raggiunge (trovati %d). Senza, un «Connect "
+            "timed out» resta un rosso senza nome" % len(cand))
+        self.assertLess(cand[0], self.i_zap,
+                        "il passo della diagnosi deve venire PRIMA della ZAP, non dopo")
+        return self.passi[cand[0]]
+
+    def test_prima_della_ZAP_si_scrive_da_dove_si_guarda_e_si_prova_il_collegamento(self):
+        passo = self._passo_della_diagnosi()
+        run = str(passo.get("run", ""))
+        self.assertIn("api.ipify.org", run,
+                      "il passo non scrive l'indirizzo pubblico della macchina di GitHub")
+        self.assertRegex(run, r"curl[^\n]*--connect-timeout",
+                         "il passo non prova il collegamento DALLA MACCHINA con un tempo massimo")
+        self.assertRegex(run, r"docker run[^\n]*ghcr\.io/zaproxy/zaproxy:stable",
+                         "il passo non prova il collegamento da DENTRO il contenitore della ZAP, "
+                         "che e' una rete diversa da quella della macchina")
+        self.assertIn("create_connection", run,
+                      "dal contenitore va aperto un collegamento vero alla porta del sito")
+
+    def test_se_non_arriva_MAI_e_rosso_col_suo_nome(self):
+        run = str(self._passo_della_diagnosi().get("run", ""))
+        self.assertIn("::error title=Sito non raggiungibile da GitHub::", run)
+        self.assertRegex(run, r"\bexit 1\b",
+                         "se il sito non si raggiunge mai il passo deve uscire ROSSO: una ZAP "
+                         "che parte lo stesso non guarda niente")
+
+    def test_se_il_CONTENITORE_non_arriva_e_rosso_col_suo_nome(self):
+        """/code-review del 14/12: la macchina arriva, il contenitore no (rete o DNS di Docker)
+        -> il passo restava verde e la ZAP cadeva col vecchio «Connect timed out» senza nome."""
+        run = str(self._passo_della_diagnosi().get("run", ""))
+        self.assertIn("::error title=Il contenitore della ZAP non arriva al sito::", run)
+        self.assertGreaterEqual(
+            len(re.findall(r"\bexit 1\b", run)), 2,
+            "servono due uscite rosse: macchina che non arriva E contenitore che non arriva")
+
+    def test_l_indirizzo_si_stampa_solo_se_e_un_indirizzo(self):
+        """/code-review del 14/12: il corpo di api.ipify.org finiva nel registro e dentro la riga
+        `::error` cosi' com'era: una pagina d'errore la rompeva, e una riga `::comando::` la
+        leggerebbe GitHub come comando. Si tiene solo se e' fatto di cifre, lettere esadecimali,
+        punti e due punti."""
+        run = str(self._passo_della_diagnosi().get("run", ""))
+        riga = [r for r in run.splitlines() if "api.ipify.org" in r]
+        self.assertTrue(riga and "--fail" in riga[0],
+                        "la lettura dell'indirizzo deve usare `--fail` (una pagina d'errore non "
+                        "e' un indirizzo)")
+        self.assertIn("grep -Eqx '[0-9a-fA-F:.]{3,45}'", run,
+                      "l'indirizzo letto va controllato prima di stamparlo")
+
+    def test_la_diagnosi_non_si_spegne_da_sola(self):
+        passo = self._passo_della_diagnosi()
+        run = str(passo.get("run", ""))
+        self.assertNotIn("|| true", run, "`|| true` renderebbe muta la diagnosi")
+        self.assertFalse(passo.get("continue-on-error"),
+                         "`continue-on-error` farebbe partire la ZAP anche quando non arriva")
+
+    def test_la_diagnosi_guarda_lo_STESSO_sito_della_ZAP(self):
+        passo = self._passo_della_diagnosi()
+        sito = str((passo.get("env") or {}).get("SITO", ""))
+        self.assertTrue(sito, "il passo della diagnosi dichiara il sito in `env: SITO`")
+        riga_zap = [r for r in str(self.passi[self.i_zap].get("run", "")).splitlines()
+                    if "zap-baseline.py" in r][0]
+        self.assertIn("-t https://%s " % sito, riga_zap + " ",
+                      "la diagnosi prova %r ma la ZAP scansiona altro: %r" % (sito, riga_zap))
 
 
 def _giorni_del_cron(espressione):
@@ -18295,10 +18414,16 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         (origine, versione), ma l'eccezione si confrontava con UNA versione per origine, l'ultima letta dal db
         di apk: con libcrypto3 3.5.8-r0 e libssl3 3.5.9-r1 (stessa origine openssl) la falla della 3.5.8-r0
         passava coperta da un'eccezione misurata sulla 3.5.9-r1. Le fonti di rete sono finte; il resto e'
-        l'esame vero. Due direzioni: tutti r1 -> l'eccezione regge; un pacchetto r0 -> rosso."""
+        l'esame vero. Due direzioni: tutti r1 -> l'eccezione regge; un pacchetto r0 -> rosso.
+        L'orologio e' fermo al giorno d'inizio dell'eccezione: questa prova guarda la versione, non la scadenza
+        (quella la guarda `eccezione_regge` con la sua prova). Bomba a tempo trovata il 14/12/2026 dalla caccia
+        (`bombe_a_tempo.py --caccia`): con l'ora vera diventava rossa il 16/12, il giorno dopo la scadenza."""
+        import calendar
         from unittest import mock
         esame = self._esame()
         cve = "ALPINE-CVE-2026-107493"
+        giorno = calendar.timegm(time.strptime(esame.ECCEZIONI[("openssl", cve)]["dal"], "%Y-%m-%d"))
+        vero_gmtime = time.gmtime
         sani = {"usr/sbin/nginx": b"libssl.so.3 SSL_CTX_new", "usr/lib/libssl.so.3": b"SSL_CTX_new",
                 "etc/nginx/nginx.conf": b"worker_processes auto;\nhttp {\n include x;\n}\n"}
         cfg = {"config": {"Cmd": ["nginx", "-g", "daemon off;"], "Entrypoint": ["/docker-entrypoint.sh"], "Env": []}}
@@ -18317,7 +18442,8 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                 "pacchetti_apk": lambda db: list(pacchetti),
                 "falle_alpine": lambda p, eco: ([("openssl", falla_su, cve)], [], 1, 1),
             }
-            with mock.patch.multiple(esame, **finti):
+            with mock.patch.multiple(esame, **finti), \
+                    mock.patch.object(esame.time, "gmtime", lambda s=None: vero_gmtime(giorno if s is None else s)):
                 return esame.misura()
 
         tutti_r1 = [("libcrypto3", "3.5.9-r1", "openssl"), ("libssl3", "3.5.9-r1", "openssl")]
