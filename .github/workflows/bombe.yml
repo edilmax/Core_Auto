@@ -1,0 +1,109 @@
+name: Bombe a tempo (caccia a pezzi)
+
+# 💣 LA CACCIA ALLE BOMBE A TEMPO, DIVISA FRA PIU' MACCHINE (14/12/2026).
+# I test che diventano rossi DA SOLI col passare dei giorni li trova `collaudi/bombe_a_tempo.py`
+# spostando l'orologio. Sul PC del fondatore il giro intero e' durato 496 minuti (14/12, 170
+# candidati, 103 scarti) e, scaduto lo schedario dopo 30 giorni, il pre-volo ha fermato OGNI
+# commit per una notte. Qui le passate si dividono in pezzi che girano IN PARALLELO, e un
+# ultimo job le rimette insieme e scrive lo schedario.
+#
+# ⛔ LO SCHEDARIO NON SI COMMITTA DA SOLO: il gettone di questo file legge e basta (come tutti
+# gli altri workflow, e una guardia lo pretende), e su master si entra solo con una PR. Esce
+# come allegato `bombe-schedario` del giro; si scarica e si porta in una PR a mano.
+# ⛔ I DUE GIRI PROGRAMMATI AL MESE NON SONO UN NUMERO A CASO: fra uno e l'altro passano al
+# piu' 17 giorni, e lo schedario regge 30 (`GIORNI_SCHEDARIO_VECCHIO`). Il margine copre i
+# ritardi di GitHub sui giri programmati (misurati sulla ZAP: 13-16 ore) e un giro rosso da
+# rifare. Lo pretende `TestLaCacciaAlleBombeGiraSuGitHubAPezzi`.
+# ⚠️ Python 3.11, quello della PRODUZIONE: la suite intera ci gira verde ogni giorno
+# (`full-suite-311`, nel gate). Sul PC la caccia girava su 3.9.
+# ⛔ PARTE PRESTO NEL GIORNO UTC APPOSTA: con i ritardi misurati i pezzi finiscono comunque lo
+# stesso giorno, e un pezzo a cavallo della mezzanotte non vale (lo rifiuta `caccia`); l'unione
+# accetta pezzi del giorno prima e corregge i giorni.
+# ⛔ E NIENTE `concurrency`: GitHub tiene in coda UN solo giro per gruppo e cancella quello in
+# attesa quando ne arriva un altro, e un giro programmato perso avvicina la scadenza.
+on:
+  schedule:
+    - cron: '41 0 1,15 * *'   # il 1 e il 15 del mese, 00:41 UTC (mai il minuto 0 o 30)
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  pezzo:
+    runs-on: ubuntu-24.04
+    # ⚠️ TETTO NON ANCORA MISURATO: nessun giro a pezzi e' mai girato. Sta sotto le 6 ore che
+    # GitHub concede a un job; il primo giro misura la durata vera e il tetto si rifa' su
+    # quella (`test_pipeline_ci.py`: «i tetti sono scelti sul tempo MISURATO»).
+    timeout-minutes: 300
+    strategy:
+      # Un pezzo rosso NON ferma gli altri: l'unione deve poter dire quali pezzi mancano.
+      fail-fast: false
+      matrix:
+        pezzo: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - name: Che macchina ci e' toccata (diagnosi del tetto)
+        run: |
+          echo "cpu_modello:  $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
+          echo "cpu_core:     $(nproc)"
+          echo "memoria:      $(free -h | awk '/^Mem:/{print $2}')"
+          echo "carico:       $(cat /proc/loadavg)"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Dipendenze di test
+        run: pip install -r requirements.txt hypothesis pyyaml coverage z3-solver
+      # ⛔ `--di` DEVE ESSERE IL NUMERO DI VOCI DELLA MATRICE: se diverge, una parte delle
+      # passate non gira mai. Lo controlla una guardia, e l'unione rifiuta lo stesso un giro
+      # le cui passate non coprono il giro intero.
+      - name: La sua parte della caccia
+        run: python collaudi/bombe_a_tempo.py --caccia --pezzo ${{ matrix.pezzo }} --di 8 --uscita pezzo-${{ matrix.pezzo }}.json
+      # Anche quando il pezzo e' NON ESEGUITO: l'unione deve poter dire perche'.
+      - name: La parte come allegato
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pezzo-${{ matrix.pezzo }}
+          path: pezzo-${{ matrix.pezzo }}.json
+          retention-days: 14
+          # «rifai i job falliti»: il pezzo rifatto sostituisce l'allegato del tentativo rosso
+          overwrite: true
+
+  unisci:
+    needs: pezzo
+    # Gira anche se un pezzo e' rosso (e allora dice NON ESEGUITO, con il motivo); non gira
+    # se il giro e' stato annullato a mano.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    # ⚠️ TETTO NON ANCORA MISURATO (vedi sopra): qui si cerca il giorno esatto di ogni bomba,
+    # una decina di passate su un solo file per bomba.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Dipendenze di test
+        run: pip install -r requirements.txt hypothesis pyyaml coverage z3-solver
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pezzo-*
+          path: pezzi
+          merge-multiple: true
+      - name: Unione dei pezzi (scrive lo schedario)
+        run: python collaudi/bombe_a_tempo.py --unisci pezzi/*.json
+      - name: Lo schedario come allegato
+        uses: actions/upload-artifact@v7
+        with:
+          name: bombe-schedario
+          path: collaudi/bombe_a_tempo.json
+          retention-days: 30
+          overwrite: true
+      # ⛔ E' QUESTO CHE FA GRIDARE IL GIRO: una bomba che esplode entro 30 giorni rende rosso
+      # il job, e il rosso arriva a chi guarda le Actions. Senza, lo schedario nuovo direbbe
+      # «bomba fra 3 giorni» dentro un allegato che nessuno apre.
+      - name: Il giudizio (rosso se una bomba esplode entro 30 giorni)
+        run: python collaudi/bombe_a_tempo.py --giudizio
