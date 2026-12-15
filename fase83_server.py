@@ -8596,7 +8596,7 @@ class RouterHTTP:
             letta = getattr(_COMMISSIONE_LETTA, "esito", None)
             if getattr(_COMMISSIONE_LETTA, "pi", None) == pi:   # chiesta fuori dal lucchetto
                 if (not (isinstance(letta, dict) and letta.get("ok"))
-                        and getattr(_COMMISSIONE_LETTA, "rimanda", False)):
+                        and _COMMISSIONE_LETTA.rimanda):    # scritto insieme a `pi`
                     # carico-4 (15/12): «non ancora» o rete giu'. Richiederla QUI teneva fermo il
                     # lucchetto dei soldi (24 fotografie su 27 nel giro 49506788665): la richiede
                     # `_webhook_stripe` a lucchetto aperto, poi la scrive richiudendolo.
@@ -12164,9 +12164,11 @@ class RouterHTTP:
             # e si scrive richiudendolo (le scritture dei soldi restano tutte dentro).
             _sp = getattr(self._sys, "stripe", None)
             try:
+                # `rimanda` non si azzera: conta solo se `pi` e' questo pagamento, e si scrive
+                # sempre insieme a lui (qui sotto). Azzerarlo a parte era una riga che nessuna
+                # prova poteva vedere (mutanti vivi nel job caselle della PR #399).
                 _COMMISSIONE_LETTA.pi = _COMMISSIONE_LETTA.esito = None
                 _COMMISSIONE_LETTA.rimandata = None
-                _COMMISSIONE_LETTA.rimanda = False
                 if (not pi_bloccato and str(pi_id or "").startswith("pi_")
                         and hasattr(_sp, "commissione_effettiva")):
                     _COMMISSIONE_LETTA.pi, _COMMISSIONE_LETTA.rimanda = pi_id, True
@@ -12182,7 +12184,6 @@ class RouterHTTP:
             finally:
                 _COMMISSIONE_LETTA.pi = _COMMISSIONE_LETTA.esito = None
                 _COMMISSIONE_LETTA.rimandata = None
-                _COMMISSIONE_LETTA.rimanda = False
             if _confermato is False:
                 esito_perso = "conferma_pagamento_fallita"
         elif tipo == "charge.dispute.created":

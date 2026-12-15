@@ -244,7 +244,7 @@ def _non_partita(motivo: str) -> urllib.error.URLError:
 def _e_non_partita(exc: BaseException) -> bool:
     """Solo fra gli attributi dell'errore: un `HTTPError` senza corpo gira i nomi sconosciuti
     al file che non ha ed esplode (KeyError 'file', misurato su Python 3.9)."""
-    return vars(exc).get("non_partita") is True if hasattr(exc, "__dict__") else False
+    return getattr(exc, "__dict__", {}).get("non_partita") is True
 
 STRIPE_URL = "https://api.stripe.com/v1/checkout/sessions"
 RIMBORSI_URL = "https://api.stripe.com/v1/refunds"
@@ -978,7 +978,10 @@ class ProviderStripe:
                     # Una connessione RIUSATA trovata chiusa da Stripe: una LETTURA si rifa' una
                     # volta su una nuova. Una SCRITTURA mai (potrebbe partire due volte: l'esito
                     # resta sconosciuto e decide chi chiama); un'attesa scaduta nemmeno.
-                    if riusata and metodo == "GET" and isinstance(err, ConnectionError):
+                    # `riusata` basta: una scrittura non la prende mai dalla riserva (sopra), e
+                    # un secondo «e' una lettura» qui rendeva quella regola non sorvegliata
+                    # (mutante vivo nel job caselle della PR #399, riga 963 a 6c2c7b7).
+                    if riusata and isinstance(err, ConnectionError):
                         conn, riusata = _connessione_nuova(host), False
                         continue
                     if not mandata and isinstance(err, OSError):

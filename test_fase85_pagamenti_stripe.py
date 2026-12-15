@@ -1861,6 +1861,59 @@ class TestCarico3LeConnessioniAStripeSiRiusano(unittest.TestCase):
             posti += 1
         self.assertEqual(posti, copia._RISERVA_MAX)
 
+    # carico-4 (15/12, job caselle della CI 49529504633): tre confini che la mutazione trovava
+    # senza sorveglianza (fase85 righe 94, 958, 982 a 6c2c7b7). Ognuna vista ROSSA col mutante.
+    def test_una_connessione_ferma_ESATTAMENTE_il_limite_non_si_riusa_piu(self):
+        """Il limite e' «ferma da `_RISERVA_FERMA_S` secondi o piu'»: al secondo esatto Stripe
+        puo' averla gia' chiusa, e si butta (mutante `>=` -> `>`)."""
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        adesso = [1000.0]
+        with mock.patch("http.client.HTTPSConnection", classe), \
+                mock.patch("time.monotonic", lambda: adesso[0]):
+            copia.ProviderStripe._fetch_reale(self.URL, None, {})
+            adesso[0] += copia._RISERVA_FERMA_S
+            copia.ProviderStripe._fetch_reale(self.URL, None, {})
+        self.assertEqual(len(aperte), 2, "ferma da esattamente il limite e riusata")
+        self.assertTrue(aperte[0].chiusa)
+
+    def test_con_UN_secondo_esatto_rimasto_dopo_il_posto_si_parte(self):
+        """Il confine di «troppo tardi» e' MENO di un secondo: con un secondo esatto la domanda
+        parte, con quel secondo come attesa (mutante `< 1` -> `<= 1`)."""
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        adesso = [1000.0]
+
+        def prendi(blocking=True, timeout=None):
+            if not blocking:
+                return False                            # tutti i posti presi: si aspetta
+            adesso[0] += timeout - 1                    # resta un secondo esatto
+            return True
+        with mock.patch("http.client.HTTPSConnection", classe), \
+                mock.patch("time.monotonic", lambda: adesso[0]), \
+                mock.patch.object(copia._RISERVA_POSTI, "acquire", prendi), \
+                mock.patch.object(copia._RISERVA_POSTI, "release"):
+            esito = copia.ProviderStripe._fetch_reale(self.URL, None, {})
+        self.assertEqual(esito, {})
+        self.assertEqual(aperte[0].richieste, [("GET", "/v1/payment_intents/pi_1", 1.0)])
+
+    def test_una_LETTURA_rifatta_che_cade_di_nuovo_NON_si_rifa_una_terza_volta(self):
+        """Il secondo tentativo va su una connessione NUOVA: se cade anche quella e' la rete
+        giu', non una connessione vecchia chiusa da Stripe, e l'errore torna a chi chiama.
+        Mutante (riga 982): la connessione nuova presa per «riusata» -> terzo tentativo, e
+        con la rete giu' tentativi senza fine."""
+        import http.client
+        esiti, aperte = self._giro(
+            [(self.URL, None)] * 2,
+            guasti={(0, 1): ("risposta", http.client.RemoteDisconnected("ferma, chiusa")),
+                    (1, 0): ("risposta", http.client.RemoteDisconnected("di nuovo"))})
+        self.assertEqual(esiti[0], {})
+        self.assertIsInstance(esiti[1], http.client.RemoteDisconnected)
+        self.assertEqual(len(aperte), 2, "un terzo tentativo su un'altra connessione")
+        self.assertTrue(aperte[1].chiusa)
+
 
 if __name__ == "__main__":
     unittest.main()
