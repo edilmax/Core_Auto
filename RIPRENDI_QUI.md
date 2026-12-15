@@ -4194,7 +4194,7 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 4ce93fc
+CONSEGNE AGGIORNATE A: 9a8abf9
 
 - ✅ 15/12 notte, chat a21732d5: #401 (CARICO-4b) UNITA (4ce93fc) dopo CI 49633237022 tutta verde (gate compreso); giro push su master 49638625894 tutto verde; D17 fatto (prima/scambio/dopo uscita 0: sul server 4ce93fc, `money_path_pronto` True, sonde 200/200/403, giudice 190 controlli 0 violazioni, `:prec` sull'immagine di prima); ZAP del giro manuale 49639003691: al primo tentativo «Sito non raggiungibile da GitHub» (voce 60), rifatto il solo job: VERDE. FALSI ALLARMI NELLE NOTE DELLA CI RIPARATI (ramo `ci-annotazioni-finte-20261215`): lette le note di tutti i job del giro 49638625894 dall'API, le false erano 3 («RIPRISTINO NON DIMOSTRATO» finto_modulo.py, «EQUIVALENZA DECADUTA» impronta 000..., «Giro precedente INTERROTTO» finto_fase_soldi.py), stampate da 4 prove di `test_pipeline_ci.py` che fanno gridare apposta `collaudi/mutazione_prodotto.py` e la rete della batteria. Ora quelle 4 prove catturano la stampa e PRETENDONO il grido (prima nessuna lo controllava). Misurato: righe `::error`/`::warning` nell'uscita di `python -m unittest test_pipeline_ci` da 4 a 0.
 
