@@ -56,7 +56,23 @@ jobs:
           printf '%s\n' "$CHIAVE" > "$RUNNER_TEMP/stripe_prova.txt"
           echo "STRIPE_TEST_KEY_FILE=$RUNNER_TEMP/stripe_prova.txt" >> "$GITHUB_ENV"
       - name: L'esame del carico
+        # le pile dei fili del server ogni 5 s: dicono DOVE si aspetta (CARICO-3, 15/12)
+        env:
+          CARICO_PILE_S: "5"
         run: python collaudi/esame_carico.py
       - name: Via la chiave
         if: always()
         run: rm -f "$RUNNER_TEMP/stripe_prova.txt"
+      # Solo le pile (file, riga, funzione: nessun valore) e i numeri di Locust: mai la chiave,
+      # mai gli archivi del banco.
+      - name: Le pile e i numeri di Locust, per la diagnosi
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: carico-pile
+          path: |
+            /tmp/esame_carico_*/pile.txt
+            /tmp/esame_carico_*/locust_stats.csv
+            /tmp/esame_carico_*/locust_stats_history.csv
+          retention-days: 7
+          if-no-files-found: warn
