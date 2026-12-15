@@ -752,7 +752,8 @@ class HappyAdmin(unittest.TestCase):
 
     # ══════════════════════ BUNKER — DAC7 ══════════════════════
     def test_bunker_dac7_conformita_e_report(self):
-        anno = datetime.datetime.utcnow().year
+        from fase177_financial_controller import _data_fiscale
+        anno = _data_fiscale(int(time.time())).year      # italiano, come il libro (15/12)
         out = self.rotta("GET", "/api/bunker/dac7_conformita", 200, headers=self.AKB,
                          query={"anno": str(anno)})
         self.assertEqual(out["anno"], anno)
