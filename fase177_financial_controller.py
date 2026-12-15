@@ -520,6 +520,9 @@ class FinancialController:
                 d["netto"] += imp
                 if sog.startswith("host:") and not d["host"]:
                     d["host"] = sog[5:]
+            elif tipo == "bonifico_tornato":
+                # (f3) 13/12: un bonifico che Stripe ha ripreso non e' reddito dell'host
+                d["netto"] -= imp
             elif tipo == "commissione":
                 d["commissione"] += imp
                 d["ha_comm"] = True
@@ -548,7 +551,7 @@ class FinancialController:
                 commiss = min(int(d["commissione"]), lordo)
                 netto = lordo - commiss
             else:
-                netto = int(d["netto"])
+                netto = max(0, int(d["netto"]))
                 commiss = max(0, lordo - netto)
             h = agg.setdefault(d["host"], {
                 "n": 0, "lordo": 0, "netto": 0, "commissioni": 0, "tasse": 0,
@@ -922,7 +925,9 @@ class FinancialController:
     def somme_periodo(self, da_ts: int, *, a_ts: Optional[int] = None
                       ) -> Dict[str, Dict[str, int]]:
         """RICONCILIAZIONE (fase182): somme del giornale per tipo e valuta nel periodo.
-        Read-only. {tipo: {valuta: cents}}."""
+        Read-only. {tipo: {valuta: cents}}. (f4) 13/12: il bonifico pagato DALLA BANCA (fase83
+        `_bonifico_a_mano`, causale «bonifico A MANO ...») e' un `payout_host` che su Stripe non
+        c'e': esce come 'payout_host_a_mano', fuori dal confronto coi bonifici Stripe."""
         try:
             da = int(da_ts)
             fino = int(a_ts) if a_ts is not None else None
@@ -930,13 +935,14 @@ class FinancialController:
             return {}
         con = self._apri()
         try:
-            sql = ("SELECT tipo, valuta, SUM(importo_cents) FROM libro_giornale "
-                   "WHERE ts >= ?")
+            sql = ("SELECT CASE WHEN tipo = 'payout_host' AND substr(causale, 1, 15) = "
+                   "'bonifico A MANO' THEN 'payout_host_a_mano' ELSE tipo END AS t, valuta, "
+                   "SUM(importo_cents) FROM libro_giornale WHERE ts >= ?")
             par: List[Any] = [da]
             if fino is not None:
                 sql += " AND ts <= ?"
                 par.append(fino)
-            sql += " GROUP BY tipo, valuta"
+            sql += " GROUP BY t, valuta"
             out: Dict[str, Dict[str, int]] = {}
             for tipo, val, tot in con.execute(sql, par):
                 out.setdefault(str(tipo), {})[str(val)] = int(tot or 0)

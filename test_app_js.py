@@ -391,6 +391,17 @@ class TestIlBonificoAManoDiceImportoEValutaVeri(unittest.TestCase):
         self.assertEqual(len(chiamate), 1, 'il pulsante non si trova, o c\'e\' due volte')
         self.assertIn('d.payout.valuta', chiamate[0], 'il pulsante non passa la valuta')
 
+    def test_f2_il_pulsante_c_e_anche_sul_bonifico_trattenuto(self):
+        """(f2) 13/12, /code-review: il server accetta un 'trattenuto' tornato indietro tutto da
+        Stripe, ma il pannello disegnava il pulsante solo su 'maturato': la strada c'era e
+        nessuno poteva prenderla. Decide sempre il server (`_bonifico_a_mano`)."""
+        html = _leggi('admin.html')
+        chiamate = [r for r in html.splitlines() if 'onclick="pagoAMano(' in r]
+        self.assertEqual(len(chiamate), 1, 'il pulsante non si trova, o c\'e\' due volte')
+        self.assertIn("d.payout.stato==='trattenuto'", chiamate[0],
+                      'sul bonifico trattenuto il pulsante non compare')
+        self.assertIn("d.payout.stato==='maturato'", chiamate[0])
+
 
 class TestCR2bOgniRifiutoDeiBonificiAManoHaLaSuaFrase(unittest.TestCase):
     """CR2b (13/12). I due pulsanti dei bonifici a mano («Lo pago io a mano», «Bonifico fatto
@@ -426,10 +437,26 @@ class TestCR2bOgniRifiutoDeiBonificiAManoHaLaSuaFrase(unittest.TestCase):
         amano = {n.value.value for n in ast.walk(fun['_bonifico_a_mano'])
                  if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)
                  and n.value.value}
+
+        def _valori(nodo):                 # una costante, o le due strade di un `a if c else b`
+            if isinstance(nodo, ast.Constant) and isinstance(nodo.value, str):
+                return {nodo.value}
+            if isinstance(nodo, ast.IfExp):
+                return _valori(nodo.body) | _valori(nodo.orelse)
+            return set()
+        # (f2) 13/12: `return codice` -- il codice sta in una variabile. Prima questo lettore la
+        # saltava, e «contestazione_banca» sarebbe uscito al pannello come frase generica
+        nomi = {n.value.id for n in ast.walk(fun['_bonifico_a_mano'])
+                if isinstance(n, ast.Return) and isinstance(n.value, ast.Name)}
+        for n in ast.walk(fun['_bonifico_a_mano']):
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in nomi
+                                                 for t in n.targets):
+                amano |= _valori(n.value)
+        amano.discard('')
         # il denominatore si dichiara (D18): se il lettore si rompe, non dice «tutto a posto»
         self.assertGreaterEqual(len(fatto), 5, sorted(fatto))
         self.assertGreaterEqual(len(amano), 5, sorted(amano))
-        for nuovo in ('stripe_incerto', 'doppio_su_stripe'):
+        for nuovo in ('stripe_incerto', 'doppio_su_stripe', 'contestazione_banca'):
             self.assertIn(nuovo, fatto | amano, 'il lettore non vede i codici del server')
         html = _leggi('admin.html')
         for nome, codici in (('AU_FATTO_PERCHE', fatto), ('AU_AMANO_PERCHE', amano)):

@@ -695,7 +695,8 @@ class TestLaContestazioneDellaBanca(unittest.TestCase):
                 f = FetchFinto({PAGAMENTI_URL: {"id": "pi_ok", "latest_charge": {
                     "id": "ch_1", "object": "charge", "disputed": disputed}}})
                 self.assertEqual(_p(f).contestazione_di("pi_ok"),
-                                 {"ok": True, "contestato": disputed, "motivo": ""})
+                                 {"ok": True, "contestato": disputed, "motivo": "",
+                                  "addebito": True})
                 self.assertEqual(f.chiamate, [(self.URL, None,
                                                {"Authorization": "Bearer sk_test_k"})],
                                  "una LETTURA sola: GET del pagamento con l'addebito espanso")
@@ -714,9 +715,12 @@ class TestLaContestazioneDellaBanca(unittest.TestCase):
             self.assertNotIn(privato, esito["motivo"])
 
     def test_senza_addebito_non_c_e_niente_da_contestare(self):
+        """(f2) 13/12, /code-review: «nessun addebito» si dice (`addebito` False). Per un rimborso
+        vuol dire «niente da contestare»; per ripagare un host vuol dire che si e' chiesto del
+        pagamento sbagliato (un blocco sulla carta annullato), e non si sa niente."""
         f = FetchFinto({PAGAMENTI_URL: {"id": "pi_ok", "latest_charge": None}})
         self.assertEqual(_p(f).contestazione_di("pi_ok"),
-                         {"ok": True, "contestato": False, "motivo": ""})
+                         {"ok": True, "contestato": False, "motivo": "", "addebito": False})
 
     def test_quello_che_non_si_sa_leggere_e_NON_LO_SO_mai_non_contestato(self):
         # `{"id": "pi_ok"}` e la forma con `charges`: le versioni API precedenti al 2022-11-15
