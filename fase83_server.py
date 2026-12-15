@@ -5965,8 +5965,11 @@ class RouterHTTP:
             movimenti = [m for m in _tutti if (m.get("tipo") or "") == "rimborso"]
             # voce 175: quanto il GIORNALE dice uscito verso l'host (`payout_host`), anche quando il
             # registro dei bonifici lo dice 'trattenuto' (`_payout_trattieni`) o non lo ha piu' (174)
+            # (f3) 13/12: meno cio' che Stripe ha ripreso (`bonifico_tornato`): conta il RIMASTO
+            tornato_host = sum(int(m.get("importo_cents") or 0) for m in _tutti
+                               if (m.get("tipo") or "") == "bonifico_tornato")
             uscito_host = sum(int(m.get("importo_cents") or 0) for m in _tutti
-                              if (m.get("tipo") or "") == "payout_host")
+                              if (m.get("tipo") or "") == "payout_host") - tornato_host
         except Exception:
             logger.error("rimborsi dovuti: giornale illeggibile per %s",
                          _rif_per_registro(rif), exc_info=True)
@@ -6068,7 +6071,9 @@ class RouterHTTP:
                 # «stato_payout_sconosciuto»: prima `pd is not None and` lo lasciava passare muto
                 pd = getattr(self._sys, "payout", None)
                 partito = 0
-                if str(pd.stato_di(str(rif)) or "") in ("in_transito", "pagato"):
+                st_pd = str(pd.stato_di(str(rif)) or "")
+                # (f3): un 'pagato' che Stripe ha ripreso non e' piu' dall'host: conta il giornale
+                if st_pd == "in_transito" or (st_pd == "pagato" and tornato_host == 0):
                     partito = int((pd.info(str(rif)) or {}).get("minori") or 0)
                 # ...e conta anche cio' che il giornale dice uscito all'host
                 if max(partito, uscito_host) > quota:
@@ -6082,7 +6087,10 @@ class RouterHTTP:
                 # l'ospite con l'host gia' pagato. Stessa coppia di `_garanzia_gia_divisa`.
                 # Voce 175: e il bonifico che il giornale dice partito, anche se il registro lo dice
                 # 'trattenuto' o non lo ha piu'.
-                passi_ok = stato_payout not in ("in_transito", "pagato") and uscito_host == 0
+                # (f3) 13/12: un 'pagato' che Stripe ha ripreso TUTTO (giornale a zero) non ferma
+                # piu'; un 'in_transito' si', anche dopo lo storno: lo sta ripagando una persona (f2)
+                passi_ok = (stato_payout != "in_transito" and uscito_host == 0
+                            and (stato_payout != "pagato" or tornato_host > 0))
                 if not passi_ok:
                     manca.append("payout_gia_pagato")
         except Exception:
@@ -6516,9 +6524,12 @@ class RouterHTTP:
             return 503, {"errore": "payout_non_attivo"}
         with _BONIFICI_LOCK:
             stato = pd.stato_di(rif)
-            if stato != "maturato":
+            # (f2) 13/12: anche 'trattenuto', ma solo se il bonifico Stripe e' tornato indietro
+            # TUTTO e la banca dell'ospite non ha contestato: lo decide `_bonifico_a_mano`
+            if stato not in ("maturato", "trattenuto"):
                 return 409, {"errore": "non_da_pagare", "stato": stato, "riferimento": rif,
-                             "nota": "si prende in carico a mano solo un bonifico 'maturato'"}
+                             "nota": "si prende in carico a mano solo un bonifico 'maturato', o "
+                                     "uno 'trattenuto' che Stripe ha tornato indietro tutto"}
             try:
                 chiusa = self._garanzia_chiusa(rif)
             except Exception:
@@ -8918,7 +8929,8 @@ class RouterHTTP:
             # dell'arbitro riscrive il bonifico 'maturato' con la quota prima di pagare, quindi un
             # 'trattenuto' con 'risolto' e' la riga vecchia piena (voce 144) o un chargeback
             # arrivato dopo la divisione: in tutti e due i casi pagarlo e' una perdita.
-            if _stato_pay == "trattenuto":
+            # (f2) 13/12: a mano decide `_bonifico_a_mano`, che lo prende solo se tornato da Stripe
+            if _stato_pay == "trattenuto" and not a_mano:
                 logger.error("BONIFICO FERMATO | RIF: %s | codice: payout_trattenuto | il "
                              "bonifico e' trattenuto (contestazione o controversia): non parte, "
                              "decide una persona", _rif_per_registro(rif))
@@ -9087,6 +9099,7 @@ class RouterHTTP:
         pagamento rimandato dopo un fallimento e' riuscito due volte -> «block redrafts after
         success». -> "" preso in carico, altrimenti il codice del perche' no."""
         pd = getattr(self._sys, "payout", None)
+        tornato = None                    # (f2): il bonifico Stripe tornato indietro TUTTO
         if acct:
             leggi = getattr(getattr(self._sys, "connect", None), "bonifico_di", None)
             letto = leggi(acct, str(rif)) if leggi is not None else None
@@ -9100,12 +9113,79 @@ class RouterHTTP:
                 if isinstance(letto, dict) and letto.get("non_risponde") is not True:
                     return "stripe_incerto"
                 return "stripe_non_risponde"
-            if letto.get("bonifico") is not None:
+            b = letto.get("bonifico")
+            if b is not None and b.get("stornato_tutto") is True:
+                tornato = b
+            elif b is not None:
                 logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | Stripe ha GIA' il "
                              "bonifico %s: NON pagarlo a mano, lo registra il giro orario",
-                             _rif_per_registro(rif),
-                             _testo_per_registro(letto["bonifico"].get("id")))
+                             _rif_per_registro(rif), _testo_per_registro(b.get("id")))
                 return "gia_su_stripe"
+        if tornato is None and pd is not None and pd.stato_di(rif) == "trattenuto":
+            logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | codice: "
+                         "trattenuto_non_stornato | il bonifico e' trattenuto e Stripe non ne ha "
+                         "uno tornato indietro: lo decide la contestazione, non pagarlo a mano",
+                         _rif_per_registro(rif))
+            return "trattenuto_non_stornato"
+        if tornato is not None:
+            # (f2) 13/12: ripagare dopo uno storno, MAI se la banca dell'ospite ha contestato (la
+            # contestazione persa si riprende dall'host, decisione del 22/11). Lo dice Stripe:
+            # col bonifico gia' partito `_contestazione_carta` non scrive niente di durevole.
+            # /code-review del 13/12: e mai sopra la quota dell'arbitro (garanzia divisa: la riga e'
+            # quella vecchia piena, voce 144), con debiti dell'host aperti (si riscuotono solo sui
+            # 'maturato'), o se il libro non ha scritto il ritorno (l'host risulterebbe pagato due
+            # volte e la cassa senza quei soldi): decide una persona
+            gz, fc = getattr(self._sys, "garanzia", None), getattr(self._sys, "finanza", None)
+            st_g = gz.stato(rif) if gz is not None else None
+            movimenti = fc.movimenti(rif) if fc is not None else []
+            tid = str(tornato.get("id") or "")
+            # silent-failure-hunter del 13/12: TUTTA la prenotazione, non solo il bonifico che
+            # Stripe mostra (con due tornati indietro ne mostra uno, e puo' essere il doppio mai
+            # scritto): ogni partenza nel libro deve avere il suo ritorno
+            uscito = sum(int(m.get("importo_cents") or 0) for m in movimenti
+                         if m.get("tipo") == "payout_host")
+            rientrato = sum(int(m.get("importo_cents") or 0) for m in movimenti
+                            if m.get("tipo") == "bonifico_tornato")
+            # secondo /code-review: 'risolto' con la quota PIENA all'host (`risolvi` con rimborso
+            # zero) non e' divisa; senza l'importo non si sa, e ferma
+            if (isinstance(st_g, dict) and st_g.get("stato") == "risolto"
+                    and not 0 < int(st_g.get("importo_host_cents") or 0)
+                    <= int(st_g.get("host_riceve_cents") or 0)):
+                codice = "garanzia_divisa"
+            elif fc is None or fc.debiti_host(str(host_id), stato="aperto"):
+                codice = "debiti_aperti"
+            elif rientrato < uscito:
+                codice = "storno_non_nel_libro"
+            else:
+                from fase162_pagamenti_pendenti import pagamento_tenuto
+                pp, sp = (getattr(self._sys, "pagamenti_pendenti", None),
+                          getattr(self._sys, "stripe", None))
+                rec = pp.info(rif) if pp is not None else None
+                try:
+                    pi_ = (pagamento_tenuto(_leggi_corpo(rec, "ripagare_dopo_lo_storno"), rif)
+                           if rec else "")
+                except (TypeError, ValueError):   # illeggibile: lo dice `_leggi_corpo`, non si sa
+                    pi_ = ""
+                esito = (sp.contestazione_di(pi_) if pi_ and hasattr(sp, "contestazione_di")
+                         else None)
+                if not (isinstance(esito, dict) and esito.get("ok")):
+                    codice = "verifica_contestazione"
+                elif esito.get("contestato"):
+                    codice = "contestazione_banca"
+                elif esito.get("addebito") is not True:
+                    # /code-review: senza addebito e' un blocco annullato (g9), non il pagamento
+                    # che la banca puo' contestare: non si sa
+                    codice = "verifica_contestazione"
+                else:
+                    codice = ""
+            if codice:
+                logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | codice: %s | il "
+                             "bonifico %s e' tornato indietro da Stripe ma non si ripaga a mano "
+                             "(contestazione della banca, garanzia divisa, debiti dell'host, o "
+                             "ritorno non scritto nel libro): decide una persona",
+                             _rif_per_registro(rif), codice, _testo_per_registro(tid))
+                return codice
+        elif acct:
             fc = getattr(self._sys, "finanza", None)
             if not (fc is not None and any((m.get("tipo") or "") == "payout_manuale"
                                            for m in fc.movimenti(rif))):
@@ -9119,10 +9199,28 @@ class RouterHTTP:
             logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | il registro dei bonifici "
                          "non si aggiorna: non pagarlo a mano", _rif_per_registro(rif))
             return "registro_non_aggiornato"
+        # (f2): dopo uno storno e' il SECONDO bonifico di questa prenotazione, e col nome solito
+        # (`payout_host:<rif>`, fase177 `movimento`) il libro lo scartava come gia' scritto
+        chiave = ("payout_host:%s:dopo_lo_storno:%s" % (rif, tornato.get("id"))
+                  if tornato is not None else None)
         self._giornale(tipo="payout_host", riferimento=rif, soggetto="host:" + str(host_id),
                        importo_cents=importo_cents, valuta=valuta,
                        causale="bonifico A MANO preso in carico da una persona (pulsante «Lo "
-                               "pago io a mano»)")
+                               "pago io a mano»)",
+                       evento_id=chiave)
+        # silent-failure-hunter del 13/12: il libro e' isolato e non scrivere lo dice appena; qui
+        # il bonifico e' gia' preso in carico e una persona lo paga dalla banca: si grida
+        if chiave is not None:
+            try:
+                scritto = any(m.get("evento_id") == chiave for m in fc.movimenti(rif))
+            except Exception:
+                scritto = False
+            if not scritto:
+                logger.error("BONIFICO A MANO NON SCRITTO NEL LIBRO | codice: libro_non_scritto | "
+                             "RIF: %s | IMPORTO: %s | messaggio: preso in carico, il libro dei "
+                             "soldi non ha il secondo bonifico all'host: scriverlo, e uno storno "
+                             "arrivato dopo lo ferma", _rif_per_registro(rif),
+                             self._fmt_importo(int(importo_cents), valuta))
         logger.warning("BONIFICO A MANO PRESO IN CARICO | RIF: %s | HOST_ID: %s | IMPORTO: %s | "
                        "da pagare adesso dalla banca: nessun giro automatico lo paga piu'",
                        _rif_per_registro(rif), _testo_per_registro(host_id),
@@ -9246,6 +9344,19 @@ class RouterHTTP:
                 stato = esito.get("stato")
                 importo = self._fmt_importo(int(r.get("minori") or 0), r.get("valuta") or "EUR")
                 bonifici = str(esito.get("bonifico") or "")
+                if bonifici and r.get("a_mano") and "," not in bonifici:
+                    # (f3) /code-review 13/12: ripagato a mano dopo uno storno (f2), Stripe mostra
+                    # il bonifico VECCHIO, gia' tornato: da seguire c'e' solo la banca. Senza il
+                    # libro letto si grida come prima (un falso allarme costa meno di uno muto).
+                    fc = getattr(self._sys, "finanza", None)
+                    chiave = "payout_host:%s:dopo_lo_storno:%s" % (rif, bonifici)
+                    try:
+                        ripagato = fc is not None and any(m.get("evento_id") == chiave
+                                                          for m in fc.movimenti(rif))
+                    except Exception:
+                        ripagato = False
+                    if ripagato:
+                        continue
                 if bonifici and ("," in bonifici or (r.get("a_mano") and stato != "stornato")):
                     # CR2b (13/12): preso in carico A MANO e Stripe ha un bonifico, o Stripe ne
                     # ha piu' d'uno per la stessa prenotazione: l'host e' pagato piu' volte. Grida
@@ -9605,12 +9716,15 @@ class RouterHTTP:
     def _bonifico_partito(self, rif):
         """Il bonifico dell'host e' partito? La prova e' la riga `payout_host` del giornale, che
         il bonifico Connect scrive insieme a 'in_transito' (l'unico passo che porta li').
+        (f3) 13/12: e non e' tornato indietro TUTTO (`bonifico_tornato`): conta il rimasto.
         Giornale assente o illeggibile -> True: nel dubbio la riga resta visibile."""
         fc = getattr(self._sys, "finanza", None)
         if fc is None:
             return True
         try:
-            return any((m.get("tipo") or "") == "payout_host" for m in fc.movimenti(rif))
+            segno = {"payout_host": 1, "bonifico_tornato": -1}
+            return sum(segno.get(m.get("tipo") or "", 0) * int(m.get("importo_cents") or 0)
+                       for m in fc.movimenti(rif)) > 0
         except Exception:
             logger.warning("bonifico partito? giornale illeggibile per %s: la riga del bonifico "
                            "resta", _rif_per_registro(rif), exc_info=True)
@@ -12136,7 +12250,13 @@ class RouterHTTP:
                                                partito[0]["valuta"]),
                              _testo_per_registro(tid))
             pd = getattr(self._sys, "payout", None)
+            # (f2) /code-review del 13/12: un 'in_transito' preso A MANO dopo lo storno lo sta
+            # pagando una persona dalla banca; un avviso arrivato tardi non lo ferma piu'. Il
+            # secondo /code-review: solo QUEL ripagamento, che il libro scrive con la sua chiave
+            ripagato = "payout_host:%s:dopo_lo_storno:%s" % (rif, tid)
             if (pd is not None and pd.stato_di(rif) == "in_transito"
+                    and not ((pd.info(rif) or {}).get("a_mano")
+                             and any(m.get("evento_id") == ripagato for m in movimenti))
                     and pd.aggiorna_stato(rif, "trattenuto") is not True):
                 return "bonifico_tornato_non_fermato"
         return ""
@@ -16554,7 +16674,11 @@ def _bonifici_forse_partiti(connect: Any, acct: str, host_id: str, pd: Any) -> b
     Prima di compensarci sopra si rilegge Stripe: vero se ne trova uno, o se non si sa."""
     letture = (connect.bonifico_di(acct, r["prenotazione_id"])
                for r in pd.elenca(host_id, stato="maturato"))
-    return any(not x.get("ok") or x.get("bonifico") is not None for x in letture)
+    # (f2) /code-review del 13/12: uno che Stripe ha ripreso TUTTO non e' uscito; contato,
+    # fermava per sempre la riscossione dei debiti di quell'host
+    return any(not x.get("ok") or (x.get("bonifico") is not None
+                                   and x["bonifico"].get("stornato_tutto") is not True)
+               for x in letture)
 
 
 class _NessunaRigaDaCompensare:

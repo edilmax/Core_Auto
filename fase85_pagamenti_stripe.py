@@ -702,13 +702,15 @@ class ProviderStripe:
                 return {"ok": False, "contestato": False, "motivo": "latest_charge_assente"}
             addebito = resp["latest_charge"]
             if addebito is None:
-                return {"ok": True, "contestato": False, "motivo": ""}
+                # (f2) 13/12: «nessun addebito» si dice. Per un rimborso e' «niente da contestare»;
+                # per ripagare un host e' un pagamento sbagliato (un blocco annullato), non un «no»
+                return {"ok": True, "contestato": False, "motivo": "", "addebito": False}
             if not (isinstance(addebito, dict) and isinstance(addebito.get("disputed"), bool)):
                 # un addebito senza `disputed` leggibile non e' «non contestato»: non lo so
                 return {"ok": False, "contestato": False,
                         # variante di F12 (11/11): solo cosa e' arrivato, mai l'addebito intero
                         "motivo": "addebito_senza_disputed: " + _in_breve(addebito)}
-            return {"ok": True, "contestato": addebito["disputed"], "motivo": ""}
+            return {"ok": True, "contestato": addebito["disputed"], "motivo": "", "addebito": True}
         except Exception as exc:
             logger.error("Stripe: LETTURA CONTESTAZIONE FALLITA pi=%s -> %s: %s",
                          payment_intent, exc.__class__.__name__, exc, exc_info=True)

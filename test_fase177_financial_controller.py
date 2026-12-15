@@ -189,6 +189,22 @@ class TestStornoDellaPenale(unittest.TestCase):
         riga = self.fc.aggrega_dac7(2026)["h1"]
         self.assertEqual((riga["commissioni"], riga["netto"]), (600, 9400))
 
+    def test_f3_nel_dac7_vecchio_il_bonifico_tornato_non_e_reddito(self):
+        """(f3) /code-review del 13/12: le prenotazioni senza la riga 'commissione' (storico di
+        prima del 19/07) contano il netto dell'host dai bonifici. Un bonifico che Stripe ha ripreso
+        tutto non e' reddito dell'host, e ripagato a mano (f2) contava due volte."""
+        self.fc._now = lambda: self._CAPODANNO
+        for tipo, evento, importo in (("incasso", "incasso:RV", 10000),
+                                      ("payout_host", "payout_host:RV", 9000),
+                                      ("bonifico_tornato", "bonifico_tornato:tr_1:9000", 9000),
+                                      ("payout_host", "payout_host:RV:dopo_lo_storno:tr_1", 9000)):
+            self.assertIsNotNone(self.fc.movimento(
+                tipo=tipo, riferimento="RV", soggetto="host:h1", importo_cents=importo,
+                valuta="EUR", causale="prova f3", evento_id=evento), "setup: " + tipo)
+        riga = self.fc.aggrega_dac7(2026)["h1"]
+        self.assertEqual((riga["netto"], riga["commissioni"]), (9000, 1000),
+                         "il bonifico tornato e ripagato e' contato due volte nel reddito dell'host")
+
     def test_DA3_lo_storno_rende_solo_la_commissione_davvero_trattenuta(self):
         self._con_sconto("RS")
         esito = self.fc.storna_prenotazione(riferimento="RS")

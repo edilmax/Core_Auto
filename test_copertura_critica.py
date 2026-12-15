@@ -2151,7 +2151,8 @@ class TestOgniGuastoISOLATOdelLibroDeiSoldiPortaLaTRACCIA(_BaseFC):
              lambda fc: fc.note_per_riferimento("R1")),
             ("debiti_aperti", "SELECT * FROM debiti WHERE stato",
              lambda fc: fc.debiti_aperti()),
-            ("somme_periodo", "SELECT tipo, valuta, SUM(importo_cents)",
+            # (f4) 13/12: la SELECT ora separa il bonifico pagato dalla banca
+            ("somme_periodo", "SELECT CASE WHEN tipo = 'payout_host'",
              lambda fc: fc.somme_periodo(0)),
             ("incassi_periodo", "SELECT riferimento, valuta, SUM(importo_cents)",
              lambda fc: fc.incassi_periodo(0)),
