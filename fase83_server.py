@@ -5912,7 +5912,10 @@ class RouterHTTP:
                                 _es.get("id") or "")
                 else:
                     motivo = (_es or {}).get("motivo") if isinstance(_es, dict) else "risposta_non_dict"
-                    _rimborso = "NON eseguito (%s): da restituire A MANO" % motivo
+                    _rimborso = ("NON partito (%s): niente e' uscito, si riprova dalla lista dei "
+                                 "rimborsi dovuti" % motivo
+                                 if isinstance(_es, dict) and _es.get("non_partito") else
+                                 "NON eseguito (%s): da restituire A MANO" % motivo)
                     _falliti.append("soldi_restituiti")
                     logger.error("RIMBORSO FALLITO rif=%s importo=%s -> %s",
                                  _rif_per_registro(rif), self._fmt_importo(_tot, _valuta),

@@ -600,9 +600,12 @@ class ProviderStripe:
             logger.error("Stripe: RIMBORSO FALLITO pi=%s importo=%r -> %s: %s",
                          payment_intent, importo_cents, exc.__class__.__name__, exc,
                          exc_info=True)
-            return {"ok": False, "id": "",
-                    "motivo": "%s: %s" % (exc.__class__.__name__, exc),
-                    "sconosciuto": _esito_sconosciuto(exc)}
+            esito = {"ok": False, "id": "",
+                     "motivo": "%s: %s" % (exc.__class__.__name__, exc),
+                     "sconosciuto": _esito_sconosciuto(exc)}
+            if _e_non_partita(exc):
+                esito["non_partito"] = True   # 15/12: niente e' uscito, si riprova dalla lista
+            return esito
 
     def impronta_carta(self, payment_intent: Any) -> str:
         """LOCK 1-CARTA=1-SCONTO: l'impronta STABILE della carta usata in un pagamento.
