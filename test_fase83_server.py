@@ -19323,5 +19323,21 @@ class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
         self.assertEqual(self._payout_host(rif), [])
 
 
+class TestIlPannelloDelleRitenuteChiedeLAnnoGiusto(_BancoDellaRitenuta):
+    """PR #397, job `caselle` del 15/12: `_bunker_ritenuta` (fase83) con `or -> and` passava,
+    perche' le prove del pannello stanno in test_ritenuta e il giudice accende questo file.
+    Senza `anno` si legge l'anno dei soldi di adesso (italiano, `_data_fiscale`); con `anno` si
+    legge QUELLO chiesto, non l'anno in corso."""
+
+    def test_senza_anno_l_anno_dei_soldi_di_adesso_con_l_anno_quello_chiesto(self):
+        import time as _t
+        from fase177_financial_controller import _data_fiscale
+        hb = self._bunker()
+        s, d = self.g("GET", "/api/bunker/ritenuta", None, hb)
+        self.assertEqual((s, d.get("anno")), (200, _data_fiscale(int(_t.time())).year), d)
+        s, d = self.g("GET", "/api/bunker/ritenuta", None, hb, q={"anno": "2019"})
+        self.assertEqual((s, d.get("anno")), (200, 2019), d)
+
+
 if __name__ == "__main__":
     unittest.main()
