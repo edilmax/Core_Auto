@@ -224,11 +224,27 @@ def _esito_sconosciuto(exc: BaseException) -> bool:
     dentro un `try`: nel dubbio e' sconosciuto, perche' un rifiuto inventato fa pagare due volte.
     Sta QUI dal 25/10 (pacco 1): la usano il bonifico (fase101, che la importa) e il rimborso."""
     try:
+        if _e_non_partita(exc):                             # niente e' uscito (`_non_partita`)
+            return False
         codice = getattr(exc, "code", None)
         return not (isinstance(codice, int) and not isinstance(codice, bool)
                     and 400 <= codice < 500 and codice != 409)
     except Exception:
         return True
+
+
+def _non_partita(motivo: str) -> urllib.error.URLError:
+    """Un errore di rete per una domanda che NON e' partita verso Stripe (nessuna connessione
+    aperta, niente mandato): per `_esito_sconosciuto` e' un esito certo, non un allarme."""
+    errore = urllib.error.URLError(motivo + ": niente e' partito")
+    errore.non_partita = True  # type: ignore[attr-defined]
+    return errore
+
+
+def _e_non_partita(exc: BaseException) -> bool:
+    """Solo fra gli attributi dell'errore: un `HTTPError` senza corpo gira i nomi sconosciuti
+    al file che non ha ed esplode (KeyError 'file', misurato su Python 3.9)."""
+    return vars(exc).get("non_partita") is True if hasattr(exc, "__dict__") else False
 
 STRIPE_URL = "https://api.stripe.com/v1/checkout/sessions"
 RIMBORSI_URL = "https://api.stripe.com/v1/refunds"
@@ -929,15 +945,28 @@ class ProviderStripe:
         # restano quelli di `urlopen`, che `_esito_sconosciuto` e la diagnostica leggono: guasto
         # mentre si MANDA -> `URLError` col motivo; mentre si legge -> l'errore com'e'; risposta
         # non 2xx -> `HTTPError` col codice e il corpo di Stripe.
-        if not _RISERVA_POSTI.acquire(timeout=attesa):
-            raise urllib.error.URLError("nessuna connessione libera verso Stripe in %s s: "
-                                        "niente e' partito" % attesa)
+        # carico-4 (/code-review della PR #399): il posto aspettato si toglie dal tempo della
+        # domanda (una pagina fa due tentativi e nginx ne aspetta 30 in tutto); senza abbastanza
+        # tempo non si parte, e l'errore dice che niente e' partito (`_esito_sconosciuto`).
+        resto = float(attesa)
+        if not _RISERVA_POSTI.acquire(blocking=False):
+            inizio = time.monotonic()
+            if not _RISERVA_POSTI.acquire(timeout=attesa):
+                raise _non_partita("nessuna connessione libera verso Stripe in %s s" % attesa)
+            resto = attesa - (time.monotonic() - inizio)
         try:
-            conn, riusata = _prendi_connessione(host)
+            if resto < 1:
+                raise _non_partita("connessione libera verso Stripe trovata troppo tardi")
+            # Una SCRITTURA mai su una connessione riusata: se Stripe l'avesse gia' chiusa il
+            # rimborso diventerebbe «sconosciuto» senza essere partito, e non si puo' rifare.
+            if body:
+                conn, riusata = _connessione_nuova(host), False
+            else:
+                conn, riusata = _prendi_connessione(host)
             while True:
-                conn.timeout = attesa
+                conn.timeout = resto
                 if conn.sock is not None:
-                    conn.sock.settimeout(attesa)
+                    conn.sock.settimeout(resto)
                 mandata = False
                 try:
                     conn.request(metodo, percorso, body=body, headers=headers)
@@ -956,7 +985,7 @@ class ProviderStripe:
                         raise urllib.error.URLError(err) from err
                     raise
                 break
-            if r.will_close:
+            if r.will_close or body:
                 conn.close()
             else:
                 _rimetti_connessione(host, conn)

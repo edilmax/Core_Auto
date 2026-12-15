@@ -15,7 +15,8 @@ import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional
 
-from fase85_pagamenti_stripe import _esito_sconosciuto, _in_breve, _motivo_errore
+from fase85_pagamenti_stripe import (_e_non_partita, _esito_sconosciuto, _in_breve,
+                                     _motivo_errore)
 
 logger = logging.getLogger("core_auto.stripe_connect")
 
@@ -401,7 +402,9 @@ class ProviderConnect:
             # un altro 4xx (chiave, permesso, conto scollegato) e gli altri «non so» sono
             # risposte vere, e riprovare non le cambia: chi chiama lo deve dire diverso
             try:
-                muto = _esito_sconosciuto(exc) or getattr(exc, "code", None) == 429
+                # carico-4: una domanda senza posto verso Stripe non e' partita: riprovare serve
+                muto = (_esito_sconosciuto(exc) or getattr(exc, "code", None) == 429
+                        or _e_non_partita(exc))
             except Exception:
                 muto = True
             return dict({"ok": False, "motivo": _motivo_errore(exc)},

@@ -8552,6 +8552,19 @@ class RouterHTTP:
         except Exception:
             logger.warning("giornale movimento '%s' fallito (ISOLATO)", tipo, exc_info=True)
 
+    @staticmethod
+    def _commissione_fuori_dal_lucchetto(sp, pi):
+        """carico-1/carico-4: la commissione chiesta a Stripe SENZA il lucchetto dei soldi; la
+        risposta la usa `_costo_gateway_dal_gestore` (stesso `pi`). Esplode -> None, e chi la
+        usa lo tratta come «non letta»."""
+        _COMMISSIONE_LETTA.esito = None
+        try:
+            _COMMISSIONE_LETTA.esito = sp.commissione_effettiva(pi)
+        except Exception:
+            # la frase la cercano le guardie di CARICO-1 (TestCarico1LaLetturaFuoriDal...)
+            logger.warning("commissione di Stripe non letta prima della conferma: si riprova a "
+                           "lucchetto aperto (ISOLATO)", exc_info=True)
+
     def _costo_gateway_dal_gestore(self, riferimento, dati_json, host_id, valuta):
         """Chiede a Stripe quanto si e' preso DAVVERO su quel pagamento e lo scrive nel libro.
 
@@ -8581,9 +8594,15 @@ class RouterHTTP:
                             "record (lo stesso che serve al pulsante dei rimborsi)", _rif)
                 return
             letta = getattr(_COMMISSIONE_LETTA, "esito", None)
-            if (getattr(_COMMISSIONE_LETTA, "pi", None) == pi and isinstance(letta, dict)
-                    and letta.get("ok")):           # letta fuori dal lucchetto, ed era buona
-                esito = letta
+            if getattr(_COMMISSIONE_LETTA, "pi", None) == pi:   # chiesta fuori dal lucchetto
+                if (not (isinstance(letta, dict) and letta.get("ok"))
+                        and getattr(_COMMISSIONE_LETTA, "rimanda", False)):
+                    # carico-4 (15/12): «non ancora» o rete giu'. Richiederla QUI teneva fermo il
+                    # lucchetto dei soldi (24 fotografie su 27 nel giro 49506788665): la richiede
+                    # `_webhook_stripe` a lucchetto aperto, poi la scrive richiudendolo.
+                    _COMMISSIONE_LETTA.rimandata = (riferimento, dati_json, host_id, valuta)
+                    return
+                esito = letta              # (alla seconda lettura, buona o no: niente terza)
             else:
                 esito = sp.commissione_effettiva(pi)
             if not (isinstance(esito, dict) and esito.get("ok")):
@@ -12141,21 +12160,29 @@ class RouterHTTP:
             # libro vuoto e la commissione restava nostra. Guardia: `TestG3v2IlPagamentoNonFinisce...`
             # carico-1 (14/12): la commissione si chiede a Stripe QUI, a lucchetto aperto; dentro,
             # `_costo_gateway_dal_gestore` la usa solo se e' dello stesso pagamento del record.
-            _COMMISSIONE_LETTA.pi = _COMMISSIONE_LETTA.esito = None
+            # carico-4 (15/12): se dentro serviva e non c'era, si richiede DOPO a lucchetto aperto,
+            # e si scrive richiudendolo (le scritture dei soldi restano tutte dentro).
             _sp = getattr(self._sys, "stripe", None)
-            if (not pi_bloccato and str(pi_id or "").startswith("pi_")
-                    and hasattr(_sp, "commissione_effettiva")):
-                try:
-                    _COMMISSIONE_LETTA.esito = _sp.commissione_effettiva(pi_id)
-                    _COMMISSIONE_LETTA.pi = pi_id
-                except Exception:
-                    logger.warning("commissione di Stripe non letta prima della conferma: si "
-                                   "riprova dentro (ISOLATO)", exc_info=True)
             try:
+                _COMMISSIONE_LETTA.pi = _COMMISSIONE_LETTA.esito = None
+                _COMMISSIONE_LETTA.rimandata = None
+                _COMMISSIONE_LETTA.rimanda = False
+                if (not pi_bloccato and str(pi_id or "").startswith("pi_")
+                        and hasattr(_sp, "commissione_effettiva")):
+                    _COMMISSIONE_LETTA.pi, _COMMISSIONE_LETTA.rimanda = pi_id, True
+                    self._commissione_fuori_dal_lucchetto(_sp, pi_id)
                 with _BONIFICI_LOCK:
                     _confermato = self._conferma_pagamento(rif)
+                _rimandata = _COMMISSIONE_LETTA.rimandata
+                if _rimandata:
+                    _COMMISSIONE_LETTA.rimanda = False          # la seconda e' l'ultima
+                    self._commissione_fuori_dal_lucchetto(_sp, pi_id)
+                    with _BONIFICI_LOCK:
+                        self._costo_gateway_dal_gestore(*_rimandata)
             finally:
                 _COMMISSIONE_LETTA.pi = _COMMISSIONE_LETTA.esito = None
+                _COMMISSIONE_LETTA.rimandata = None
+                _COMMISSIONE_LETTA.rimanda = False
             if _confermato is False:
                 esito_perso = "conferma_pagamento_fallita"
         elif tipo == "charge.dispute.created":
