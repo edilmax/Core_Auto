@@ -5624,10 +5624,14 @@ class TestLoSchedarioDegliEquivalenti_2b_L_IMPRONTA_FA_DECADERE(unittest.TestCas
         originale = dict(voce)
         try:
             mp.EQUIVALENTI_DICHIARATI[chiave] = dict(voce, impronta="0" * 64)
+            uscita = io.StringIO()          # il grido resta qui, non sulla pagina della CI
+            with contextlib.redirect_stdout(uscita):
+                esito = mp._e_equivalente(os.path.join(QUI, nome), righe, mutante)
             self.assertIsNone(
-                mp._e_equivalente(os.path.join(QUI, nome), righe, mutante),
+                esito,
                 "con l'impronta rotta il lettore dichiara ANCORA equivalente: il mutante "
                 "resterebbe saltato su una dimostrazione che non vale piu'")
+            self.assertIn("::warning title=EQUIVALENZA DECADUTA", uscita.getvalue())
         finally:
             mp.EQUIVALENTI_DICHIARATI[chiave] = originale
 
@@ -10987,7 +10991,11 @@ class TestIlBigliettoNONSiStracciaSeIlFileNONEDavveroTornato(unittest.TestCase):
         # il «ripristino» va storto SENZA sollevare: sul disco resta il mutante.
         with io.open(percorso, "w", encoding="utf-8", newline="") as f:
             f.write(self.MUTATO)
-        m._chiudi_traccia(percorso)
+        # il grido si cattura qui: sulla pagina della CI sarebbe un allarme vero (15/12)
+        uscita = io.StringIO()
+        with contextlib.redirect_stdout(uscita):
+            m._chiudi_traccia(percorso)
+        self.assertIn("::error title=RIPRISTINO NON DIMOSTRATO::", uscita.getvalue())
         aperta, quali = g.mutazione_in_corso(m._TRACCIA)
         self.assertTrue(
             aperta,
@@ -11030,7 +11038,10 @@ class TestIlBigliettoNONSiStracciaSeIlFileNONEDavveroTornato(unittest.TestCase):
         m._apri_traccia(altrui, self.SANO)
         with io.open(mio, "w", encoding="utf-8", newline="") as f:
             f.write(self.MUTATO)                      # il MIO ripristino fallisce
-        m._chiudi_traccia(mio)
+        uscita = io.StringIO()                        # il grido resta qui, non sulla CI
+        with contextlib.redirect_stdout(uscita):
+            m._chiudi_traccia(mio)
+        self.assertIn("::error title=RIPRISTINO NON DIMOSTRATO::", uscita.getvalue())
         _aperta, quali = g.mutazione_in_corso(m._TRACCIA)
         self.assertIn(altrui, quali,
                       "il biglietto di un ALTRO giro e' sparito: da quel momento il suo file "
@@ -13048,8 +13059,12 @@ class TestIlBancoSIPUOGIUDICAREANCHEFUORIDALCONTENITORE(unittest.TestCase):
                          encoding="utf-8", newline="") as f:
                 f.write(sano)
 
-            # ① col guasto dentro: deve gridare E rimettere a posto
-            rimessi = rete(traccia)
+            # ① col guasto dentro: deve gridare E rimettere a posto (il grido si cattura:
+            #    sulla pagina della CI sarebbe un allarme vero, 15/12)
+            uscita = io.StringIO()
+            with contextlib.redirect_stdout(uscita):
+                rimessi = rete(traccia)
+            self.assertIn("::warning title=Giro precedente INTERROTTO::", uscita.getvalue())
             self.assertTrue(
                 rimessi,
                 "la rete non ha dichiarato NIENTE mentre un file era rimasto mutato: un "
