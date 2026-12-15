@@ -1574,5 +1574,132 @@ class TestIlGiroOrarioLasciaLaTraccia(unittest.TestCase):
                         "la riga ERROR del giro fallito non porta l'eccezione (exc_info=True)")
 
 
+class TestCarico4bLaCommissioneDelBloccoSiChiedeALucchettoAperto(_Base):
+    """carico-4b (15/12, «autorizzato» per i lavori del carico; RIPRENDI_QUI.md): CARICO-1 e
+    CARICO-4 hanno tolto dal lucchetto dei soldi (`_BONIFICI_LOCK`) la domanda a Stripe sulla
+    commissione, ma solo sulla notifica del pagamento. Le strade rare dove i soldi del blocco
+    sulla carta risultano incassati -- il giro orario a fine finestra, e le chiusure (ospite,
+    host, admin) che trovano il blocco gia' incassato -- arrivavano a `_costo_gateway_dal_gestore`
+    senza la lettura di fuori: tre letture di rete col lucchetto chiuso, e ogni altro soldo in
+    fila. Qui si pretende: domanda a lucchetto aperto, scrittura dentro, una volta sola."""
+
+    def _spia(self):
+        import fase83_server
+        domande, scritture = [], []
+
+        def commissione_effettiva(pi):
+            domande.append((pi, fase83_server._BONIFICI_LOCK._is_owned()))
+            return {"ok": True, "fee_cents": 31, "netto_cents": 0, "valuta": "eur", "motivo": ""}
+        self.stripe.commissione_effettiva = commissione_effettiva
+        _scrivi = self.sis.finanza.costo_gateway
+
+        def costo_gateway(**kw):
+            scritture.append(fase83_server._BONIFICI_LOCK._is_owned())
+            return _scrivi(**kw)
+        self.sis.finanza.costo_gateway = costo_gateway
+        return domande, scritture
+
+    def _pretendi(self, rif, pi, domande, scritture):
+        self.assertTrue(domande, "PREMESSA: la commissione non e' stata chiesta a Stripe")
+        self.assertEqual(domande, [(pi, False)],
+                         "COMMISSIONE CHIESTA A STRIPE COL LUCCHETTO DEI SOLDI CHIUSO: %r"
+                         % (domande,))
+        self.assertEqual(scritture, [True],
+                         "il costo del gestore va scritto UNA volta, DENTRO il lucchetto: %r"
+                         % (scritture,))
+        self.assertEqual([int(m["importo_cents"]) for m in self.movimenti(rif, "costo_gateway")],
+                         [31])
+        self.assertEqual(self.corpo(rif).get("costo_stripe_reale_cents"), 31,
+                         "e nel record, dalla stessa lettura")
+
+    def _gia_incassato_quando_si_annulla(self, pi):
+        self.stripe.esito_annullo = {"ok": False, "id": "",
+                                     "motivo": "payment_intent_unexpected_state"}
+        self.stripe.pagamenti[pi] = "succeeded"
+
+    def test_il_giro_orario_che_incassa_il_blocco(self):
+        rif, _vt, tot = self.prenota("2027-04-10", "2027-04-12")
+        _s, _c, pi = self.paga_bloccato(rif, tot)
+        domande, scritture = self._spia()
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + SECONDI_RIPENSAMENTO + 60)
+        self.assertEqual([p for p, _k in self.stripe.incassi], [pi], "PREMESSA: incassato")
+        self._pretendi(rif, pi, domande, scritture)
+
+    def test_l_ospite_che_cancella_e_trova_il_blocco_gia_incassato(self):
+        rif, vt, tot = self.prenota("2027-04-10", "2027-04-12")
+        _s, _c, pi = self.paga_bloccato(rif, tot)
+        domande, scritture = self._spia()
+        self._gia_incassato_quando_si_annulla(pi)
+        s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": vt})
+        self.assertEqual(s, 200, "%r" % (c,))
+        self._pretendi(rif, pi, domande, scritture)
+
+    def test_l_host_che_cancella_e_trova_il_blocco_gia_incassato(self):
+        rif, _vt, tot = self.prenota("2027-04-10", "2027-04-12")
+        _s, _c, pi = self.paga_bloccato(rif, tot)
+        domande, scritture = self._spia()
+        self._gia_incassato_quando_si_annulla(pi)
+        s, c = self.g("POST", "/api/host/cancella", {"riferimento": rif, "host_id": "demo"}, HK)
+        self.assertEqual(s, 200, "%r" % (c,))
+        self._pretendi(rif, pi, domande, scritture)
+
+    def test_l_admin_che_rimborsa_e_trova_il_blocco_gia_incassato(self):
+        rif, _vt, tot = self.prenota("2027-04-10", "2027-04-12")
+        _s, _c, pi = self.paga_bloccato(rif, tot)
+        domande, scritture = self._spia()
+        self._gia_incassato_quando_si_annulla(pi)
+        s, c = self.g("POST", "/api/admin/rimborso",
+                      {"alloggio_id": "casa", "check_in": _vero("2027-04-10"),
+                       "check_out": _vero("2027-04-12"),
+                       "idem_key": self.sis.pagamenti_pendenti.info(rif)["idem_key"]}, AK)
+        self.assertEqual(s, 200, "%r" % (c,))
+        self._pretendi(rif, pi, domande, scritture)
+
+    def _in_coda(self):
+        rif, _vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+        return rif, {"stripe_pi": "pi_coda"}
+
+    def test_annidato_la_domanda_parte_solo_quando_esce_il_piu_esterno(self):
+        domande, scritture = self._spia()
+        rif, dj = self._in_coda()
+        with self.r._lucchetto_dei_soldi():
+            with self.r._lucchetto_dei_soldi():
+                self.r._costo_gateway_dal_gestore(rif, dj, "demo", "EUR")
+            self.assertEqual(domande, [], "domanda partita uscendo dal lucchetto INTERNO, "
+                                          "col lucchetto esterno ancora chiuso")
+        self.assertEqual(domande, [("pi_coda", False)])
+        self.assertEqual(scritture, [True])
+
+    def test_se_dentro_esplode_la_commissione_si_scrive_lo_stesso(self):
+        domande, scritture = self._spia()
+        rif, dj = self._in_coda()
+        with self.assertRaises(RuntimeError):
+            with self.r._lucchetto_dei_soldi():
+                self.r._costo_gateway_dal_gestore(rif, dj, "demo", "EUR")
+                raise RuntimeError("dopo il costo, qualcosa si rompe")
+        self.assertEqual((domande, scritture), ([("pi_coda", False)], [True]))
+        import fase83_server
+        self.assertIsNone(getattr(fase83_server._COMMISSIONE_LETTA, "coda", None),
+                          "la coda resta aperta: le domande dopo finirebbero in coda per sempre")
+
+    def test_la_notifica_in_corso_ritrova_il_suo_pagamento(self):
+        """CARICO-4: la notifica tiene il suo `pi` (e se rimandare) mentre conferma; la coda di
+        un ALTRO pagamento, svuotata in mezzo, glieli deve lasciare com'erano."""
+        import fase83_server
+        stato = fase83_server._COMMISSIONE_LETTA
+        domande, _scritture = self._spia()
+        rif, dj = self._in_coda()
+        stato.pi, stato.esito, stato.rimanda = "pi_notifica", {"ok": False}, True
+        try:
+            with self.r._lucchetto_dei_soldi():
+                self.r._costo_gateway_dal_gestore(rif, dj, "demo", "EUR")
+            self.assertEqual((stato.pi, stato.esito, stato.rimanda),
+                             ("pi_notifica", {"ok": False}, True))
+            self.assertEqual(domande, [("pi_coda", False)])
+        finally:
+            stato.pi = stato.esito = None
+            stato.rimanda = False
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,7 @@ SOPRAVVIVENZA TOTALE: il router NON solleva MAI (eccezione -> 500); body JSON in
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import logging
@@ -5725,7 +5726,7 @@ class RouterHTTP:
         # la garanzia e pagare l'host fra il freno e il rimborso: tutti e due pagati.
         stato = 500                                # se il corpo solleva, il cliente legge 500
         try:
-            with _BONIFICI_LOCK:
+            with self._lucchetto_dei_soldi():
                 stato, esito = self._admin_rimborso_sotto_chiave(alloggio, ci, co, idem)
         finally:
             # ⛔ CHI, SU COSA, CON CHE ESITO (voce 35, 7/11, «autorizzato»): come «Rimborso dovuto».
@@ -8565,6 +8566,42 @@ class RouterHTTP:
             logger.warning("commissione di Stripe non letta prima della conferma: si riprova a "
                            "lucchetto aperto (ISOLATO)", exc_info=True)
 
+    @contextlib.contextmanager
+    def _lucchetto_dei_soldi(self):
+        """carico-4b (15/12, «autorizzato» per i lavori del carico): `_BONIFICI_LOCK`, e la
+        commissione che dentro serve a `_costo_gateway_dal_gestore` (un blocco sulla carta che
+        risulta incassato) si chiede a Stripe DOPO, a lucchetto aperto, e si scrive richiudendolo,
+        come CARICO-4 sulla notifica. Annidato, svuota la coda solo il piu' esterno."""
+        esterno = getattr(_COMMISSIONE_LETTA, "coda", None) is None
+        if esterno:
+            _COMMISSIONE_LETTA.coda = []
+        try:
+            with _BONIFICI_LOCK:
+                yield
+        finally:
+            if esterno:
+                coda, _COMMISSIONE_LETTA.coda = _COMMISSIONE_LETTA.coda, None
+                if coda:
+                    self._scrivi_le_commissioni_in_coda(coda)
+
+    def _scrivi_le_commissioni_in_coda(self, coda):
+        """La coda di `_lucchetto_dei_soldi`: per ognuna la domanda fuori, la scrittura dentro
+        (stesso `pi`, niente seconda domanda). Lo stato della notifica in corso (CARICO-4) si
+        rimette com'era: la sua commissione rimandata la cerca ancora per il suo `pi`."""
+        sp = getattr(self._sys, "stripe", None)
+        prima = (getattr(_COMMISSIONE_LETTA, "pi", None),
+                 getattr(_COMMISSIONE_LETTA, "esito", None),
+                 getattr(_COMMISSIONE_LETTA, "rimanda", False))
+        try:
+            for voce in coda:
+                pi = str((voce[1] or {}).get("stripe_pi") or "")
+                _COMMISSIONE_LETTA.pi, _COMMISSIONE_LETTA.rimanda = pi, False
+                self._commissione_fuori_dal_lucchetto(sp, pi)
+                with _BONIFICI_LOCK:
+                    self._costo_gateway_dal_gestore(*voce)
+        finally:
+            _COMMISSIONE_LETTA.pi, _COMMISSIONE_LETTA.esito, _COMMISSIONE_LETTA.rimanda = prima
+
     def _costo_gateway_dal_gestore(self, riferimento, dati_json, host_id, valuta):
         """Chiede a Stripe quanto si e' preso DAVVERO su quel pagamento e lo scrive nel libro.
 
@@ -8603,6 +8640,11 @@ class RouterHTTP:
                     _COMMISSIONE_LETTA.rimandata = (riferimento, dati_json, host_id, valuta)
                     return
                 esito = letta              # (alla seconda lettura, buona o no: niente terza)
+            elif getattr(_COMMISSIONE_LETTA, "coda", None) is not None:
+                # carico-4b (15/12): dentro `_lucchetto_dei_soldi` la domanda a Stripe aspetta
+                # che il lucchetto si riapra (`_scrivi_le_commissioni_in_coda`)
+                _COMMISSIONE_LETTA.coda.append((riferimento, dati_json, host_id, valuta))
+                return
             else:
                 esito = sp.commissione_effettiva(pi)
             if not (isinstance(esito, dict) and esito.get("ok")):
@@ -9522,7 +9564,7 @@ class RouterHTTP:
         # rilasciavano la garanzia subito dopo, il bonifico partiva pieno e qui si rimborsava l'ospite
         # al 100%. Dentro il lucchetto il bonifico in volo finisce prima (e il freno lo vede), o
         # parte dopo e trova 'cancellata_host'.
-        with _BONIFICI_LOCK:
+        with self._lucchetto_dei_soldi():
             return self._host_cancella_sotto_chiave(ref, rec, host_id, pp)
 
     def _host_cancella_sotto_chiave(self, ref, rec, host_id, pp):
@@ -10094,7 +10136,7 @@ class RouterHTTP:
         # `_BONIFICI_LOCK`. Il freno della garanzia si guardava UNA volta e fuori: un «tutto ok» o un
         # bonifico in volo in mezzo, e i soldi andavano all'host E all'ospite. Credito, email e
         # penale in struttura (parlano con la rete) restano fuori, nella coda.
-        with _BONIFICI_LOCK:
+        with self._lucchetto_dei_soldi():
             fatto = self._cancella_prenotazione_sotto_chiave(v, token, allog, ci, co, rif, pagato,
                                                              giorni)
         if not isinstance(fatto, dict):
@@ -12173,7 +12215,7 @@ class RouterHTTP:
                         and hasattr(_sp, "commissione_effettiva")):
                     _COMMISSIONE_LETTA.pi, _COMMISSIONE_LETTA.rimanda = pi_id, True
                     self._commissione_fuori_dal_lucchetto(_sp, pi_id)
-                with _BONIFICI_LOCK:
+                with self._lucchetto_dei_soldi():           # carico-4b: le altre, in coda
                     _confermato = self._conferma_pagamento(rif)
                 _rimandata = _COMMISSIONE_LETTA.rimandata
                 if _rimandata:
@@ -12821,7 +12863,7 @@ class RouterHTTP:
                 # la riga del rimborso. Si rilegge sotto `_BONIFICI_LOCK`, che quelle tre strade
                 # tengono: chiusa nel frattempo, la si lascia al giro dopo, che la annulla; una
                 # lettura fallita non incassa. Guardia: `TestR1IlGiroDeiBlocchiNonIncassaUnaPrenotazioneGiaChiusa`.
-                with _BONIFICI_LOCK:
+                with self._lucchetto_dei_soldi():
                     try:
                         ancora_pagata = (pp.info(rif) or {}).get("stato") == "pagato"
                     except Exception:
