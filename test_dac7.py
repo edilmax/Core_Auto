@@ -29,7 +29,10 @@ class TestDAC7(unittest.TestCase):
             db_catalogo=f"{d}/c.db", db_inventario=f"{d}/i.db", db_registro_host=f"{d}/r.db",
             db_finanza=f"{d}/fin.db", bunker_password="SuperPw@1"))
         self.r = crea_router(self.sis, host_key="hk", admin_key="ak")
-        self.anno = time.gmtime().tm_year
+        # l'anno ITALIANO, come lo conta il libro (bomba del 15/12/2026: con `time.gmtime()` il
+        # 31/12 dopo le 23:00 UTC le prove chiedevano l'anno vecchio)
+        from fase177_financial_controller import _data_fiscale
+        self.anno = _data_fiscale(int(time.time())).year
         # 2 host registrati
         self.h_big = self.sis.registro_host.registra("big@x.it", "password12",
                                                      accetta_termini=True).host_id

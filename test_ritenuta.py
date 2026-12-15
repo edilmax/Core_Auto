@@ -39,6 +39,15 @@ from fase83_server import crea_router
 from unittest import mock
 
 import fase59_concierge
+from fase177_financial_controller import _data_fiscale
+
+
+def _adesso_fiscale():
+    """Anno e mese di adesso come li conta il libro dei soldi: ITALIANI (fase177 PY6). Con
+    `time.gmtime()` la prova cadeva da sola a fine mese dopo la mezzanotte italiana (bomba del
+    15/12/2026, `test_dac7_blocco_payout.TestLAnnoDeiSoldiEQuelloItalianoAncheLaNotte`)."""
+    return _data_fiscale(int(time.time()))
+
 
 # IL PREVENTIVO SI CHIEDE PRIMA DEL SOGGIORNO (bombe a tempo del lotto D, 2026-10-10): il passato
 # non si vende piu', e le date fisse di questo file si quotano con l'orologio del preventivo fermo
@@ -477,7 +486,7 @@ class TestIlPannelloNeiCasiDiBordo(_Base):
     def test_senza_anno_e_l_anno_in_corso_e_un_anno_sbagliato_e_422(self):
         hb = self._bunker()
         s, d = self.g("GET", "/api/bunker/ritenuta", None, hb)
-        self.assertEqual((s, d["anno"]), (200, time.gmtime().tm_year))
+        self.assertEqual((s, d["anno"]), (200, _adesso_fiscale().year))
         s, d = self.g("GET", "/api/bunker/ritenuta", None, hb, q={"anno": "duemila"})
         self.assertEqual(s, 422, d)
 
@@ -706,8 +715,8 @@ class TestIlGiornaleConosceLaRitenuta(unittest.TestCase):
         self.fc.movimento(tipo="ritenuta", riferimento="R3", soggetto="host:h2",
                           importo_cents=1050, valuta="EUR",
                           causale="ritenuta locazione breve | base=5000 | notti=1")
-        anno = time.gmtime().tm_year
-        mese = "%04d-%02d" % (anno, time.gmtime().tm_mon)
+        anno = _adesso_fiscale().year
+        mese = _adesso_fiscale().strftime("%Y-%m")
         r = self.fc.ritenute_anno(anno)
         self.assertEqual(r["mesi"], {mese: {"EUR": 7350}})
         self.assertEqual(r["host"]["h1"], {"n": 2, "base": 30000, "ritenuta": 6300})
@@ -724,7 +733,7 @@ class TestIlGiornaleConosceLaRitenuta(unittest.TestCase):
                           importo_cents=4200, valuta="EUR", causale="base=20000")
         self.fc.movimento(tipo="payout_host", riferimento="R1", soggetto="host:h1",
                           importo_cents=13800, valuta="EUR", causale="bonifico")
-        a = self.fc.aggrega_dac7(time.gmtime().tm_year)["h1"]
+        a = self.fc.aggrega_dac7(_adesso_fiscale().year)["h1"]
         self.assertEqual(a["netto"], 18000)
         self.assertEqual(a["commissioni"], 2000)
 
@@ -750,7 +759,7 @@ class TestIlPannelloDelSuperAdmin(_Base):
         rif, _q = self._prenota_paga()
         self.r._trasferisci_all_host(rif, self._maturato(rif))
         s, d = self.g("GET", "/api/bunker/ritenuta", None, hb,
-                      q={"anno": str(time.gmtime().tm_year)})
+                      q={"anno": str(_adesso_fiscale().year)})
         self.assertEqual(s, 200, d)
         self.assertEqual(sum(v["EUR"] for v in d["mesi"].values()), 4200)
         riga = {h["host_id"]: h for h in d["host"]}[self.hid]

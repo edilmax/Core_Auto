@@ -312,6 +312,15 @@ _RIFERIMENTO_VALIDO = re.compile(r"\A[A-Za-z0-9:_.-]{1,64}\Z")
 IP_NON_VALIDO = "ip_non_valido"
 
 
+def _anno_fiscale_adesso() -> int:
+    """L'anno di adesso come lo conta il libro dei soldi: ITALIANO (fase177 `_data_fiscale`,
+    PY6). Con `utcnow().year` (bomba del 15/12/2026) il 31/12 dopo le 23:00 UTC si chiedeva al
+    libro l'anno vecchio, e il blocco DAC7 dei bonifici non vedeva le righe dell'anno nuovo."""
+    import time as _t
+    from fase177_financial_controller import _data_fiscale
+    return _data_fiscale(int(_t.time())).year
+
+
 def _rif_per_registro(rif: Any) -> str:
     """Rende un riferimento SICURO da scrivere nel registro -- sempre, chiunque lo passi.
 
@@ -4453,14 +4462,13 @@ class RouterHTTP:
 
     @staticmethod
     def _anno_valido(v):
-        import datetime as _dt
         try:
             a = int(str(v))
             if 2020 <= a <= 2100:
                 return a
         except Exception:
             pass
-        return _dt.datetime.utcnow().year - 1        # default: anno fiscale precedente
+        return _anno_fiscale_adesso() - 1        # default: anno fiscale precedente
 
     @staticmethod
     def _cella_csv_sicura(v):
@@ -5413,9 +5421,8 @@ class RouterHTTP:
         (la Certificazione Unica). READ-ONLY, solo super-admin."""
         if not self._bunker_auth(headers, azione="ritenuta"):
             return 403, {"errore": "bunker_richiesto"}
-        import datetime as _dt
         try:
-            anno = int(query.get("anno") or _dt.datetime.utcnow().year)
+            anno = int(query.get("anno") or _anno_fiscale_adesso())
         except (TypeError, ValueError):
             return 422, {"errore": "anno_non_valido"}
         rit = getattr(self._sys, "ritenuta", None)
@@ -8617,9 +8624,8 @@ class RouterHTTP:
             manca = self._dac7_mancanti(info)
             if not manca:
                 return False, []                      # dati completi -> mai bloccato
-            import datetime as _dt
             from fase100_dac7 import valuta_dac7
-            anno_ora = _dt.datetime.utcnow().year
+            anno_ora = _anno_fiscale_adesso()
             for anno in (anno_ora, anno_ora - 1):
                 a = fc.aggrega_dac7(anno).get(host_id)
                 if a and valuta_dac7(int(a["n"]), int(a["lordo"]), True).deve_segnalare:
