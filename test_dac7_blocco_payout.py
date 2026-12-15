@@ -225,7 +225,8 @@ class TestBloccoPayoutDAC7(unittest.TestCase):
         self.assertEqual(s, 200, out)
         hb = {"X-Admin-Key": "ak", "X-Forwarded-For": "203.0.113.9",
               "X-Bunker-Session": out["sessione"]}
-        anno = time.gmtime().tm_year
+        from fase177_financial_controller import _data_fiscale
+        anno = _data_fiscale(int(time.time())).year      # italiano, come il libro (15/12)
         s, d = self.r.gestisci("GET", "/api/bunker/dac7_conformita",
                                {"anno": str(anno)}, None, hb)
         self.assertEqual(s, 200, d)
@@ -254,6 +255,64 @@ class TestBloccoPayoutDAC7(unittest.TestCase):
             self.assertEqual(len(self.connect.chiamate), 1)  # il bonifico DOVUTO parte
         finally:
             self.sis.finanza = vero_fc
+
+
+class TestLAnnoDeiSoldiEQuelloItalianoAncheLaNotte(unittest.TestCase):
+    """BOMBA del 15/12/2026 (giro `bombe.yml` 49396818760 sul commit 086ef76). Il libro dei soldi
+    conta mese e anno ITALIANI (fase177 `_data_fiscale`, PY6); il server e le prove chiedevano
+    l'anno di Greenwich (`utcnow().year`, `time.gmtime()`). Per un'ora alla fine di ogni mese
+    (due d'estate) le due zone stanno in giorni diversi, e il 31/12 dopo le 23:00 UTC in ANNI
+    diversi: il blocco DAC7 dei bonifici (fase83 `_dac7_payout_bloccato`) cercava l'anno vecchio
+    e lasciava partire il bonifico di un host sopra soglia coi dati mancanti, e 14 prove
+    diventavano rosse da sole. Questa guardia rifa' quelle prove con l'orologio della caccia
+    alle bombe fermo proprio in quelle ore, in un processo A PARTE (l'orologio finto dentro la
+    suite falserebbe tutte le altre prove), e a mezzogiorno dello stesso giorno come controllo."""
+
+    PROVE = (
+        "test_dac7_blocco_payout.TestBloccoPayoutDAC7.test_bloccato_sopra_soglia_incompleto",
+        "test_dac7_blocco_payout.TestBloccoPayoutDAC7.test_bunker_vede_payout_fermi",
+        "test_dac7_blocco_payout.TestBloccoPayoutDAC7.test_host_vede_avviso_hold",
+        "test_dac7_blocco_payout.TestBloccoPayoutDAC7.test_sblocco_automatico_quando_completa",
+        "test_dac7.TestDAC7.test_aggregazione_giornale",
+        "test_dac7.TestDAC7.test_conformita_segnala_incompleti_e_reportabili",
+        "test_dac7.TestDAC7.test_report_dac7_solo_reportabili_e_footer",
+        "test_movimenti_giornale.TestMovimentoUnit."
+        "test_DAC7_ramo_storico_un_bonifico_fallito_non_e_reddito",
+        "test_ritenuta.TestAccesa.test_ritenuta_fatta_bonifico_in_hold_DAC7_poi_riparte_UNA_volta_ridotto",
+        "test_ritenuta.TestIlGiornaleConosceLaRitenuta.test_ritenute_dell_anno_per_mese_e_per_host",
+        "test_ritenuta.TestIlGiornaleConosceLaRitenuta."
+        "test_DAC7_senza_riga_commissione_la_ritenuta_resta_reddito_dell_host",
+        "test_ritenuta.TestIlPannelloDelSuperAdmin.test_accende_spegne_e_legge_i_totali",
+        "test_happy_admin.HappyAdmin.test_bunker_dac7_conformita_e_report",
+        "test_profondo_aperte.TestRotteHTTPIntercettate.test_dac7_report_streaming_reale",
+    )
+    # ora UTC -> perche': Capodanno d'inverno (Roma +1) e fine mese d'estate (Roma +2)
+    ORE = ("2026-12-31T23:30", "2027-06-30T22:30", "2026-12-31T12:00")
+
+    _FIGLIO = (
+        "import calendar, os, sys, time, unittest\n"
+        "sys.path.insert(0, os.path.join(os.getcwd(), 'collaudi')); sys.path.insert(0, os.getcwd())\n"
+        "import bombe_a_tempo as B\n"
+        "B._BASE[0] = float(calendar.timegm(time.strptime(sys.argv[1], '%Y-%m-%dT%H:%M')))\n"
+        "B.installa_orologio(); B.vai_a(0)\n"
+        "e = unittest.TextTestRunner(verbosity=0).run(\n"
+        "    unittest.defaultTestLoader.loadTestsFromNames(sys.argv[2:]))\n"
+        "print('ESEGUITE=%d ROSSE=%d' % (e.testsRun, len(e.failures) + len(e.errors)))\n"
+        "for t, _ in e.failures + e.errors: print('ROSSA ' + t.id())\n")
+
+    def test_le_prove_dei_soldi_reggono_nelle_ore_in_cui_le_zone_litigano(self):
+        import subprocess  # nosec B404 - lancia solo questo Python con le prove scritte qui sopra
+        import sys
+        radice = os.path.dirname(os.path.abspath(__file__))
+        for ora in self.ORE:
+            with self.subTest(ora=ora):
+                p = subprocess.run(  # nosec B603  # noqa: S603
+                    [sys.executable, "-c", self._FIGLIO, ora] + list(self.PROVE),
+                    cwd=radice, capture_output=True, text=True, timeout=900)
+                righe = [r for r in p.stdout.splitlines() if r.startswith(("ESEGUITE", "ROSSA"))]
+                self.assertIn("ESEGUITE=%d ROSSE=0" % len(self.PROVE), righe,
+                              "con l'orologio alle %s UTC: %s\n%s" % (ora, righe,
+                                                                     p.stderr[-1500:]))
 
 
 if __name__ == "__main__":

@@ -95,7 +95,8 @@ class TestMovimentoUnit(unittest.TestCase):
                           importo_cents=500, valuta="EUR", causale="c")   # FALLITO
         self.fc.movimento(tipo="payout_host", riferimento="R", soggetto="host:h",
                           importo_cents=500, valuta="EUR", causale="c")   # poi RIUSCITO
-        anno = time.gmtime().tm_year
+        from fase177_financial_controller import _data_fiscale
+        anno = _data_fiscale(int(time.time())).year      # italiano, come il libro (15/12)
         self.assertEqual(self.fc.aggrega_dac7(anno).get("h", {}).get("netto", 0), 500,
                          "il bonifico fallito+riuscito e' contato due volte nel reddito DAC7")
 

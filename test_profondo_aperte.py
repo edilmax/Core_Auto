@@ -626,8 +626,10 @@ class TestRotteHTTPIntercettate(unittest.TestCase):
     def _anno_dei_dati(cls):
         """L'anno lo dicono i DATI (il ts scritto dal server), MAI l'orologio del test:
         è esattamente lo schema instabile della questione 1."""
-        anni = {datetime.datetime.utcfromtimestamp(int(r["ts"])).year
-                for r in cls.sis.finanza.stream_giornale()}
+        # ...e ITALIANO, come lo conta il libro (fase177 PY6): l'anno di Greenwich del `ts` il
+        # 31/12 dopo le 23:00 UTC era quello vecchio (bomba del 15/12/2026)
+        from fase177_financial_controller import _data_fiscale
+        anni = {_data_fiscale(int(r["ts"])).year for r in cls.sis.finanza.stream_giornale()}
         assert len(anni) == 1, anni
         return anni.pop()
 
