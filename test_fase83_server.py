@@ -19333,8 +19333,12 @@ class TestIlPannelloDelleRitenuteChiedeLAnnoGiusto(_BancoDellaRitenuta):
         import time as _t
         from fase177_financial_controller import _data_fiscale
         hb = self._bunker()
+        # finestra prima/dopo la chiamata: a capodanno l'anno puo' cambiare in mezzo
+        prima = _data_fiscale(int(_t.time())).year
         s, d = self.g("GET", "/api/bunker/ritenuta", None, hb)
-        self.assertEqual((s, d.get("anno")), (200, _data_fiscale(int(_t.time())).year), d)
+        dopo = _data_fiscale(int(_t.time())).year
+        self.assertEqual(s, 200, d)
+        self.assertIn(d.get("anno"), {prima, dopo}, d)
         s, d = self.g("GET", "/api/bunker/ritenuta", None, hb, q={"anno": "2019"})
         self.assertEqual((s, d.get("anno")), (200, 2019), d)
 
