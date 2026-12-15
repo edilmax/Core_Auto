@@ -15205,6 +15205,46 @@ class TestLEsameDellaReteNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         finally:
             del esame.PASSI[:]
 
+    def test_CARICO3_LA_LETTURA_AVVELENATA_APRE_UNA_CONNESSIONE_NUOVA(self):
+        """15/12: da CARICO-3 `_fetch_reale` riusa le connessioni della riserva. Il giro
+        `--scrivi` sulla PR #399 era rosso in `lenta`, `appesa` (deviate=0) e `meta_risposta`
+        (pagato col veleno acceso): la rilettura andava su una connessione aperta PRIMA del
+        veleno, e l'esame misurava una strada che la domanda non faceva. Prima di ogni veleno su
+        una LETTURA la riserva si svuota: la lettura apre una connessione nuova, deviata e
+        contata. (Il guasto su una connessione RIUSATA lo sorveglia
+        `test_fase85_pagamenti_stripe.TestCarico3LeConnessioniAStripeSiRiusano`.)"""
+        import ast
+        import inspect
+        import fase85_pagamenti_stripe as f85
+        esame = self._esame()
+
+        class Conn:
+            chiusa = False
+
+            def close(self):
+                self.chiusa = True
+        conn = [Conn(), Conn()]
+        with f85._RISERVA_LOCK:
+            salvate = list(f85._RISERVA_STRIPE)
+            f85._RISERVA_STRIPE[:] = [("api.stripe.com", c, 0.0) for c in conn]
+        try:
+            self.assertEqual(esame.svuota_la_riserva(), 2)
+            self.assertEqual(f85._RISERVA_STRIPE, [])
+            self.assertTrue(all(c.chiusa for c in conn), "una connessione tolta resta aperta")
+        finally:
+            with f85._RISERVA_LOCK:
+                f85._RISERVA_STRIPE[:] = salvate
+        # e si svuota PRIMA del veleno, nei rami che avvelenano una LETTURA (righe eseguibili)
+        for nome, veleno in (("ramo_webhook", "avvelena"), ("ramo_meta_risposta", "veleno")):
+            albero = ast.parse(inspect.getsource(getattr(esame, nome)).lstrip())
+            chiamate = sorted((n.lineno, n.func.attr if isinstance(n.func, ast.Attribute)
+                               else getattr(n.func, "id", ""))
+                              for n in ast.walk(albero) if isinstance(n, ast.Call))
+            nomi = [c[1] for c in chiamate]
+            self.assertIn("svuota_la_riserva", nomi, "%s avvelena una connessione riusata" % nome)
+            self.assertLess(nomi.index("svuota_la_riserva"), nomi.index(veleno),
+                            "%s svuota la riserva DOPO il veleno" % nome)
+
 
 class TestLEsameDellePrenotazioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_prenotazioni.py`, l'attrezzo che scrive la casella 1 del

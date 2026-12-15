@@ -348,6 +348,21 @@ def rimetti_la_rete():
     socket.create_connection = _CONNESSIONE_VERA
 
 
+def svuota_la_riserva():
+    """CARICO-3 (15/12): `_fetch_reale` riusa le connessioni gia' aperte verso Stripe. Una
+    LETTURA avvelenata andava su una connessione aperta prima del veleno (deviate=0, e il taglio
+    a meta' risposta misurato su una connessione nuova non la toccava). Prima di ogni veleno su
+    una lettura si chiudono le connessioni in riserva: la lettura ne apre una nuova, deviata.
+    -> quante ne ha chiuse."""
+    import fase85_pagamenti_stripe as f85
+    with f85._RISERVA_LOCK:
+        vecchie = [conn for _host, conn, _libera_da in f85._RISERVA_STRIPE]
+        del f85._RISERVA_STRIPE[:]
+    for conn in vecchie:
+        conn.close()
+    return len(vecchie)
+
+
 class _Segnali(logging.Handler):
     def emit(self, record):
         try:
@@ -499,6 +514,7 @@ def ramo_webhook(b, t, ramo, avvelena, conferma_lo_stesso):
     passo(ramo, "prima del webhook la prenotazione NON e' pagata", stato_di(b, rif) != "pagato",
           "stato=%s" % stato_di(b, rif))
     del SEGNALI[:]
+    svuota_la_riserva()                 # CARICO-3: la rilettura su una connessione NUOVA
     avvelena()
     prima = DEVIATE[0]
     t0 = time.time()
@@ -654,6 +670,7 @@ def ramo_meta_risposta(b, t, misure):
     passo("meta_risposta", "la sonda ha trovato il taglio a meta' risposta", True, come)
     evt = "evt_rete_meta_%d" % int(time.time() * 1000)
     del SEGNALI[:]
+    svuota_la_riserva()                 # CARICO-3: il taglio misurato su una connessione nuova
     t.veleno("limit_data", bytes=n)
     prima = DEVIATE[0]
     try:
