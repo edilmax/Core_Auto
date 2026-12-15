@@ -26,10 +26,16 @@ chiave -> provider non creato. Denaro in centesimi interi.
 from __future__ import annotations
 
 import datetime
+import http.client
+import io
 import json
 import logging
 import re
+import ssl
+import threading
 import time
+import urllib.error
+import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -43,6 +49,63 @@ _PAUSA_PRIMA_DEL_RITENTATIVO = 0.5
 # sotto i 30 s di `proxy_read_timeout` di nginx. Lo tiene la prova
 # `test_i_due_tentativi_stanno_dentro_l_attesa_di_nginx`.
 ATTESA_PAGINA_SECONDI = 10
+
+# CARICO-3 (15/12, «autorizzato» del fondatore per i lavori del carico): LA RISERVA DELLE
+# CONNESSIONI A STRIPE. `urlopen` apriva una connessione cifrata nuova a OGNI domanda (una
+# notifica ne fa 4-5): sotto carico i fili restavano fermi ad aprirle (esame del carico, giro
+# 49495598111: 96 notifiche su 1071 oltre i 10 s di Stripe; pile: 2664 su ~2800 fotografie in
+# `socket.create_connection`). Come la libreria ufficiale (stripe-python 11.4, `RequestsClient`:
+# una sessione che riusa le connessioni), ma con la sola libreria standard: l'immagine di
+# produzione non installa niente. Una connessione la usa un filo alla volta (la si toglie
+# dalla riserva per usarla); ferma da piu' di `_RISERVA_FERMA_S` si butta, prima che Stripe la
+# chiuda da se' (la libreria Ruby di Stripe le tiene 30 s). Guardia: `TestCarico3...` in
+# test_fase85_pagamenti_stripe.
+_RISERVA_STRIPE: List[Tuple[str, Any, float]] = []    # (host, connessione, libera da quando)
+_RISERVA_LOCK = threading.Lock()
+_RISERVA_MAX = 16
+# Il TETTO: mai piu' di `_RISERVA_MAX` domande a Stripe insieme; chi arriva dopo aspetta una
+# connessione libera (come la riserva «a blocco» di urllib3) invece di aprirne un'altra. Senza,
+# sul PC sotto carico: fino a 100 domande aperte insieme, tutte ferme ad APRIRE connessioni.
+_RISERVA_POSTI = threading.BoundedSemaphore(_RISERVA_MAX)
+_RISERVA_FERMA_S = 20
+_CONTESTO_TLS: List[ssl.SSLContext] = []              # uno solo: costruirlo legge i certificati
+
+
+def _contesto_tls() -> ssl.SSLContext:
+    with _RISERVA_LOCK:
+        if not _CONTESTO_TLS:
+            _CONTESTO_TLS.append(ssl.create_default_context())
+        return _CONTESTO_TLS[0]
+
+
+def _connessione_nuova(host: str) -> Any:
+    return http.client.HTTPSConnection(host, timeout=15, context=_contesto_tls())
+
+
+def _prendi_connessione(host: str) -> Tuple[Any, bool]:
+    """-> (connessione, riusata). La piu' recente fra quelle libere dello stesso host; quelle
+    ferme da troppo si chiudono."""
+    adesso = time.monotonic()
+    trovata = None
+    vecchie = []
+    with _RISERVA_LOCK:
+        for i in range(len(_RISERVA_STRIPE) - 1, -1, -1):
+            h, conn, libera_da = _RISERVA_STRIPE[i]
+            if adesso - libera_da >= _RISERVA_FERMA_S:
+                vecchie.append(_RISERVA_STRIPE.pop(i)[1])
+            elif trovata is None and h == host:
+                trovata = _RISERVA_STRIPE.pop(i)[1]
+    for conn in vecchie:
+        conn.close()
+    if trovata is not None:
+        return trovata, True
+    return _connessione_nuova(host), False
+
+
+def _rimetti_connessione(host: str, conn: Any) -> None:
+    # Piena non puo' diventare: le connessioni vive sono al piu' quanti i posti del tetto.
+    with _RISERVA_LOCK:
+        _RISERVA_STRIPE.append((host, conn, time.monotonic()))
 
 # ⛔ IL BLOCCO SULLA CARTA (consegne 19, 2026-09-28, «autorizzato» del fondatore). Il link chiede
 # a Stripe di AUTORIZZARE la carta senza incassare quando le 48 ore di ripensamento possono
@@ -850,8 +913,7 @@ class ProviderStripe:
 
     @staticmethod
     def _fetch_reale(url: str, body: Optional[bytes],
-                     headers: Dict[str, str]) -> Dict[str, Any]:  # pragma: no cover
-        import urllib.request
+                     headers: Dict[str, str]) -> Dict[str, Any]:
         # g10-v6: la creazione di una pagina (POST all'indirizzo esatto delle pagine) aspetta
         # ATTESA_PAGINA_SECONDI, tutto il resto 15 s. Si sceglie QUI dall'indirizzo e non con un
         # argomento in piu': le prove sostituiscono `_fetch_reale` con finti a tre argomenti.
@@ -859,10 +921,50 @@ class ProviderStripe:
         # Il metodo lo decide il CORPO, non il chiamante: con un corpo si scrive (POST), senza
         # si legge (GET). Serve a `rimborsi_di`, che INTERROGA Stripe invece di muovere denaro.
         # Cablarlo a POST manderebbe una scrittura vuota all'elenco dei rimborsi.
-        req = urllib.request.Request(url, data=body, headers=headers,
-                                     method=("POST" if body else "GET"))
-        with urllib.request.urlopen(req, timeout=attesa) as r:
-            return json.loads(r.read())
+        metodo = "POST" if body else "GET"
+        parti = urllib.parse.urlsplit(url)
+        host = parti.hostname or ""
+        percorso = parti.path + ("?" + parti.query if parti.query else "")
+        # CARICO-3: la connessione si prende dalla riserva (vedi `_RISERVA_STRIPE`). Gli errori
+        # restano quelli di `urlopen`, che `_esito_sconosciuto` e la diagnostica leggono: guasto
+        # mentre si MANDA -> `URLError` col motivo; mentre si legge -> l'errore com'e'; risposta
+        # non 2xx -> `HTTPError` col codice e il corpo di Stripe.
+        if not _RISERVA_POSTI.acquire(timeout=attesa):
+            raise urllib.error.URLError("nessuna connessione libera verso Stripe in %s s: "
+                                        "niente e' partito" % attesa)
+        try:
+            conn, riusata = _prendi_connessione(host)
+            while True:
+                conn.timeout = attesa
+                if conn.sock is not None:
+                    conn.sock.settimeout(attesa)
+                mandata = False
+                try:
+                    conn.request(metodo, percorso, body=body, headers=headers)
+                    mandata = True
+                    r = conn.getresponse()
+                    dati = r.read()
+                except Exception as err:
+                    conn.close()
+                    # Una connessione RIUSATA trovata chiusa da Stripe: una LETTURA si rifa' una
+                    # volta su una nuova. Una SCRITTURA mai (potrebbe partire due volte: l'esito
+                    # resta sconosciuto e decide chi chiama); un'attesa scaduta nemmeno.
+                    if riusata and metodo == "GET" and isinstance(err, ConnectionError):
+                        conn, riusata = _connessione_nuova(host), False
+                        continue
+                    if not mandata and isinstance(err, OSError):
+                        raise urllib.error.URLError(err) from err
+                    raise
+                break
+            if r.will_close:
+                conn.close()
+            else:
+                _rimetti_connessione(host, conn)
+        finally:
+            _RISERVA_POSTI.release()
+        if not 200 <= r.status < 300:
+            raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, io.BytesIO(dati))
+        return json.loads(dati)
 
 
 def crea_provider_stripe(secret_key: Optional[str], success_url: str = "",
