@@ -776,8 +776,12 @@ class TestPilastroZero_IlBonificoAllHostNonSiPagaDueVolte(unittest.TestCase):
         con due bonifici per lo stesso riferimento, Stripe risponde benissimo e riprovare non
         cambia niente: la scritta mandava a riprovare per sempre. Solo la rete (o un errore di
         Stripe) e' «non risponde»; il resto e' «risponde ma non so»."""
+        # carico-4 (15/12): anche una domanda rimasta senza posto verso Stripe (il tetto di
+        # fase85, `_non_partita`) e' «non risponde, riprova»: non e' partita, non e' un rifiuto
+        from fase85_pagamenti_stripe import _non_partita
         for s in (_StripeLista(lettura=_http(500, b'{"error": {"code": "api_error"}}')),
-                  _StripeLista(lettura=TimeoutError("The read operation timed out"))):
+                  _StripeLista(lettura=TimeoutError("The read operation timed out")),
+                  _StripeLista(lettura=_non_partita("nessuna connessione libera"))):
             with self.subTest(guasto=repr(s.lettura)[:40]):
                 r = ProviderConnect("sk", fetch=s).bonifico_di("acct_1", "R")
                 self.assertFalse(r["ok"])

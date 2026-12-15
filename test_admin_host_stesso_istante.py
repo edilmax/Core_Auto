@@ -470,19 +470,32 @@ class TestCarico1NessunaDomandaAStripeColLucchettoDeiSoldiChiuso(unittest.TestCa
         self.assertEqual([chiuso for _, chiuso in visti], [False] * len(visti),
                          "domanda a Stripe col lucchetto dei soldi chiuso: %r" % (visti,))
 
+    # carico-4 (15/12, «autorizzato» per i lavori del carico): le due prove qui sotto
+    # pretendevano la seconda domanda DENTRO il lucchetto ([False, True]). L'esame del carico da
+    # GitHub (giro 49506788665, pile ogni 5 s) ha trovato chi teneva il lucchetto dentro
+    # `_costo_gateway_dal_gestore` in 24 fotografie su 27: la seconda domanda si fa ancora, ma
+    # appena il lucchetto si riapre. Il costo finisce nel libro lo stesso, una volta.
     def test_se_la_lettura_fuori_esplode_la_commissione_si_legge_lo_stesso(self):
         """La rete ha un singhiozzo proprio sulla lettura di fuori: il libro non resta senza
-        il costo del gestore, lo si chiede dentro come prima (piu' lento, mai vuoto)."""
+        il costo del gestore, lo si richiede a lucchetto riaperto (mai vuoto, mai in fila)."""
         visti = self._paga_con_stripe_finto(esplode_la_prima=True)
-        self.assertEqual([chiuso for _, chiuso in visti], [False, True], visti)
+        self.assertEqual([chiuso for _, chiuso in visti], [False, False], visti)
 
-    def test_se_fuori_stripe_dice_non_pronto_dentro_si_richiede(self):
+    def test_se_fuori_stripe_dice_non_pronto_si_richiede_a_lucchetto_aperto(self):
         """Fuori dal lucchetto Stripe risponde «non ancora» (movimento non pronto): quella
-        risposta non si riusa come definitiva, dentro si chiede di nuovo come prima."""
+        risposta non si riusa come definitiva, si chiede di nuovo DOPO la conferma, fuori."""
         visti = self._paga_con_stripe_finto(esplode_la_prima=False, prima_non_pronta=True)
-        self.assertEqual([chiuso for _, chiuso in visti], [False, True], visti)
+        self.assertEqual([chiuso for _, chiuso in visti], [False, False], visti)
 
-    def _paga_con_stripe_finto(self, esplode_la_prima, prima_non_pronta=False):
+    def test_se_stripe_non_e_pronto_neanche_dopo_il_costo_resta_scoperto_non_inventato(self):
+        """Due «non ancora»: nessun costo scritto (il prospetto lo conta fra gli sconosciuti),
+        nessuna terza domanda, e il pagamento e' confermato lo stesso."""
+        visti = self._paga_con_stripe_finto(esplode_la_prima=False, prima_non_pronta=True,
+                                            sempre_non_pronta=True)
+        self.assertEqual([chiuso for _, chiuso in visti], [False, False], visti)
+
+    def _paga_con_stripe_finto(self, esplode_la_prima, prima_non_pronta=False,
+                               sempre_non_pronta=False):
         import fase83_server
         self._sistema(unita=2)
         rif = self._book()
@@ -497,27 +510,46 @@ class TestCarico1NessunaDomandaAStripeColLucchettoDeiSoldiChiuso(unittest.TestCa
                 visti.append((pi, fase83_server._BONIFICI_LOCK._is_owned()))
                 if esplode_la_prima and len(visti) == 1:
                     raise OSError("rete giu' proprio adesso")
-                if prima_non_pronta and len(visti) == 1:
+                if prima_non_pronta and (len(visti) == 1 or sempre_non_pronta):
                     return {"ok": False, "fee_cents": 0, "netto_cents": 0, "valuta": "",
                             "motivo": "movimento non ancora pronto"}
                 return {"ok": True, "fee_cents": 27, "netto_cents": 73, "valuta": "eur",
                         "motivo": ""}
         self.sis.stripe = StripeFinto()
+        # carico-4 (/code-review): la domanda a Stripe fuori, ma le SCRITTURE del costo dentro il
+        # lucchetto, come ogni scrittura di soldi (nessuno storno puo' infilarsi fra le due).
+        scritture = []
+        _scrivi = self.sis.finanza.costo_gateway
+
+        def costo_gateway(**kw):
+            scritture.append(fase83_server._BONIFICI_LOCK._is_owned())
+            return _scrivi(**kw)
+        self.sis.finanza.costo_gateway = costo_gateway
         payload = json.dumps({"id": "evt_carico1", "type": "checkout.session.completed",
                               "data": {"object": {"id": "cs_carico1", "payment_intent":
                                                   "pi_carico1", "payment_status": "paid",
                                                   "metadata": {"riferimento": rif}}}})
         ts = str(int(time.time()))
         mac = hmac.new(WHSEC.encode(), f"{ts}.{payload}".encode(), hashlib.sha256).hexdigest()
-        s, corpo = self.r.gestisci("POST", "/api/payments/webhook", {}, payload,
-                                   {"Stripe-Signature": "t=%s,v1=%s" % (ts, mac)})
+        with self.assertLogs(fase83_server.logger.name, level="WARNING") as registro:
+            fase83_server.logger.warning("(segnaposto: assertLogs vuole almeno una riga)")
+            s, corpo = self.r.gestisci("POST", "/api/payments/webhook", {}, payload,
+                                       {"Stripe-Signature": "t=%s,v1=%s" % (ts, mac)})
         self.assertEqual(s, 200, corpo)
         self.assertEqual(self._corpo(rif)[0], "pagato")
         self.assertTrue(visti, "premessa: la commissione non e' stata chiesta a Stripe")
+        self.assertEqual(scritture, [True] * len(scritture),
+                         "il costo del gestore scritto col lucchetto dei soldi aperto")
+        non_letto = [r for r in registro.output if "costo gateway NON LETTO" in r]
+        self.assertEqual(len(non_letto), 1 if sempre_non_pronta else 0,
+                         "il costo che manca si dichiara nel registro, una volta: %r"
+                         % (registro.output,))
         costi = [m for m in self.sis.finanza.movimenti(rif) if m.get("tipo") == "costo_gateway"]
-        self.assertEqual([int(m.get("importo_cents") or 0) for m in costi], [27],
+        atteso = None if sempre_non_pronta else 27
+        self.assertEqual([int(m.get("importo_cents") or 0) for m in costi],
+                         [atteso] if atteso else [],
                          "la commissione letta deve finire nel libro, una volta: %r" % (costi,))
-        self.assertEqual(self._corpo(rif)[1].get("costo_stripe_reale_cents"), 27,
+        self.assertEqual(self._corpo(rif)[1].get("costo_stripe_reale_cents"), atteso,
                          "e nel record, dalla stessa lettura")
         return visti
 

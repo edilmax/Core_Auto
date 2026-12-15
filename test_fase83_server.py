@@ -19408,5 +19408,42 @@ class TestCarico1LaLetturaFuoriDalLucchettoNelFileDedicato(unittest.TestCase):
         self.assertIs(avvisi[0].exc_info[0], OSError)
 
 
+class TestCarico3IlServerNonRifiutaLeConnessioniInFila(unittest.TestCase):
+    """CARICO-3 (15/12, esame del carico da GitHub, giro 49504347104): 9 preventivi su 360
+    finiti con la connessione chiusa (stato 0, in ~1,1 s: non lenti, rifiutati). Il server e'
+    un `ThreadingHTTPServer`, che eredita da `socketserver.TCPServer` una coda d'ingresso di 5
+    connessioni (`request_queue_size = 5`), e risponde in HTTP/1.0: ogni richiesta, anche da
+    nginx, e' una connessione nuova. Python stesso l'ha giudicata troppo bassa (bpo-36003,
+    bpo-38699) e dalla 3.15 usa `socket.SOMAXCONN`; la produzione gira con la 3.11."""
+
+    def test_la_coda_d_ingresso_e_quella_del_sistema_non_5(self):
+        import http.server
+        import shutil
+        import socket
+        import tempfile
+
+        class _Fermo(Exception):
+            pass
+        visti = []
+
+        class ServerFinto:
+            request_queue_size = 5              # quella di socketserver.TCPServer
+
+            def __init__(self, indirizzo, gestore):
+                visti.append(type(self).request_queue_size)
+                raise _Fermo()                  # si guarda come nasce, non lo si accende
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        sis = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"h" * 32, db_catalogo="%s/c.db" % d,
+            db_inventario="%s/i.db" % d, db_registro_host="%s/r.db" % d))
+        with mock.patch.object(http.server, "ThreadingHTTPServer", ServerFinto):
+            with self.assertRaises(_Fermo):
+                fase83_server.servi(sis, host="127.0.0.1", porta=0, host_key="hk",
+                                    admin_key="ak")
+        self.assertEqual(visti, [socket.SOMAXCONN],
+                         "coda d'ingresso di 5: un'ondata di richieste trova la porta chiusa")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1428,37 +1428,24 @@ class TestG10v6LaPaginaNasceConLaChiaveEUnRitentativo(unittest.TestCase):
         delle pagine) aspetta ATTESA_PAGINA_SECONDI; chiudere, rileggere e ogni altra chiamata
         restano a 15 s."""
         from unittest import mock
-        attese = []
-
-        class _Risposta:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_a):
-                return False
-
-            def read(self):
-                return b"{}"
-
-        def urlopen(req, timeout):
-            attese.append((req.full_url, req.get_method(), timeout))
-            return _Risposta()
-
+        # CARICO-3 (15/12): si guardava sostituendo `urllib.request.urlopen`; ora la domanda
+        # passa da una connessione riusata, e si guarda la connessione (stesso controllo:
+        # indirizzo, metodo e attesa di OGNI domanda).
         # Una copia FRESCA del modulo, letta dal file: 15 file di prove lasciano un finto al
         # posto di `ProviderStripe._fetch_reale` (2/12, giro delle prove vicine: qui arrivava il
         # finto e la lista restava vuota), e questa prova deve guardare quello vero.
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("_f85_copia_fresca", _f85.__file__)
-        copia = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(copia)
+        copia = _f85_fresco()
         vero = copia.ProviderStripe._fetch_reale
         url = _f85.STRIPE_URL
-        with mock.patch("urllib.request.urlopen", urlopen):
+        classe, aperte = _banco_connessioni()
+        with mock.patch("http.client.HTTPSConnection", classe):
             vero(url, b"a=1", {})
             vero(url + "/cs_1/expire", b"a=1", {})
             vero(url + "/cs_1", None, {})
             vero(url, None, {})
             vero("https://api.stripe.com/v1/refunds", b"a=1", {})
+        attese = [("https://" + c.host + percorso, metodo, attesa)
+                  for c in aperte for metodo, percorso, attesa in c.richieste]
         self.assertEqual(attese, [
             (url, "POST", _f85.ATTESA_PAGINA_SECONDI),
             (url + "/cs_1/expire", "POST", 15),
@@ -1482,6 +1469,450 @@ class TestG10v6LaPaginaNasceConLaChiaveEUnRitentativo(unittest.TestCase):
                              else p.crea_sessione_anticipo(ANT))
                 self.assertEqual(esito, self.PAGINA)
                 self.assertEqual(len(finto.chiamate), 1)
+
+
+def _f85_fresco():
+    """Una copia FRESCA di fase85, letta dal file: la sua riserva di connessioni e' vuota, e
+    nessun finto lasciato da altri file al posto di `_fetch_reale` (vedi la prova sopra)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_f85_copia_riserva", _f85.__file__)
+    copia = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(copia)
+    return copia
+
+
+class _RispostaFinta:
+    """Quel che serve di `http.client.HTTPResponse`, sia a `http.client` sia a `urlopen`."""
+
+    def __init__(self, stato=200, corpo=b"{}", chiude=False):
+        import http.client
+        self.status = self.code = stato
+        self.reason = self.msg = "finta"
+        self.headers = http.client.HTTPMessage()
+        self.will_close = chiude
+        self._corpo = corpo
+
+    def read(self, *_a):
+        corpo, self._corpo = self._corpo, b""
+        return corpo
+
+    def info(self):
+        return self.headers
+
+    def getcode(self):
+        return self.status
+
+    def getheader(self, _nome, predefinito=None):
+        return predefinito
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+
+def _banco_connessioni(guasti=None, risposte=None):
+    """Una `HTTPSConnection` finta. `guasti[(n_connessione, n_richiesta)]` = l'errore che
+    QUELLA richiesta su QUELLA connessione solleva mentre si MANDA; `("risposta", errore)` lo
+    solleva invece mentre si legge la risposta (`getresponse`, dove Stripe che ha chiuso una
+    connessione ferma si vede davvero); `risposte` = coda di `_RispostaFinta`.
+    Ogni connessione aperta finisce in `aperte`; due fili sulla stessa connessione = errore."""
+    guasti = dict(guasti or {})
+    risposte = list(risposte or [])
+    aperte = []
+
+    class ConnessioneFinta:
+        def __init__(self, host, port=None, timeout=None, context=None, **_kw):
+            self.host, self.timeout, self.context = host, timeout, context
+            self.n = len(aperte)
+            self.richieste = []
+            self.chiusa = False
+            self.sock = None
+            self.in_uso = False
+            aperte.append(self)
+
+        def set_debuglevel(self, _livello):
+            pass
+
+        def set_tunnel(self, *_a, **_kw):
+            pass
+
+        def request(self, metodo, percorso, body=None, headers=None, **_kw):
+            if self.in_uso:
+                raise AssertionError("due fili sulla stessa connessione")
+            if self.chiusa:
+                raise AssertionError("richiesta su una connessione gia' chiusa")
+            self.in_uso = True
+            self.richieste.append((metodo, percorso, self.timeout))
+            errore = guasti.pop((self.n, len(self.richieste) - 1), None)
+            if isinstance(errore, tuple):
+                self.errore_in_risposta = errore[1]
+            elif errore is not None:
+                self.in_uso = False
+                raise errore
+
+        def getresponse(self):
+            self.in_uso = False
+            errore, self.errore_in_risposta = getattr(self, "errore_in_risposta", None), None
+            if errore is not None:
+                raise errore
+            return risposte.pop(0) if risposte else _RispostaFinta()
+
+        def close(self):
+            self.chiusa = True
+
+    return ConnessioneFinta, aperte
+
+
+class TestCarico3LeConnessioniAStripeSiRiusano(unittest.TestCase):
+    """CARICO-3 (15/12, esame del carico da GitHub, giro 49495598111: 96 notifiche su 1071 oltre
+    i 10 s di Stripe; sul PC 404 su 426). Le pile del server prese ogni 5 s: 2664 fotografie su
+    circa 2800 fili fermi in `socket.create_connection`, cioe' ad APRIRE una connessione nuova
+    verso Stripe, perche' `urlopen` ne apre una a ogni domanda (una notifica ne fa 4-5). Come
+    la libreria ufficiale di Stripe (`RequestsClient`: una sessione che riusa le connessioni),
+    ma con la sola libreria standard, perche' l'immagine di produzione non installa niente."""
+
+    URL = "https://api.stripe.com/v1/payment_intents/pi_1"
+
+    def _giro(self, chiamate, **banco):
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni(**banco)
+        esiti = []
+        with mock.patch("http.client.HTTPSConnection", classe):
+            for url, corpo in chiamate:
+                try:
+                    esiti.append(copia.ProviderStripe._fetch_reale(url, corpo, {}))
+                except Exception as e:  # noqa: BLE001 - l'errore e' l'esito da guardare
+                    esiti.append(e)
+        return esiti, aperte
+
+    def test_tre_domande_di_fila_aprono_UNA_connessione(self):
+        esiti, aperte = self._giro([(self.URL, None)] * 3)
+        self.assertEqual(esiti, [{}, {}, {}])
+        self.assertEqual(len(aperte), 1, "una connessione nuova per ogni domanda a Stripe: "
+                         "sotto carico i fili restano fermi ad aprirle (CARICO-3)")
+        self.assertEqual(aperte[0].host, "api.stripe.com")
+        self.assertEqual(aperte[0].richieste, [("GET", "/v1/payment_intents/pi_1", 15)] * 3)
+
+    def test_la_connessione_verifica_il_certificato_di_stripe(self):
+        import ssl
+        _esiti, aperte = self._giro([(self.URL, None)])
+        contesto = aperte[0].context
+        self.assertIsInstance(contesto, ssl.SSLContext)
+        self.assertEqual(contesto.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(contesto.check_hostname)
+
+    def test_un_errore_di_stripe_resta_lo_stesso_errore_col_suo_codice(self):
+        """`_esito_sconosciuto` e la diagnostica leggono `code` e il corpo: 402 resta un
+        HTTPError 402 col corpo di Stripe, come con `urlopen`."""
+        import urllib.error
+        corpo = b'{"error": {"code": "card_declined"}}'
+        esiti, _aperte = self._giro([(self.URL, b"a=1")],
+                                    risposte=[_RispostaFinta(402, corpo)])
+        self.assertIsInstance(esiti[0], urllib.error.HTTPError)
+        self.assertEqual(esiti[0].code, 402)
+        self.assertEqual(esiti[0].read(), corpo)
+
+    def test_dopo_un_errore_di_stripe_la_connessione_si_riusa(self):
+        _esiti, aperte = self._giro([(self.URL, None)] * 2,
+                                    risposte=[_RispostaFinta(404, b"{}"), _RispostaFinta()])
+        self.assertEqual(len(aperte), 1)
+
+    def test_una_LETTURA_su_una_connessione_che_Stripe_ha_chiuso_si_rifa_UNA_volta(self):
+        """Stripe chiude da se' una connessione rimasta ferma: chi la riusa lo scopre leggendo
+        la risposta (`RemoteDisconnected`) o mandando (tubo rotto). Una LETTURA si rifa' una
+        volta su una connessione nuova: non muove soldi."""
+        import http.client
+        for guasto in (("risposta", http.client.RemoteDisconnected("chiusa mentre era ferma")),
+                       BrokenPipeError("tubo rotto")):
+            with self.subTest(guasto=guasto):
+                esiti, aperte = self._giro([(self.URL, None)] * 2, guasti={(0, 1): guasto})
+                self.assertEqual(esiti, [{}, {}])
+                self.assertEqual(len(aperte), 2)
+                self.assertTrue(aperte[0].chiusa,
+                                "la connessione guasta si chiude e non torna in riserva")
+                self.assertEqual(len(aperte[1].richieste), 1)
+
+    # carico-4 (15/12, /code-review della PR #399): le due prove qui sotto sono CAMBIATE. Prima
+    # una scrittura poteva andare su una connessione riusata, e una connessione ferma che Stripe
+    # aveva gia' chiuso rendeva «sconosciuto» un rimborso mai arrivato (con `urlopen`, una
+    # connessione nuova a ogni domanda, non poteva succedere); e un posto mai trovato, cioe'
+    # niente partito, era «sconosciuto» anche lui: un allarme sui soldi falso sotto carico.
+    def test_una_SCRITTURA_su_una_connessione_che_cade_NON_si_ripete_da_sola(self):
+        """Un pagamento o un rimborso ripetuto in automatico puo' partire due volte: l'esito
+        resta sconosciuto e decide chi chiama (`_esito_sconosciuto`), come con `urlopen`."""
+        import http.client
+        import urllib.error
+        for guasto, atteso in (
+                (("risposta", http.client.RemoteDisconnected("caduta")),
+                 http.client.RemoteDisconnected),
+                (BrokenPipeError("tubo rotto"), urllib.error.URLError)):
+            with self.subTest(guasto=guasto):
+                esiti, aperte = self._giro([(self.URL, None), (self.URL, b"a=1")],
+                                           guasti={(1, 0): guasto})
+                self.assertIsInstance(esiti[1], atteso)
+                self.assertEqual(len(aperte), 2, "nessuna seconda scrittura su un'altra "
+                                 "connessione")
+                self.assertEqual([len(c.richieste) for c in aperte], [1, 1])
+                self.assertTrue(aperte[1].chiusa)
+                self.assertTrue(_f85._esito_sconosciuto(esiti[1]))
+
+    def test_una_SCRITTURA_va_sempre_su_una_connessione_NUOVA(self):
+        """Una connessione ferma puo' essere gia' stata chiusa da Stripe: per una lettura si
+        rifa' (sopra), per una scrittura no. Quindi una scrittura non la usa mai: ne apre una
+        nuova come faceva `urlopen`, e le letture riusano quella rimasta in riserva."""
+        esiti, aperte = self._giro([(self.URL, None), (self.URL, b"a=1"), (self.URL, b"a=2"),
+                                    (self.URL, None)])
+        self.assertEqual(esiti, [{}, {}, {}, {}])
+        self.assertEqual([[r[0] for r in c.richieste] for c in aperte],
+                         [["GET", "GET"], ["POST"], ["POST"]])
+
+    def test_una_LETTURA_che_va_oltre_il_tempo_non_si_ripete(self):
+        """Il ritentativo e' solo per la connessione trovata chiusa: un'attesa scaduta non si
+        raddoppia (la notifica di Stripe aspetterebbe il doppio). Come con `urlopen`: scaduta
+        mentre si manda -> `URLError`, mentre si aspetta la risposta -> l'errore com'e'."""
+        import socket
+        import urllib.error
+        for guasto, atteso in ((socket.timeout("timed out"), urllib.error.URLError),
+                               (("risposta", socket.timeout("timed out")), socket.timeout)):
+            with self.subTest(guasto=guasto):
+                esiti, aperte = self._giro([(self.URL, None)] * 2, guasti={(0, 1): guasto})
+                self.assertIsInstance(esiti[1], atteso)
+                self.assertEqual(len(aperte), 1)
+                self.assertTrue(aperte[0].chiusa)
+
+    def test_una_connessione_appena_aperta_che_cade_non_si_ritenta(self):
+        """Una connessione NUOVA che cade non e' «una connessione vecchia chiusa da Stripe»: e'
+        la rete giu', e si dice subito, come con `urlopen` (`URLError` col motivo dentro)."""
+        import http.client
+        import urllib.error
+        esiti, aperte = self._giro(
+            [(self.URL, None)],
+            guasti={(0, 0): http.client.RemoteDisconnected("caduta subito")})
+        self.assertIsInstance(esiti[0], urllib.error.URLError)
+        self.assertIsInstance(esiti[0].reason, http.client.RemoteDisconnected)
+        self.assertEqual(len(aperte), 1)
+        self.assertTrue(aperte[0].chiusa)
+
+    def test_una_risposta_che_chiude_non_rimette_la_connessione_in_riserva(self):
+        _esiti, aperte = self._giro([(self.URL, None)] * 2,
+                                    risposte=[_RispostaFinta(chiude=True), _RispostaFinta()])
+        self.assertEqual(len(aperte), 2)
+        self.assertTrue(aperte[0].chiusa)
+
+    def test_una_connessione_ferma_troppo_a_lungo_non_si_riusa(self):
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        adesso = [1000.0]
+        with mock.patch("http.client.HTTPSConnection", classe), \
+                mock.patch("time.monotonic", lambda: adesso[0]):
+            copia.ProviderStripe._fetch_reale(self.URL, None, {})
+            adesso[0] += copia._RISERVA_FERMA_S - 1
+            copia.ProviderStripe._fetch_reale(self.URL, None, {})
+            self.assertEqual(len(aperte), 1, "entro il limite si riusa")
+            adesso[0] += copia._RISERVA_FERMA_S + 1
+            copia.ProviderStripe._fetch_reale(self.URL, None, {})
+        self.assertEqual(len(aperte), 2)
+        self.assertTrue(aperte[0].chiusa)
+        self.assertLessEqual(copia._RISERVA_FERMA_S, 30,
+                             "Stripe chiude da se' le connessioni ferme: si buttano prima")
+
+    def test_venti_fili_insieme_mai_due_sulla_stessa_connessione(self):
+        import threading
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        errori = []
+        via = threading.Barrier(20)
+
+        def filo():
+            try:
+                via.wait()
+                for _ in range(5):
+                    copia.ProviderStripe._fetch_reale(self.URL, None, {})
+            except Exception as e:  # noqa: BLE001 - raccolto e guardato sotto
+                errori.append(e)
+        with mock.patch("http.client.HTTPSConnection", classe):
+            fili = [threading.Thread(target=filo) for _ in range(20)]
+            for f in fili:
+                f.start()
+            for f in fili:
+                f.join(30)
+        self.assertEqual(errori, [])
+        self.assertEqual(sum(len(c.richieste) for c in aperte), 100)
+        self.assertLessEqual(len(copia._RISERVA_STRIPE), copia._RISERVA_MAX)
+
+    def test_mai_piu_di_RISERVA_MAX_connessioni_insieme_gli_altri_aspettano(self):
+        """Esame del carico sul PC dopo la riserva (15/12): fino a 100 domande a Stripe aperte
+        insieme, tutte ferme ad APRIRE connessioni. Con il tetto chi arriva dopo aspetta una
+        connessione libera (come la riserva «a blocco» di urllib3) invece di aprirne un'altra."""
+        import threading
+        import time as _t
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        lento = classe.getresponse
+
+        def getresponse_lenta(conn):
+            _t.sleep(0.02)
+            return lento(conn)
+        classe.getresponse = getresponse_lenta
+        errori = []
+        via = threading.Barrier(copia._RISERVA_MAX + 14)
+
+        def filo():
+            try:
+                via.wait()
+                copia.ProviderStripe._fetch_reale(self.URL, None, {})
+            except Exception as e:  # noqa: BLE001 - raccolto e guardato sotto
+                errori.append(e)
+        with mock.patch("http.client.HTTPSConnection", classe):
+            fili = [threading.Thread(target=filo) for _ in range(copia._RISERVA_MAX + 14)]
+            for f in fili:
+                f.start()
+            for f in fili:
+                f.join(30)
+        self.assertEqual(errori, [])
+        self.assertLessEqual(len(aperte), copia._RISERVA_MAX,
+                             "piu' connessioni aperte del tetto: sotto carico si torna a "
+                             "restare fermi ad aprirle")
+
+    def test_un_rifiuto_4xx_senza_corpo_resta_un_rifiuto_certo(self):
+        """`non_partita` si legge fra gli attributi dell'errore e basta: un `HTTPError` senza
+        corpo gira le domande sconosciute al file che non ha (Python 3.9: KeyError 'file'), e
+        il `try` di `_esito_sconosciuto` lo trasformava in «sconosciuto»."""
+        import urllib.error
+        from fase101_stripe_connect import ProviderConnect
+        rifiuto = urllib.error.HTTPError("https://api.stripe.com/v1/x", 404, "x", {}, None)
+        self.assertFalse(_f85._esito_sconosciuto(rifiuto))
+        self.assertFalse(_f85._esito_sconosciuto(_f85._non_partita("prova")))
+        self.assertTrue(_f85._esito_sconosciuto(urllib.error.URLError("rete giu'")))
+
+        def risponde_404(_url, _headers):
+            raise urllib.error.HTTPError("https://api.stripe.com/v1/transfers", 404, "x", {},
+                                         None)
+        p = ProviderConnect("sk", fetch=lambda *_a: {})
+        p._fetch_get = risponde_404
+        r = p.bonifico_di("acct_1", "R")
+        self.assertFalse(r["ok"])
+        self.assertNotIn("non_risponde", r, "un 404 e' Stripe che risponde: %r" % (r,))
+
+    def test_l_attesa_di_un_posto_si_conta_DENTRO_l_attesa_della_domanda(self):
+        """Il posto aspettato si toglie dal tempo della domanda: due tentativi di una pagina di
+        pagamento stanno nei 30 s di nginx anche col tetto pieno. Se dopo il posto resta meno di
+        un secondo, non si parte affatto (e si sa: niente e' partito)."""
+        from unittest import mock
+        copia = _f85_fresco()
+        for aspettato, timeout_atteso in ((9.0, 6.0), (14.5, None)):
+            with self.subTest(aspettato=aspettato):
+                classe, aperte = _banco_connessioni()
+                adesso = [1000.0]
+
+                def prendi(blocking=True, timeout=None, aspettato=aspettato, adesso=adesso):
+                    if not blocking:
+                        return False                    # tutti i posti presi: si aspetta
+                    adesso[0] += aspettato
+                    return True
+                with mock.patch("http.client.HTTPSConnection", classe), \
+                        mock.patch("time.monotonic", lambda adesso=adesso: adesso[0]), \
+                        mock.patch.object(copia._RISERVA_POSTI, "acquire", prendi), \
+                        mock.patch.object(copia._RISERVA_POSTI, "release") as resa:
+                    try:
+                        esito = copia.ProviderStripe._fetch_reale(self.URL, None, {})
+                    except Exception as e:  # noqa: BLE001 - l'errore e' l'esito da guardare
+                        esito = e
+                resa.assert_called_once()
+                if timeout_atteso is None:
+                    self.assertFalse(_f85._esito_sconosciuto(esito), esito)
+                    self.assertEqual(aperte, [])
+                else:
+                    self.assertEqual(esito, {})
+                    self.assertEqual(aperte[0].richieste[0][2], timeout_atteso)
+
+    def test_chi_aspetta_un_posto_oltre_l_attesa_ha_un_errore_di_rete(self):
+        """Il tetto non deve diventare un'attesa senza fine: oltre l'attesa della domanda si
+        smette, con un errore di rete che dice che NIENTE e' partito verso Stripe: per
+        `_esito_sconosciuto` e' un esito certo, non un allarme sui soldi."""
+        import urllib.error
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        with mock.patch("http.client.HTTPSConnection", classe), \
+                mock.patch.object(copia._RISERVA_POSTI, "acquire",
+                                  return_value=False) as presa, \
+                mock.patch.object(copia._RISERVA_POSTI, "release") as resa:
+            with self.assertRaises(urllib.error.URLError) as preso:
+                copia.ProviderStripe._fetch_reale(self.URL, None, {})
+        self.assertEqual(presa.call_args.kwargs.get("timeout"), 15,
+                         "si aspetta un posto quanto la domanda, non per sempre")
+        resa.assert_not_called()
+        self.assertEqual(aperte, [], "senza posto non si apre niente verso Stripe")
+        self.assertFalse(_f85._esito_sconosciuto(preso.exception))
+        self.assertFalse(copia._esito_sconosciuto(preso.exception))
+        # e il tetto e' davvero `_RISERVA_MAX` posti
+        posti = 0
+        while copia._RISERVA_POSTI.acquire(blocking=False):
+            posti += 1
+        self.assertEqual(posti, copia._RISERVA_MAX)
+
+    # carico-4 (15/12, job caselle della CI 49529504633): tre confini che la mutazione trovava
+    # senza sorveglianza (fase85 righe 94, 958, 982 a 6c2c7b7). Ognuna vista ROSSA col mutante.
+    def test_una_connessione_ferma_ESATTAMENTE_il_limite_non_si_riusa_piu(self):
+        """Il limite e' «ferma da `_RISERVA_FERMA_S` secondi o piu'»: al secondo esatto Stripe
+        puo' averla gia' chiusa, e si butta (mutante `>=` -> `>`)."""
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        adesso = [1000.0]
+        with mock.patch("http.client.HTTPSConnection", classe), \
+                mock.patch("time.monotonic", lambda: adesso[0]):
+            copia.ProviderStripe._fetch_reale(self.URL, None, {})
+            adesso[0] += copia._RISERVA_FERMA_S
+            copia.ProviderStripe._fetch_reale(self.URL, None, {})
+        self.assertEqual(len(aperte), 2, "ferma da esattamente il limite e riusata")
+        self.assertTrue(aperte[0].chiusa)
+
+    def test_con_UN_secondo_esatto_rimasto_dopo_il_posto_si_parte(self):
+        """Il confine di «troppo tardi» e' MENO di un secondo: con un secondo esatto la domanda
+        parte, con quel secondo come attesa (mutante `< 1` -> `<= 1`)."""
+        from unittest import mock
+        copia = _f85_fresco()
+        classe, aperte = _banco_connessioni()
+        adesso = [1000.0]
+
+        def prendi(blocking=True, timeout=None):
+            if not blocking:
+                return False                            # tutti i posti presi: si aspetta
+            adesso[0] += timeout - 1                    # resta un secondo esatto
+            return True
+        with mock.patch("http.client.HTTPSConnection", classe), \
+                mock.patch("time.monotonic", lambda: adesso[0]), \
+                mock.patch.object(copia._RISERVA_POSTI, "acquire", prendi), \
+                mock.patch.object(copia._RISERVA_POSTI, "release"):
+            esito = copia.ProviderStripe._fetch_reale(self.URL, None, {})
+        self.assertEqual(esito, {})
+        self.assertEqual(aperte[0].richieste, [("GET", "/v1/payment_intents/pi_1", 1.0)])
+
+    def test_una_LETTURA_rifatta_che_cade_di_nuovo_NON_si_rifa_una_terza_volta(self):
+        """Il secondo tentativo va su una connessione NUOVA: se cade anche quella e' la rete
+        giu', non una connessione vecchia chiusa da Stripe, e l'errore torna a chi chiama.
+        Mutante (riga 982): la connessione nuova presa per «riusata» -> terzo tentativo, e
+        con la rete giu' tentativi senza fine."""
+        import http.client
+        esiti, aperte = self._giro(
+            [(self.URL, None)] * 2,
+            guasti={(0, 1): ("risposta", http.client.RemoteDisconnected("ferma, chiusa")),
+                    (1, 0): ("risposta", http.client.RemoteDisconnected("di nuovo"))})
+        self.assertEqual(esiti[0], {})
+        self.assertIsInstance(esiti[1], http.client.RemoteDisconnected)
+        self.assertEqual(len(aperte), 2, "un terzo tentativo su un'altra connessione")
+        self.assertTrue(aperte[1].chiusa)
 
 
 if __name__ == "__main__":
