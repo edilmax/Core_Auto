@@ -12372,6 +12372,32 @@ class TestPR314PezzoDueLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
         righe = [m for m in b.sys.finanza.movimenti(rif) if m["tipo"] == "rimborso"]
         self.assertEqual([m["valuta"] for m in righe], ["USD"], righe)
 
+    # ── 15/12: un rimborso che NON e' partito non si dice «da restituire A MANO» ─────────
+    def test_il_rimborso_admin_non_partito_si_riprova_dalla_lista(self):
+        """Nessuna connessione libera verso Stripe (fase85 `_non_partita`): niente e' uscito, e
+        la riga resta nella lista dei rimborsi dovuti, da cui si ripreme. «A MANO» mandava a
+        restituire dalla Dashboard; resta solo per il rifiuto vero di Stripe."""
+        for non_partito, atteso in ((True, "rimborsi dovuti"), (False, "A MANO")):
+            with self.subTest(non_partito=non_partito):
+                b = self._banco_di(_tarm.TestIlRimborsoARRIVADavveroAllOspite)
+                rif, idem = b._prenota_e_paga("2026-09-14", "2026-09-16")
+                esito = {"ok": False, "id": "", "sconosciuto": False, "non_partito": non_partito,
+                         "motivo": "URLError: nessuna connessione libera: niente e' partito"}
+                with mock.patch.object(b.sys.stripe, "rimborsa", return_value=esito):
+                    s, res = b.g("POST", "/api/admin/rimborso",
+                                 {"alloggio_id": "casa", "check_in": "2026-09-14",
+                                  "check_out": "2026-09-16", "idem_key": idem},
+                                 {"X-Admin-Key": "ak"})
+                self.assertEqual(s, 200, res)
+                self.assertIn(atteso, res["rimborso_stripe"], res)
+                self.assertIn("soldi_restituiti", res["passi_falliti"], res)
+                if non_partito:
+                    self.assertNotIn("A MANO", res["rimborso_stripe"], res)
+                    _s, lista = b.g("GET", "/api/admin/rimborsi_dovuti", None,
+                                    {"X-Admin-Key": "ak"})
+                    self.assertIn(rif, [x.get("riferimento") for x in lista.get("rimborsi", [])],
+                                  "la riga da cui si riprova non c'e': %r" % (lista,))
+
     # ── VA6 e SF1: la riga del bonifico dell'host che manca grida, quella scritta tace ──
     def test_VA6_la_riga_del_bonifico_grida_solo_quando_non_e_scritta(self):
         for esito, grida in ((False, True), (True, False), (None, False)):

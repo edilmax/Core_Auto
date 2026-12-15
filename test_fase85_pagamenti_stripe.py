@@ -263,6 +263,22 @@ class TestIBuchiDelGiudice(unittest.TestCase):
             "pi_1", 2500, "k")
         self.assertEqual((esito["ok"], esito.get("sconosciuto")), (False, False), esito)
 
+    def test_rimborsa_dice_non_partito_solo_se_la_domanda_non_e_uscita(self):
+        """15/12: con `_non_partita` niente e' uscito e il pannello fa riprovare; con un errore
+        di rete qualunque la domanda puo' essere partita, quindi `non_partito` resta False."""
+        import urllib.error
+        for errore, atteso in ((_f85._non_partita("nessuna connessione libera"), True),
+                               (urllib.error.URLError("rete giu'"), False)):
+            with self.subTest(atteso=atteso):
+                p = _p(FetchFinto({}))
+
+                def esplode(*_a, _e=errore):
+                    raise _e
+                p._fetch = esplode
+                esito = p.rimborsa("pi_1", 2500, "k")
+                self.assertIs(esito["ok"], False, esito)
+                self.assertIs(esito.get("non_partito", False), atteso, esito)
+
     def test_riga199_215_rimborsi_di_conta_solo_i_rimborsi_VIVI_e_distingue_non_lo_so_da_zero(self):
         f = FetchFinto({RIMBORSI_URL: {"data": [
             {"id": "re_a", "status": "succeeded", "amount": 700},
