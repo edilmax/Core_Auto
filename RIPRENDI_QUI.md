@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 966ee83
+CONSEGNE AGGIORNATE A: 4ff516e
+
+- 🟢 15/12 mattina (chat ef6439ab): PR #395 UNITA (c91c7ef, giro 49438291518 tutto verde: mutazione 76 provati 76 uccisi, caselle 33 su 33, CodeQL «No new alerts») e IN PRODUZIONE col D17 (prima/scambio/dopo USCITA 0, dentro il contenitore c91c7ef, sonde 200/401/403, giudice del sito 190 controlli 0 violazioni; ZAP a mano 49466594127 verde). Il ramo della rete riallineato a c91c7ef (unione 4ff516e, conflitti solo qui, nessuna perdita; cricchetto `scheda.py --cricchetto origin/master --riesegui` 33 su 33). Dopo la rete: il ramo `bombe-anno-fiscale-20261215` (wt_anno: l'anno dei soldi e' quello italiano anche in fase83 `_dac7_payout_bloccato`, bomba del 15/12), poi il carico.
 
 - ⛔ PR #395 (f2+f3+f4) giro 49398405602: job `caselle` ROSSO, letto dal registro del job: NON un guasto, 11 caselle del blocco 1 SCADUTE perche' la PR cambia `fase177_financial_controller` e `fase85_pagamenti_stripe` («si rimisurano NELLA STESSA PR»). DECISO (Claude, D12): si rimisurano ORA nel ramo di #395 (wt_f4), non alla fine: carico tocca solo fase83 (+ collaudi e prove) e rete solo collaudi, quindi non dovrebbero farle riscadere (da rileggere sul loro giro). Comandi letti dal job: `python collaudi/esame_money_float.py --scrivi`, `esame_mypy.py --scrivi`, `esame_percorso_ruoli.py --casella coerenza --scrivi`, `esame_rimborso_scritto.py --scrivi`, `esame_soldi.py --scrivi`, `esame_tla.py --scrivi`, `esame_webhook.py --scrivi`; ⛔ PRIMA `python collaudi/scheda.py --cricchetto origin/master --riesegui` (memoria: «prima delle suite»), giri lunghi staccati dal tool PowerShell, un commit col json delle caselle, poi giro della PR letto INTERO.
 
