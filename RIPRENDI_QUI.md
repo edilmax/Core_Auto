@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 33bead1
+CONSEGNE AGGIORNATE A: 7618b9c
+
+- 🧬 15/12 notte, PR #395: il giro 49402408285 (su 7618b9c, caselle rimisurate) ha il job `caselle` ROSSO alla MUTAZIONE sulle righe cambiate (76 provati, 70 uccisi, 6 SOPRAVVISSUTI in fase83_server.py: freno 3 `tornato_host > 0`, `tid` del grido «NON PRESO IN CARICO», `scritto = False` e `ripagato = False` negli except, le due `and` della condizione del ripagamento nel giro orario). Il codice del server NON cambia: 5 prove nuove (1 in test_admin_rimborso_money, 4 in TestF2 di test_fase83_server), viste ROSSE coi 6 guasti messi con l'editor e VERDI dopo, impronta sha256 di fase83_server.py identica prima e dopo (88228F35...). Si rilancia la CI e si legge intera.
 
 - 🔁 14/12 notte, f2+f3+f4 IN UNA SOLA PR (ordine del fondatore in questa finestra). Il ramo `soldi-f4-riconcilia-a-mano-20261213` (wt_f4) contiene gia' f2 (29a34ad), f3 (8fe245d) e f3b (d1cd94e, `merge-base --is-ancestor` misurato); l'unione di e459981 lasciata aperta in wt_f2 e' superata (le sue righe vengono da master) e quel worktree non si usa piu'. Unito master due volte: 3b4c2e3 (f6a460d) e questa (086ef76, PR #394 bombeci). Prove sul PC dopo la prima unione: test_fase83_server + test_riconciliazione + test_pipeline_ci Ran 1503 OK. SEGRETO NUOVO su GitHub, con l'ok del fondatore in questa finestra («Se puoi farlo tu su GitHub, fallo»): `STRIPE_TEST_SECRET_KEY` = la chiave di PROVA di Stripe, letta da `Desktop\TXT_VECCHI\stripe.com prova.txt` senza stamparla (controllato: 1 sola `sk_test_`, 0 `sk_live_`, 0 `rk_live_`), messa con `gh secret set` dallo standard input; serve a CARICO-2 (esame di carico da un centro dati). Il fondatore: le chiavi si possono cambiare dalla dashboard Stripe; se cambia quella di prova, va rimessa anche su GitHub. PR #394 (bombeci) UNITA: master 086ef76, giro della PR intero success (16 job + gate), giro push di f6a460d success; VPS `git pull --ff-only` -> 086ef76, sonde 200/401/403; primo giro a mano di `bombe.yml` partito (49396818760) per misurare la durata.
 
@@ -6937,7 +6939,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8801 test
+SUITE ATTUALE: Ran 8806 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

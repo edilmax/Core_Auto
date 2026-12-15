@@ -2413,6 +2413,25 @@ class TestLaListaDeiRimborsiDovuti(unittest.TestCase):
                       % (riga,))
         self.assertFalse(riga.get("bottone"), riga)
 
+    def test_f3_un_PAGATO_senza_niente_nel_libro_ferma_ancora(self):
+        """Mutazione della #395 (riga `tornato_host > 0` del freno 3): l'eccezione di (f3) vale
+        solo se il libro ha il RITORNO. Un 'pagato' che il libro non conosce (bonifico pagato
+        prima della voce 175, o partenza non scritta) non ha niente di tornato: l'host ha i soldi,
+        e rimborsare l'ospite e' il doppio esborso. Con `>= 0` passava."""
+        rif, _ = self._cancella_da_ospite("2026-09-21", "2026-09-23", "pi_f3_pl")
+        pagato = int(self._riga(self._lista(), rif)["pagato_cents"])
+        self.assertTrue(self.sys.payout.imposta_importo(rif, pagato), "setup")
+        self.assertTrue(self.sys.payout.aggiorna_stato(rif, "in_transito"), "setup")
+        self.assertTrue(self.sys.payout.aggiorna_stato(rif, "pagato"), "setup")
+        self.assertEqual([], [m for m in self.sys.finanza.movimenti(rif)
+                              if m.get("tipo") in ("payout_host", "bonifico_tornato")],
+                         "PREMESSA: il libro non ha ne' la partenza ne' il ritorno")
+        with self._con_la_garanzia_rilasciata(rif, pagato):
+            riga = self._riga(self._lista(), rif)
+        self.assertIn("payout_gia_pagato", riga.get("manca") or [],
+                      "HOST PAGATO (registro) E PULSANTE DELL'OSPITE ACCESO: %r" % (riga,))
+        self.assertFalse(riga.get("bottone"), riga)
+
     def test_f3_un_IN_TRANSITO_tornato_tutto_ferma_ancora(self):
         # dopo lo storno 'in_transito' vuol dire che una persona lo sta ripagando a mano (f2), o
         # che l'avviso non e' riuscito a fermarlo: nel dubbio l'ospite aspetta, decide una persona

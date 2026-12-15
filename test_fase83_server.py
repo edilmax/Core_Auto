@@ -19051,6 +19051,20 @@ class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
         self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
         self.assertEqual(self._payout_host(rif), [netto])
 
+    def test_il_grido_del_rifiuto_nomina_il_bonifico_tornato(self):
+        """Mutazione della #395 (`tid`): il grido «NON PRESO IN CARICO» dice QUALE bonifico e'
+        tornato indietro; con `and` al posto di `or` diceva «» e la persona che decide non sa
+        quale cercare su Stripe (ferrea 9: l'osservabile debole e' un difetto)."""
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        with self._stornato_su_stripe(tr, netto), \
+                self.assertLogs("core_auto.server", "ERROR") as log:
+            s, c = self._premo(rif, _LaBancaDellOspite({"ok": True, "contestato": True,
+                                                        "motivo": ""}))
+        self.assertEqual((s, c.get("errore")), (409, "contestazione_banca"), c)
+        self.assertTrue(any("NON PRESO IN CARICO" in r and str(tr["id"]) in r
+                            for r in log.output), log.output)
+
     def _tornato_e_premuto(self, banca=None, altri=()):
         """Bonifico partito, stornato tutto (il libro lo scrive, (f)), e «Lo pago io a mano»."""
         rif, netto, tr = self._partito()
@@ -19134,6 +19148,32 @@ class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
                                    "payout": ""})
         self.assertTrue(any("DOPPIO" in x for x in gridi), gridi)
 
+    def test_dopo_il_ripagamento_un_libro_illeggibile_grida_come_prima(self):
+        """Mutazione della #395 (`ripagato = False` nell'except): se il libro non si legge non si
+        sa se e' il ripagamento, e si grida come prima (un falso allarme costa meno di uno muto)."""
+        _rif, _netto, tr, s, c = self._tornato_e_premuto()
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        with mock.patch.object(self.sis.finanza, "movimenti",
+                               side_effect=RuntimeError("database is locked")):
+            gridi = self._giro_orario({"stato": "stornato", "motivo": "x", "bonifico": tr["id"],
+                                       "payout": ""})
+        self.assertTrue(any("STORNATO" in x for x in gridi), gridi)
+
+    def test_il_ripagamento_tace_solo_su_un_bonifico_preso_a_mano(self):
+        """Mutazione della #395 (le due `and` della condizione): il silenzio vale solo per la riga
+        presa A MANO. Una riga che paga Stripe, con lo stesso bonifico tornato indietro, grida
+        anche se il libro ha un ripagamento di quel bonifico."""
+        _rif, _netto, tr, s, c = self._tornato_e_premuto()
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        vero = self.sis.payout.tutti
+
+        def _senza_a_mano(*a, **k):
+            return [dict(r, a_mano=False) for r in vero(*a, **k)]
+        with mock.patch.object(self.sis.payout, "tutti", side_effect=_senza_a_mano):
+            gridi = self._giro_orario({"stato": "stornato", "motivo": "x", "bonifico": tr["id"],
+                                       "payout": ""})
+        self.assertTrue(any("STORNATO" in x for x in gridi), gridi)
+
     def _confronto_bonifici(self, balance):
         """La riconciliazione notturna (fase182) sul libro VERO di questo banco, con uno Stripe
         finto che ha solo le righe di saldo date."""
@@ -19196,6 +19236,33 @@ class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
                 mock.patch.object(self.sis.finanza, "movimento",
                                   side_effect=_non_scrive_il_ripagamento),))
         self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        self.assertTrue(any("libro_non_scritto" in r for r in log.output), log.output)
+
+    def test_un_libro_illeggibile_dopo_il_ripagamento_si_dice(self):
+        """Mutazione della #395 (`scritto = False` nell'except): il libro ha scritto, ma rileggerlo
+        fallisce. Non si sa se il secondo bonifico c'e': si grida, come quando manca."""
+        rif, netto, tr = self._partito()
+        self.assertEqual(self._storno(tr, netto)[0], 200)
+        vero_scrivi, vero_leggi = self.sis.finanza.movimento, self.sis.finanza.movimenti
+        scritti = []
+
+        def _scrive(**k):
+            esito = vero_scrivi(**k)
+            if str(k.get("evento_id") or "").startswith("payout_host:%s:dopo_lo_storno:" % rif):
+                scritti.append(esito)
+            return esito
+
+        def _legge(*a, **k):
+            if scritti:
+                raise RuntimeError("database is locked")
+            return vero_leggi(*a, **k)
+        with self._stornato_su_stripe(tr, netto), \
+                self.assertLogs("core_auto.server", "ERROR") as log:
+            s, c = self._premo(rif, _LaBancaDellOspite(dict(self._LIBERA)), altri=(
+                mock.patch.object(self.sis.finanza, "movimento", side_effect=_scrive),
+                mock.patch.object(self.sis.finanza, "movimenti", side_effect=_legge)))
+        self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
+        self.assertEqual(len(scritti), 1, "PREMESSA: il libro ha scritto il ripagamento")
         self.assertTrue(any("libro_non_scritto" in r for r in log.output), log.output)
 
     def test_uno_storno_tardivo_ferma_un_a_mano_che_non_e_il_ripagamento(self):
