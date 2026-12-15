@@ -435,6 +435,9 @@ FUORI_CI = {
     "python collaudi/esame_rimborsi.py --scrivi":
         "il suo E2E rimborsa su Stripe di PROVA: la chiave sta sul computer del fondatore, non in "
         "CI (PR #264: rifatta in CI senza chiave era ROSSA «E2E ... non eseguito»)",
+    "python collaudi/esame_rete.py --scrivi":
+        "guasta la rete verso Stripe di PROVA con Toxiproxy per Windows: chiave ed eseguibile "
+        "stanno sul computer del fondatore, non in CI (in CI gira solo la sua guardia)",
     "python collaudi/esame_produzione.py --scrivi":
         "legge gli invarianti sulla macchina di PRODUZIONE (ssh)",
     "python collaudi/esame_produzione.py --casella ogni-ora --scrivi":
