@@ -4194,7 +4194,7 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: 033cbbd
+CONSEGNE AGGIORNATE A: 6802f2a
 
 - 🔵 15/12 (chat ef6439ab), CARICO-2, IL CARICO SI MISURA DA UN CENTRO DATI: giro nuovo `.github/workflows/carico.yml` (solo a mano, solo lettura, chiave di PROVA dal segreto `STRIPE_TEST_SECRET_KEY` come file, Locust 2.48.0 separato) e `esame_carico.LOCUST` da `CARICO_LOCUST`. Guardia `TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA` vista ROSSA 4 su 4 prima, verde dopo; test_pipeline_ci 615 (l'unico rosso era questo conteggio, ora 8821). Ramo riallineato a master c91c7ef (4edd959). ORDINE: si unisce DOPO la rete (#396) e l'anno fiscale (#397), riallineando ancora; poi D17 (tocca fase83, CARICO-1); poi `gh workflow run carico.yml --ref master` e si legge l'esame: se le notifiche restano oltre 10 s anche da li', CARICO-2 e' nel nostro codice (linee verso Stripe nuove a ogni domanda) e si ripara; se tornano sotto, era la rete di casa e la casella si scrive con una PR.
 
