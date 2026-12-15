@@ -17529,7 +17529,16 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
         def log_message(self, *a):
             pass
 
-    srv = ThreadingHTTPServer((host, porta), Handler)
+    # CARICO-3 (15/12): la coda d'ingresso. `socketserver.TCPServer` la tiene a 5 e ogni
+    # richiesta (HTTP/1.0, anche da nginx) e' una connessione nuova: sotto carico i preventivi
+    # trovavano la porta chiusa (esame del carico, giro 49504347104). Come Python dalla 3.15:
+    # il massimo del sistema. Guardia: `TestCarico3IlServerNonRifiutaLeConnessioniInFila`.
+    import socket as _socket
+
+    class _ServerHTTP(ThreadingHTTPServer):
+        request_queue_size = _socket.SOMAXCONN
+
+    srv = _ServerHTTP((host, porta), Handler)
     logger.info("BookinVIP server su http://%s:%d", host, porta)
 
     # auto-rilascio escrow: ogni ora sblocca le garanzie con finestra post check-in scaduta

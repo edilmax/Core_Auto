@@ -74,5 +74,6 @@ jobs:
             /tmp/esame_carico_*/pile.txt
             /tmp/esame_carico_*/locust_stats.csv
             /tmp/esame_carico_*/locust_stats_history.csv
+            /tmp/esame_carico_*/locust_failures.csv
           retention-days: 7
           if-no-files-found: warn
