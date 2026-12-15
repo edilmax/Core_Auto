@@ -14725,6 +14725,484 @@ class TestLEsameDegliOrologiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             self.assertTrue(letture, "%s dichiara CONTROLLER_HOST_VERI ma non lo usa" % nome)
 
 
+class TestLEsameDellaReteNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_rete.py` (14/12), l'attrezzo che scrive la casella del
+    blocco dei soldi «con la rete verso Stripe rallentata, tagliata o interrotta a meta' risposta
+    (Toxiproxy ...)».
+
+    Quell'esame guasta la rete verso lo Stripe di PROVA e muove denaro di prova: qui NON si tocca
+    la rete. Si pretende che il giudizio dica verde solo con TUTTI i rami interi, che senza chiave,
+    con un Toxiproxy che non e' quello pubblicato, con un proxy nell'ambiente, col guasto dentro o
+    su un ramo solo NON scriva mai, che la deviazione tocchi SOLO api.stripe.com:443 e si tolga, e
+    che la rilettura misurata resti quella di produzione.
+    """
+
+    def _esame(self):
+        return self._carica("esame_rete.py", "_esame_rete_sotto_guardia")
+
+    def test_IL_GIUDIZIO_DICE_VERDE_SOLO_CON_TUTTI_I_RAMI_INTERI(self):
+        esame = self._esame()
+        self.assertEqual(set(esame.RAMI), {"cavo", "lenta", "appesa", "tagliata", "meta_risposta",
+                                           "pagina", "rimborso"},
+                         "un ramo tolto dall'elenco smette di essere misurato in silenzio")
+        verde, motivi, den = esame.giudica(esame.passi_finti())
+        self.assertTrue(verde, motivi)
+        self.assertEqual(den, 3 * len(esame.RAMI))
+        for ramo in esame.RAMI:
+            for nome, passi in (("rosso in %s" % ramo, esame.passi_finti(rossi=(ramo,))),
+                                ("%s mancante" % ramo, esame.passi_finti(senza=(ramo,)))):
+                verde, motivi, _d = esame.giudica(passi)
+                self.assertFalse(verde, "con «%s» il giudizio ha detto VERDE" % nome)
+                self.assertTrue(motivi, "con «%s» il rosso e' MUTO" % nome)
+        for nome, passi in (("niente", []),
+                            ("un passo fuori dai rami", esame.passi_finti() + [("altro", "x", True, "")]),
+                            ("un NON ESEGUITO", esame.passi_finti()
+                             + [("rimborso", "NON ESEGUITO — premessa", False, "")])):
+            self.assertFalse(esame.giudica(passi)[0], "con «%s» il giudizio ha detto VERDE" % nome)
+
+    def test_COL_GUASTO_O_SU_UN_RAMO_SOLO_NON_SCRIVE_MAI(self):
+        esame = self._esame()
+        vera_registra = esame.scheda.registra
+        scritture = []
+        try:
+            esame.scheda.registra = lambda *a, **k: scritture.append((a, k))
+            self.assertEqual(esame.main(["--con-guasto", "--scrivi"]), 2)
+            self.assertEqual(esame.main(["--ramo", "appesa", "--scrivi"]), 2)
+            self.assertEqual(esame.main(["--ramo", "ramo_che_non_esiste"]), 2)
+            self.assertEqual(scritture, [])
+        finally:
+            esame.scheda.registra = vera_registra
+
+    def test_SENZA_CHIAVE_O_CON_UN_TOXIPROXY_NON_PUBBLICATO_SI_FERMA_PRIMA_DELLA_RETE(self):
+        esame = self._esame()
+        vera_registra = esame.scheda.registra
+        vero_file, vero_server = esame.FILE_CHIAVE, esame.SERVER_TOXI
+        scritture = []
+        try:
+            esame.scheda.registra = lambda *a, **k: scritture.append((a, k))
+            esame.FILE_CHIAVE = os.path.join(self.RADICE, "collaudi", "chiave_che_non_esiste.txt")
+            self.assertEqual(esame.main(["--scrivi"]), 2)
+            self.assertEqual(scritture, [])
+            for server in (os.path.join(QUI, "test_pipeline_ci.py"),       # esiste, impronta diversa
+                           os.path.join(QUI, "toxiproxy_che_non_esiste.exe")):
+                esame.SERVER_TOXI = server
+                righe = esame.precondizioni()[1]
+                toxi = [ok for nome, ok, _m in righe if "Toxiproxy" in nome and "impronta" in nome]
+                self.assertEqual(toxi, [False], "con %s la precondizione di Toxiproxy non e' rossa"
+                                 % os.path.basename(server))
+        finally:
+            esame.FILE_CHIAVE, esame.SERVER_TOXI = vero_file, vero_server
+            esame.scheda.registra = vera_registra
+
+    def test_UN_PROXY_NELL_AMBIENTE_FERMA_L_ESAME(self):
+        from unittest import mock
+        esame = self._esame()
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:9"}):
+            tutte_ok, righe = esame.precondizioni(con_rete=False)
+        self.assertFalse(tutte_ok, righe)
+
+    def test_LA_DEVIAZIONE_TOCCA_SOLO_STRIPE_E_SI_TOGLIE(self):
+        import socket
+        esame = self._esame()
+        vera = esame._CONNESSIONE_VERA
+        visti = []
+        try:
+            esame._CONNESSIONE_VERA = lambda indirizzo, *a, **k: visti.append(tuple(indirizzo))
+            esame.devia_verso(4321)
+            socket.create_connection(("api.stripe.com", 443))
+            socket.create_connection(("api.stripe.com", 80))
+            socket.create_connection(("bookinvip.com", 443))
+        finally:
+            esame._CONNESSIONE_VERA = vera
+            esame.rimetti_la_rete()
+        self.assertEqual(visti, [("127.0.0.1", 4321), ("api.stripe.com", 80), ("bookinvip.com", 443)])
+        self.assertIs(socket.create_connection, vera, "la deviazione e' rimasta accesa")
+
+    def test_LA_RILETTURA_MISURATA_E_QUELLA_DI_PRODUZIONE(self):
+        """Il banco degli orologi mette al posto di `stato_sessione` un aiutante che gli errori di
+        rete non li intercetta: se `prepara_banco` smettesse di toglierlo, l'esame misurerebbe
+        l'aiutante e non la produzione. Si guarda la chiamata ESEGUIBILE, non il testo (S6)."""
+        import ast
+        with io.open(os.path.join(QUI, "collaudi", "esame_rete.py"), encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        funzione = [n for n in ast.walk(albero)
+                    if isinstance(n, ast.FunctionDef) and n.name == "prepara_banco"]
+        self.assertEqual(len(funzione), 1)
+        tolte = [n for n in ast.walk(funzione[0])
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "pop" and n.args and isinstance(n.args[0], ast.Constant)
+                 and n.args[0].value == "stato_sessione"]
+        self.assertEqual(len(tolte), 1, "prepara_banco non toglie piu' l'aiutante della rilettura")
+
+    def test_IL_TESTO_DELLA_CASELLA_NON_E_RICOPIATO_E_NOMINA_TOXIPROXY(self):
+        esame = self._esame()
+        i = esame.indice_casella()
+        self.assertIsNotNone(i, "nessuna condizione (o piu' d'una) del blocco nomina Toxiproxy")
+        testo = [b for b in esame.BLOCCHI if b["ordine"] == esame.BLOCCO_SOLDI][0]["finito_quando"][i]
+        with io.open(os.path.join(QUI, "collaudi", "esame_rete.py"), encoding="utf-8") as f:
+            sorgente = f.read()
+        self.assertNotIn(testo, sorgente)
+
+    def test_L_ESAME_DICHIARA_COSA_NON_HA_GUARDATO_E_SA_PROVARSI(self):
+        esame = self._esame()
+        self.assertTrue(getattr(esame, "NON_GUARDA", ()))
+        self.assertTrue(all(isinstance(r, str) and r.strip() for r in esame.NON_GUARDA))
+        riuscita, righe = esame.autoprova()
+        self.assertTrue(riuscita, righe)
+
+    # R2 (14/12, /code-review): il Toxiproxy finto, le prese finte e il banco che esplode sono
+    # costruiti qui; nessuna rete e nessun processo vero.
+    def _toxi_finto(self, esame, api):
+        from unittest import mock
+
+        class Processo(object):
+            def __init__(self, *a, **k):
+                self.chiuso = False
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                self.chiuso = True
+
+            def wait(self, timeout=None):
+                return 0
+
+        creati = []
+
+        def avvia(*a, **k):
+            creati.append(Processo())
+            return creati[-1]
+        return creati, (mock.patch.object(esame.subprocess, "Popen", avvia),
+                        mock.patch.object(esame.Toxi, "_api", api))
+
+    def test_R2_SE_IL_PROXY_NON_NASCE_TOXIPROXY_NON_RESTA_ACCESO(self):
+        esame = self._esame()
+
+        def api(_self, metodo, percorso, corpo=None):
+            if percorso == "/version":
+                return {"version": "finta"}
+            raise OSError("il pannello rifiuta %s %s" % (metodo, percorso))
+        creati, toppe = self._toxi_finto(esame, api)
+        with toppe[0], toppe[1]:
+            with self.assertRaises(SystemExit):
+                esame.Toxi(eseguibile="toxiproxy_finto.exe")
+        self.assertEqual(len(creati), 1)
+        self.assertTrue(creati[0].chiuso, "il proxy non e' nato e Toxiproxy e' rimasto acceso")
+
+    def test_DR1_UN_TOXIPROXY_CHE_NON_SI_FERMA_COL_TERMINATE_VIENE_UCCISO(self):
+        """Revisione differenziale 14/12: `chiudi` chiedeva di fermarsi, aspettava 10 secondi e,
+        se il processo non usciva, ingoiava l'attesa scaduta: Toxiproxy restava acceso in
+        silenzio, con la sua porta aperta, e nessuno lo diceva."""
+        esame = self._esame()
+
+        class Testardo(object):
+            ucciso = False
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                if not self.ucciso:
+                    raise esame.subprocess.TimeoutExpired("toxiproxy", timeout)
+                return -9
+
+            def kill(self):
+                self.ucciso = True
+        t = object.__new__(esame.Toxi)
+        t.proc = Testardo()
+        t.chiudi()
+        self.assertTrue(t.proc.ucciso, "Toxiproxy non si e' fermato e chiudi() l'ha lasciato acceso")
+
+    def test_R2_LE_DUE_PORTE_SONO_DIVERSE_ANCHE_SE_IL_SISTEMA_RIUSA_QUELLA_CHIUSA(self):
+        from unittest import mock
+        esame = self._esame()
+        aperte = set()
+
+        class Presa(object):
+            """Come un sistema che ridà la prima porta libera: una porta chiusa torna buona."""
+            def __init__(self, *a, **k):
+                self.porta = None
+
+            def bind(self, indirizzo):
+                self.porta = 5000
+                while self.porta in aperte:
+                    self.porta += 1
+                aperte.add(self.porta)
+
+            def getsockname(self):
+                return ("127.0.0.1", self.porta)
+
+            def close(self):
+                aperte.discard(self.porta)
+        creati, toppe = self._toxi_finto(esame, lambda *a, **k: {"version": "finta"})
+        with toppe[0], toppe[1], mock.patch.object(esame.socket, "socket", Presa):
+            t = esame.Toxi(eseguibile="toxiproxy_finto.exe")
+        self.assertNotEqual(t.api_porta, t.porta, "pannello e proxy sulla STESSA porta")
+        self.assertEqual(aperte, set(), "una presa e' rimasta aperta")
+
+    def test_R2_UN_ESAME_CHE_ESPLODE_PRIMA_DEI_RAMI_DA_UN_VERDETTO_ROSSO(self):
+        from unittest import mock
+        esame = self._esame()
+
+        def esplode(*a, **k):
+            raise RuntimeError("banco rotto apposta dalla guardia")
+        stampato = io.StringIO()
+        with mock.patch.object(esame, "precondizioni", lambda *a, **k: (True, [])), \
+                mock.patch.object(esame.e2e, "leggi_chiave", lambda: "sk_test_finta_della_guardia"), \
+                mock.patch.object(esame, "Toxi", esplode), \
+                mock.patch.object(sys, "stdout", stampato):
+            uscita = esame.main([])
+        self.assertEqual(uscita, 1, stampato.getvalue()[-600:])
+        self.assertIn("VERDETTO: ⛔ ROSSO", stampato.getvalue())
+        self.assertIn("RuntimeError: banco rotto apposta", stampato.getvalue())
+
+    def test_R1_IL_RAMO_PAGINA_GRIDA_SE_SENZA_STRIPE_LA_PRENOTAZIONE_PASSA(self):
+        """Prima il ramo guardava solo «non pagato», vero anche senza veleno: non poteva gridare."""
+        esame = self._esame()
+
+        class Toxi(object):
+            def veleno(self, *a, **k):
+                pass
+
+            def pulisci(self):
+                return True
+
+        def banco(risposta_book):
+            class Banco(object):
+                sis = None
+
+                def g(self, metodo, percorso, corpo=None, headers=None):
+                    if percorso.endswith("/quote"):
+                        return 200, {"quote_token": "q"}
+                    esame.DEVIATE[0] += 1               # la prenotazione e' passata dal proxy
+                    return risposta_book
+            return Banco()
+        vero_stato, vero_date = esame.stato_di, esame._date
+        try:
+            esame.stato_di = lambda b, rif: "in_attesa"
+            esame._date = lambda ramo: ("2027-05-10", "2027-05-12")
+            for nome, risposta, verde_atteso in (
+                    ("rifiutata col 503", (503, {"errore": "pagamento_non_disponibile"}), True),
+                    ("passata con la pagina", (201, {"riferimento": "r", "payment_url": "u"}), False),
+                    ("rifiutata ma con un altro errore", (503, {"errore": "altro"}), False)):
+                del esame.PASSI[:]
+                b = banco(risposta)
+                b.alloggio = lambda *a, **k: None
+                esame.ramo_pagina(b, Toxi())
+                verde = all(p[2] for p in esame.PASSI)
+                self.assertEqual(verde, verde_atteso, "«%s»: %s" % (nome, esame.PASSI))
+        finally:
+            esame.stato_di, esame._date = vero_stato, vero_date
+            del esame.PASSI[:]
+
+    # S1..S7 (14/12, cacciatore di errori silenziosi, ricontrollati sul codice): ogni caso e'
+    # costruito qui, senza rete.
+    PRODUZIONE = "Stripe: sessione non riletta cs=cs_x -> "     # fase85, il WARNING della rilettura
+
+    def _webhook_finto(self, esame, messaggio, dal_proxy, salvato=True):
+        """Rende (banco, toppe). `messaggio`: la riga WARNING scritta durante il webhook col
+        veleno; `salvato`: se l'archivio degli eventi ha la riga di quell'evento."""
+        stato = ["in_attesa"]
+        chiamate = []
+
+        class Archivio(object):
+            def esiste(self, evt):
+                return salvato or stato[0] == "pagato"
+
+            def elaborato(self, evt):
+                return stato[0] == "pagato"
+
+        class Sis(object):
+            eventi_stripe = Archivio()
+
+        class Banco(object):
+            sis = Sis()
+
+        def webhook(b, rif, pi_, evt):
+            chiamate.append(evt)
+            if len(chiamate) == 1:                       # la chiamata col veleno acceso
+                if dal_proxy:
+                    esame.DEVIATE[0] += 1
+                esame.SEGNALI.append(messaggio)
+                return 503, {"sottocodice": "rilettura_stato_fallita"}
+            stato[0] = "pagato"
+            return 200, {}
+        from unittest import mock
+        return Banco(), [mock.patch.object(esame, "webhook", webhook),
+                         mock.patch.object(esame, "prenotazione_pagata_su_stripe",
+                                           lambda b, ramo: ("rif", "pi_x", 100, {})),
+                         mock.patch.object(esame, "stato_di", lambda b, rif: stato[0]),
+                         mock.patch.object(esame, "conti_al_centesimo", lambda *a, **k: None)]
+
+    class _ToxiPulito(object):
+        porta, api_porta = 1, 2
+
+        def veleno(self, *a, **k):
+            pass
+
+        def pulisci(self):
+            return True
+
+        def chiudi(self):
+            pass
+
+    def _verde_del_ramo(self, esame, toppe, chiama):
+        import contextlib
+        del esame.PASSI[:]
+        try:
+            with contextlib.ExitStack() as pila:
+                for t in toppe:
+                    pila.enter_context(t)
+                chiama()
+            return all(p[2] for p in esame.PASSI), list(esame.PASSI)
+        finally:
+            del esame.PASSI[:]
+
+    def test_S1_APPESA_E_TAGLIATA_SONO_VERDI_SOLO_SE_A_FALLIRE_E_STATA_LA_RETE(self):
+        esame = self._esame()
+        rete = self.PRODUZIONE + "URLError: <urlopen error [WinError 10054] connessione chiusa>"
+        for messaggio, dal_proxy, salvato, atteso in (
+                (rete, True, True, True),
+                (self.PRODUZIONE + "HTTPError: HTTP Error 401: Unauthorized", True, True, False),
+                (rete, False, True, False),
+                # C2 (/code-review 14/12): un altro WARNING con «non riletta» (fase83, l'incasso)
+                # o un errore che non e' di rete non dicono che a fallire e' stata la rete
+                ("blocco r: prenotazione non riletta, non si incassa (si riprova)", True, True, False),
+                (self.PRODUZIONE + "JSONDecodeError: Expecting value", True, True, False),
+                # C3: l'evento MAI salvato non e' «in attesa di ritentativo»: e' perso
+                (rete, True, False, False)):
+            b, toppe = self._webhook_finto(esame, messaggio, dal_proxy, salvato)
+            verde, passi = self._verde_del_ramo(
+                esame, toppe,
+                lambda b=b: esame.ramo_webhook(b, self._ToxiPulito(), "tagliata", lambda: None, False))
+            self.assertEqual(verde, atteso, "«%s» dal proxy=%s salvato=%s: %s"
+                             % (messaggio, dal_proxy, salvato, passi))
+
+    def test_S2_META_RISPOSTA_PRETENDE_LA_CONNESSIONE_CHIUSA_DOPO_LA_STRETTA_DI_MANO(self):
+        from unittest import mock
+        esame = self._esame()
+        for segnale, salvato, atteso in (
+                ("RemoteDisconnected: Remote end closed connection", True, True),
+                ("URLError: <urlopen error _ssl.c:1112: handshake>", True, False),
+                ("RemoteDisconnected: Remote end closed connection", False, False)):
+            b, toppe = self._webhook_finto(esame, self.PRODUZIONE + segnale, True, salvato)
+            toppe.append(mock.patch.object(esame, "misura_taglio",
+                                           lambda b, t, r, p: (11781, 5000, "finta")))
+            verde, passi = self._verde_del_ramo(
+                esame, toppe, lambda b=b: esame.ramo_meta_risposta(b, self._ToxiPulito(), {}))
+            self.assertEqual(verde, atteso, "«%s» salvato=%s: %s" % (segnale, salvato, passi))
+
+    def test_S3_COL_GUASTO_OGNI_GUASTO_DEVE_ESSERE_VISTO_NEL_SUO_RAMO(self):
+        esame = self._esame()
+
+        def rossi(*quali):
+            return [(r, n, False, "") for r, n in quali]
+        tutti = rossi(("appesa", "senza risposta da Stripe NESSUNA conferma"),
+                      ("tagliata", "senza risposta da Stripe NESSUNA conferma"),
+                      ("meta_risposta", "con la risposta TRONCATA nessuna conferma"),
+                      ("rimborso", "la nostra risposta e' «esito sconosciuto» (202)"),
+                      ("pagina", "senza Stripe la prenotazione e' RIFIUTATA"))
+        self.assertEqual(esame.guasti_non_visti(tutti), [])
+        for tolto in range(len(tutti)):
+            meno = tutti[:tolto] + tutti[tolto + 1:]
+            self.assertTrue(esame.guasti_non_visti(meno), "tolto %s: nessuno se ne accorge" % (tutti[tolto],))
+        rosso_altrove = rossi(("cavo", "qualunque cosa"))
+        self.assertEqual(len(esame.guasti_non_visti(rosso_altrove)), 3)
+
+    def test_C1_COL_GUASTO_SU_UN_RAMO_CHE_NON_LO_TOCCA_NON_SI_DICE_VISTO(self):
+        """/code-review 14/12: `--ramo lenta --con-guasto` stampava «visto» per i tre guasti
+        (saltati, perche' nessuno passa da `lenta`) e usciva 0: un giro che non prova niente."""
+        from unittest import mock
+        esame = self._esame()
+
+        class Banco(object):
+            def host(self):
+                pass
+        stampato = io.StringIO()
+        with mock.patch.object(esame, "precondizioni", lambda *a, **k: (True, [])), \
+                mock.patch.object(esame.e2e, "leggi_chiave", lambda: "sk_test_finta_della_guardia"), \
+                mock.patch.object(esame, "Toxi", self._ToxiPulito), \
+                mock.patch.object(esame, "prepara_banco", lambda *a, **k: Banco()), \
+                mock.patch.object(esame, "ramo_webhook",
+                                  lambda b, t, ramo, *a: esame.passo(ramo, "finto", True)), \
+                mock.patch.object(sys, "stdout", stampato):
+            uscita = esame.main(["--ramo", "lenta", "--con-guasto"])
+        self.assertEqual(uscita, 3, stampato.getvalue()[-800:])
+        self.assertNotIn("✅ visto", stampato.getvalue())
+
+    def test_S4_UN_PROXY_CHE_NON_TORNA_PULITO_DOPO_UN_RAMO_E_UN_ROSSO(self):
+        from unittest import mock
+        esame = self._esame()
+
+        class Sporco(self._ToxiPulito):
+            def pulisci(self):
+                return False
+
+        class Banco(object):
+            def host(self):
+                pass
+        stampato = io.StringIO()
+        with mock.patch.object(esame, "precondizioni", lambda *a, **k: (True, [])), \
+                mock.patch.object(esame.e2e, "leggi_chiave", lambda: "sk_test_finta_della_guardia"), \
+                mock.patch.object(esame, "Toxi", Sporco), \
+                mock.patch.object(esame, "prepara_banco", lambda *a, **k: Banco()), \
+                mock.patch.object(esame, "ramo_cavo", lambda b, t: esame.passo("cavo", "finto", True)), \
+                mock.patch.object(sys, "stdout", stampato):
+            uscita = esame.main(["--ramo", "cavo"])
+        self.assertEqual(uscita, 1, stampato.getvalue()[-600:])
+
+    def test_S4_LA_MISURA_DEL_TAGLIO_SI_FERMA_SE_IL_VELENO_NON_SI_TOGLIE(self):
+        from unittest import mock
+        esame = self._esame()
+
+        class Sporco(self._ToxiPulito):
+            def pulisci(self):
+                return False
+
+        class Banco(object):
+            chiave = "sk_test_finta"
+        with mock.patch.object(esame, "sonda_taglio", lambda url, i: "intera"):
+            with self.assertRaises(SystemExit):
+                esame.misura_taglio(Banco(), Sporco(), "meta_risposta", "pi_x")
+
+    def test_S5_IL_SECONDO_CLIC_E_VERDE_SOLO_SE_DICE_GIA_RIMBORSATO(self):
+        esame = self._esame()
+        self.assertTrue(esame._secondo_clic_ok(200, {"stato": "gia_rimborsato"}))
+        for st, corpo in ((404, None), (404, {}), (200, {}), (200, {"stato": "rimborsato"})):
+            self.assertFalse(esame._secondo_clic_ok(st, corpo), "(%s, %r) passa" % (st, corpo))
+
+    def test_S6_UN_ERRORE_HTTP_DI_STRIPE_NELLA_SONDA_NON_E_UN_TAGLIO(self):
+        import urllib.error
+        from unittest import mock
+        esame = self._esame()
+
+        def rifiuta(*a, **k):
+            raise urllib.error.HTTPError("https://api.stripe.com/v1/x", 429, "Too Many Requests", {}, None)
+
+        def rete_giu(*a, **k):
+            raise urllib.error.URLError("connessione rifiutata")
+        with mock.patch.object(esame.urllib.request, "urlopen", rifiuta):
+            self.assertEqual(esame.sonda_taglio("https://api.stripe.com/v1/x", {}), "errore_http")
+        with mock.patch.object(esame.urllib.request, "urlopen", rete_giu):
+            self.assertEqual(esame.sonda_taglio("https://api.stripe.com/v1/x", {}), "prima")
+
+    def test_S7_NON_ESEGUITO_E_UN_ROSSO_E_PASSO_RENDE_IL_SUO_ESITO(self):
+        from unittest import mock
+        esame = self._esame()
+        del esame.PASSI[:]
+        try:
+            with mock.patch.object(sys, "stdout", io.StringIO()):
+                self.assertFalse(esame.non_eseguito("cavo", "premessa mancata"))
+                self.assertFalse(esame.passo("cavo", "rosso", 0))
+                self.assertTrue(esame.passo("cavo", "verde", 1))
+            self.assertEqual([p[2] for p in esame.PASSI], [False, False, True])
+            self.assertTrue(esame.PASSI[0][1].startswith("NON ESEGUITO"))
+            self.assertFalse(esame.giudica(list(esame.PASSI), rami=("cavo",))[0])
+        finally:
+            del esame.PASSI[:]
+
+
 class TestLEsameDellePrenotazioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_prenotazioni.py`, l'attrezzo che scrive la casella 1 del
     blocco PRENOTAZIONI («la macchina a stati copre cancellazioni, modifiche, no-show e
