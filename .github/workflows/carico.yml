@@ -43,7 +43,11 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/locust_venv"
           "$RUNNER_TEMP/locust_venv/bin/pip" install locust==2.48.0
-          echo "CARICO_LOCUST=$RUNNER_TEMP/locust_venv/bin/locust" >> "$GITHUB_ENV"
+          # nel PATH SOLO `locust` (non tutta la cartella: il suo `python` coprirebbe quello
+          # del server nei passi dopo); l'esame lo trova da li', non da una variabile.
+          mkdir -p "$RUNNER_TEMP/locust_bin"
+          ln -s "$RUNNER_TEMP/locust_venv/bin/locust" "$RUNNER_TEMP/locust_bin/locust"
+          echo "$RUNNER_TEMP/locust_bin" >> "$GITHUB_PATH"
       - name: La chiave di PROVA in un file (mai stampata)
         env:
           CHIAVE: ${{ secrets.STRIPE_TEST_SECRET_KEY }}

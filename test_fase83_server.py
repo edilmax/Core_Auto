@@ -19343,5 +19343,70 @@ class TestIlPannelloDelleRitenuteChiedeLAnnoGiusto(_BancoDellaRitenuta):
         self.assertEqual((s, d.get("anno")), (200, 2019), d)
 
 
+import test_admin_host_stesso_istante as _tahs  # noqa: E402
+
+
+class TestCarico1LaLetturaFuoriDalLucchettoNelFileDedicato(unittest.TestCase):
+    """PR #398, job `caselle` del 15/12 (giro 49473297689): due righe di CARICO-1 in
+    `_webhook_stripe` dove un guasto passava, perche' le prove di CARICO-1 stanno in
+    test_admin_host_stesso_istante e il giudice accende questo file. (a) La lettura di fuori si
+    fa SOLO con un gestore che sa leggere la commissione: con `and -> or` si chiamava un metodo
+    che non c'e'. (b) Se la lettura di fuori esplode, l'avviso porta il motivo (`exc_info`)."""
+    _sistema = _tahs.TestAdminHostStessoIstante._sistema
+    tearDown = _tahs.TestAdminHostStessoIstante.tearDown
+    g = _tahs.TestAdminHostStessoIstante.g
+    _book = _tahs.TestAdminHostStessoIstante._book
+    _corpo = _tahs.TestAdminHostStessoIstante._corpo
+
+    def _notifica(self, stripe):
+        import hashlib
+        import hmac
+        self._sistema(unita=2)
+        rif = self._book()
+        self.assertIsNotNone(rif, "premessa: prenotazione non creata")
+        self.sis.stripe = stripe
+        payload = json.dumps({"id": "evt_carico1_ded", "type": "checkout.session.completed",
+                              "data": {"object": {"id": "cs_carico1_ded", "payment_intent":
+                                                  "pi_carico1_ded", "payment_status": "paid",
+                                                  "metadata": {"riferimento": rif}}}})
+        ts = str(int(time.time()))
+        mac = hmac.new(_tahs.WHSEC.encode(), f"{ts}.{payload}".encode(),
+                       hashlib.sha256).hexdigest()
+        s, corpo = self.r.gestisci("POST", "/api/payments/webhook", {}, payload,
+                                   {"Stripe-Signature": "t=%s,v1=%s" % (ts, mac)})
+        self.assertEqual(s, 200, corpo)
+        self.assertEqual(self._corpo(rif)[0], "pagato")
+
+    def test_un_gestore_che_non_sa_leggere_la_commissione_non_si_interroga(self):
+        class SenzaCommissione:
+            def stato_sessione(self, sessione):
+                return "paid"
+        with self.assertLogs("core_auto.server", level="INFO") as registro:
+            self._notifica(SenzaCommissione())
+        letti = [r for r in registro.records if "non letta prima della conferma" in r.getMessage()]
+        self.assertEqual(letti, [], "si e' chiesta la commissione a un gestore che non la "
+                         "sa leggere: %r" % ([r.getMessage() for r in letti],))
+
+    def test_se_la_lettura_fuori_esplode_l_avviso_porta_il_motivo(self):
+        letture = []
+
+        class EsplodeFuori:
+            def stato_sessione(self, sessione):
+                return "paid"
+
+            def commissione_effettiva(self, pi):
+                letture.append(pi)
+                if len(letture) == 1:
+                    raise OSError("rete giu' proprio adesso")
+                return {"ok": True, "fee_cents": 27, "netto_cents": 73, "valuta": "eur",
+                        "motivo": ""}
+        with self.assertLogs("core_auto.server", level="WARNING") as registro:
+            self._notifica(EsplodeFuori())
+        avvisi = [r for r in registro.records if "non letta prima della conferma" in r.getMessage()]
+        self.assertEqual(len(avvisi), 1, [r.getMessage() for r in registro.records])
+        self.assertTrue(avvisi[0].exc_info, "l'avviso deve portare l'errore che l'ha causato")
+        self.assertIs(avvisi[0].exc_info[0], OSError)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,6 +41,7 @@ livello di `_fetch`: la rilettura e i suoi errori restano quelli di produzione.
 import calendar
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -79,10 +80,13 @@ ALLOGGI, UNITA, GIORNI = 10, 50, 60
 INIZIO = "2027-07-01"
 WH = "whsec_esame_orologi"              # il segreto delle notifiche del banco (`esame_orologi.Banco.WH`)
 FILE_CHIAVE = e2e.FILE_CHIAVE
-# CARICO-2 (15/12): sul giro di GitHub (`carico.yml`) Locust lo installa il giro e lo indica qui;
-# sul PC resta quello di `strumenti_verifica`. La versione la controllano comunque le precondizioni.
-LOCUST = os.environ.get("CARICO_LOCUST") or os.path.join(
+# CARICO-2 (15/12): sul PC quello di `strumenti_verifica`; se li' non c'e' (giro di GitHub
+# `carico.yml`, che mette il suo ambiente di Locust fra i programmi del sistema) quello che il
+# sistema trova. Il percorso NON si legge da una variabile d'ambiente: semgrep lo segnala come
+# comando deciso da fuori (giro 49473297689). La versione la controllano comunque le precondizioni.
+_LOCUST_PC = os.path.join(
     os.path.expanduser("~"), "strumenti_verifica", "locust_venv", "Scripts", "locust.exe")
+LOCUST = _LOCUST_PC if os.path.isfile(_LOCUST_PC) else (shutil.which("locust") or _LOCUST_PC)
 VERSIONE_LOCUST = "2.48.0"
 LOCUSTFILE = os.path.join(QUI, "locust_carico.py")
 VARIABILI_PROXY = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY")

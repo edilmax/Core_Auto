@@ -15417,7 +15417,11 @@ class TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA(_GuardieSugliAttrezziDelLa
                             for p in (j or {}).get("steps") or [])
         self.assertIn("STRIPE_TEST_KEY_FILE", comandi + testo,
                       "la chiave arriva all'esame come FILE (e2e.FILE_CHIAVE), come sul PC")
-        self.assertIn("CARICO_LOCUST", testo)
+        self.assertIn('locust_bin/locust"', comandi)
+        self.assertIn('locust_bin" >> "$GITHUB_PATH"', comandi,
+                      "nel PATH va SOLO la cartella col collegamento a `locust`: tutta la "
+                      "cartella dell'ambiente porterebbe il suo `python` nei passi dopo")
+        self.assertNotIn("locust_venv/bin\" >> \"$GITHUB_PATH\"", comandi)
         self.assertIn("collaudi/esame_carico.py", comandi)
         self.assertNotIn("--scrivi", comandi,
                          "il giro non scrive la casella: la spunta entra solo con una PR")
@@ -15428,15 +15432,33 @@ class TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA(_GuardieSugliAttrezziDelLa
         self.assertIn("locust==%s" % esame.VERSIONE_LOCUST, testo,
                       "il giro deve installare la stessa versione che le precondizioni pretendono")
 
-    def test_L_ESAME_USA_IL_LOCUST_INDICATO_DAL_GIRO(self):
+    def test_L_ESAME_USA_IL_LOCUST_DEL_PC_E_ALTRIMENTI_QUELLO_DEL_SISTEMA(self):
+        """Il percorso di Locust non si legge da una variabile d'ambiente (semgrep, giro
+        49473297689: comando deciso da fuori): sul PC quello di `strumenti_verifica`, se non
+        c'e' quello che il sistema trova nel PATH (dove lo mette `carico.yml`)."""
+        import tempfile
         from unittest import mock
-        with mock.patch.dict(os.environ, {"CARICO_LOCUST": "/opt/locust_del_giro/bin/locust"}):
-            esame = self._carica("esame_carico.py", "_esame_carico_locust_da_fuori")
-        self.assertEqual(esame.LOCUST, "/opt/locust_del_giro/bin/locust")
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("CARICO_LOCUST", None)
-            esame = self._carica("esame_carico.py", "_esame_carico_locust_del_pc")
-        self.assertTrue(esame.LOCUST.endswith("locust.exe"), esame.LOCUST)
+        nome = "locust.exe" if os.name == "nt" else "locust"
+        with tempfile.TemporaryDirectory() as casa, tempfile.TemporaryDirectory() as bin_:
+            del_sistema = os.path.join(bin_, nome)
+            with open(del_sistema, "w") as f:
+                f.write("")
+            os.chmod(del_sistema, 0o700)    # eseguibile: `shutil.which` su Linux lo pretende
+            casa_env = {"HOME": casa, "USERPROFILE": casa, "PATH": bin_}
+            with mock.patch.dict(os.environ, casa_env):
+                esame = self._carica("esame_carico.py", "_esame_carico_locust_del_sistema")
+            self.assertEqual(os.path.normcase(esame.LOCUST), os.path.normcase(del_sistema))
+            del_pc = os.path.join(casa, "strumenti_verifica", "locust_venv", "Scripts",
+                                  "locust.exe")
+            os.makedirs(os.path.dirname(del_pc))
+            with open(del_pc, "w") as f:
+                f.write("")
+            with mock.patch.dict(os.environ, casa_env):
+                esame = self._carica("esame_carico.py", "_esame_carico_locust_del_pc")
+            self.assertEqual(esame.LOCUST, del_pc, "sul PC vince quello di strumenti_verifica")
+        sorgente = open(os.path.join(self.RADICE, "collaudi", "esame_carico.py"),
+                        encoding="utf-8").read()
+        self.assertNotIn("CARICO_LOCUST", sorgente)
 
 
 class TestLEsameDelCaricoNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
