@@ -1,0 +1,62 @@
+name: Esame del carico (Stripe di PROVA)
+
+# 🧾 L'ESAME DEL CARICO DEL BLOCCO SOLDI, DA UN CENTRO DATI (CARICO-2, 15/12/2026).
+# `collaudi/esame_carico.py` accende il nostro server su 127.0.0.1, gli manda addosso molti
+# ospiti con Locust e poi confronta ogni pagamento con lo Stripe di PROVA. Sul PC del fondatore
+# misurava anche la rete di casa: 100 aperture di linea insieme verso Stripe a volte ne perdevano
+# 33 e le altre aspettavano 15 s, quindi le notifiche lente non si potevano attribuire al nostro
+# codice. Qui la rete e' quella di un centro dati.
+#
+# ⛔ SOLO PROVA: il segreto e' `STRIPE_TEST_SECRET_KEY` (una chiave `sk_test`); l'esame si rifiuta
+# da solo con una chiave viva (`e2e_rimborso_stripe.leggi_chiave`). Il sito vero non c'entra.
+# ⛔ SOLO A MANO: ogni giro consuma il tetto di richieste dello Stripe di prova, quindi niente
+# push, niente programmazione. Lo pretende `TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA`.
+# ⛔ NON SCRIVE LA CASELLA: il giro legge e basta; una spunta entra su master solo con una PR.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  carico:
+    runs-on: ubuntu-24.04
+    # ⚠️ TETTO NON ANCORA MISURATO: il carico dura 120 s, il controllo dei conti con Stripe
+    # qualche minuto. Il primo giro misura la durata vera e il tetto si rifa' su quella.
+    timeout-minutes: 45
+    steps:
+      - name: Che macchina ci e' toccata
+        run: |
+          echo "cpu_modello:  $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
+          echo "cpu_core:     $(nproc)"
+          echo "memoria:      $(free -h | awk '/^Mem:/{print $2}')"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Dipendenze del server
+        run: pip install -r requirements.txt
+      # Locust in un ambiente suo, come sul PC (`strumenti_verifica\locust_venv`): le sue
+      # dipendenze non devono cambiare quelle del server che misura.
+      - name: Locust in un ambiente separato
+        run: |
+          python -m venv "$RUNNER_TEMP/locust_venv"
+          "$RUNNER_TEMP/locust_venv/bin/pip" install locust==2.48.0
+          # nel PATH SOLO `locust` (non tutta la cartella: il suo `python` coprirebbe quello
+          # del server nei passi dopo); l'esame lo trova da li', non da una variabile.
+          mkdir -p "$RUNNER_TEMP/locust_bin"
+          ln -s "$RUNNER_TEMP/locust_venv/bin/locust" "$RUNNER_TEMP/locust_bin/locust"
+          echo "$RUNNER_TEMP/locust_bin" >> "$GITHUB_PATH"
+      - name: La chiave di PROVA in un file (mai stampata)
+        env:
+          CHIAVE: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$CHIAVE" > "$RUNNER_TEMP/stripe_prova.txt"
+          echo "STRIPE_TEST_KEY_FILE=$RUNNER_TEMP/stripe_prova.txt" >> "$GITHUB_ENV"
+      - name: L'esame del carico
+        run: python collaudi/esame_carico.py
+      - name: Via la chiave
+        if: always()
+        run: rm -f "$RUNNER_TEMP/stripe_prova.txt"

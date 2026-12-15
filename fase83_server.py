@@ -83,6 +83,10 @@ _BONIFICI_LOCK = threading.RLock()
 # insieme creavano due conti Express (misurato: 20 clic, 20 conti) e i bonifici potevano andare a
 # quello mai completato. Lettura, creazione e salvataggio sotto questa chiave (un processo solo).
 _CONTO_STRIPE_LOCK = threading.Lock()
+# carico-1 (14/12, misurato con Locust): la commissione di Stripe letta dal webhook PRIMA di
+# `_BONIFICI_LOCK` (tre letture di rete, ~1 s), per QUEL filo e QUEL pagamento. Letta dentro,
+# teneva in fila ogni altro pagamento, rimborso e bonifico della piattaforma.
+_COMMISSIONE_LETTA = threading.local()
 
 
 def _riga_registro(valore: Any, massimo: int = 80) -> str:
@@ -8576,7 +8580,12 @@ class RouterHTTP:
                 logger.info("costo gateway non registrabile su %s: manca lo stripe_pi sul "
                             "record (lo stesso che serve al pulsante dei rimborsi)", _rif)
                 return
-            esito = sp.commissione_effettiva(pi)
+            letta = getattr(_COMMISSIONE_LETTA, "esito", None)
+            if (getattr(_COMMISSIONE_LETTA, "pi", None) == pi and isinstance(letta, dict)
+                    and letta.get("ok")):           # letta fuori dal lucchetto, ed era buona
+                esito = letta
+            else:
+                esito = sp.commissione_effettiva(pi)
             if not (isinstance(esito, dict) and esito.get("ok")):
                 # ⛔ Anche il motivo si ripulisce: arriva da un servizio esterno, quindi non e'
                 # nostro nemmeno lui, e finisce nella stessa riga di registro.
@@ -12130,8 +12139,23 @@ class RouterHTTP:
             # g3-v2 (2/12): sotto `_BONIFICI_LOCK`, come la cancellazione dell'host e il rimborso
             # dell'admin. Fuori, chiudevano fra il CAS e incasso/commissione: lo storno trovava il
             # libro vuoto e la commissione restava nostra. Guardia: `TestG3v2IlPagamentoNonFinisce...`
-            with _BONIFICI_LOCK:
-                _confermato = self._conferma_pagamento(rif)
+            # carico-1 (14/12): la commissione si chiede a Stripe QUI, a lucchetto aperto; dentro,
+            # `_costo_gateway_dal_gestore` la usa solo se e' dello stesso pagamento del record.
+            _COMMISSIONE_LETTA.pi = _COMMISSIONE_LETTA.esito = None
+            _sp = getattr(self._sys, "stripe", None)
+            if (not pi_bloccato and str(pi_id or "").startswith("pi_")
+                    and hasattr(_sp, "commissione_effettiva")):
+                try:
+                    _COMMISSIONE_LETTA.esito = _sp.commissione_effettiva(pi_id)
+                    _COMMISSIONE_LETTA.pi = pi_id
+                except Exception:
+                    logger.warning("commissione di Stripe non letta prima della conferma: si "
+                                   "riprova dentro (ISOLATO)", exc_info=True)
+            try:
+                with _BONIFICI_LOCK:
+                    _confermato = self._conferma_pagamento(rif)
+            finally:
+                _COMMISSIONE_LETTA.pi = _COMMISSIONE_LETTA.esito = None
             if _confermato is False:
                 esito_perso = "conferma_pagamento_fallita"
         elif tipo == "charge.dispute.created":
