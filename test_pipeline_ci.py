@@ -1151,6 +1151,9 @@ class TestTrigger(unittest.TestCase):
             # 14/12/2026: la caccia alle bombe a pezzi legge e basta; lo schedario esce come
             # allegato e si porta su master con una PR, mai scritto dal giro.
             "bombe.yml": {"contents": "read"},
+            # 15/12/2026 (CARICO-2): l'esame del carico parla con lo Stripe di PROVA e legge e
+            # basta; la casella entra su master solo con una PR.
+            "carico.yml": {"contents": "read"},
             "codeql.yml": {"contents": "read", "security-events": "write"},
         }
         cartella = os.path.join(QUI, ".github", "workflows")
@@ -14902,6 +14905,60 @@ class TestLEsameDelleGareNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertTrue(all(isinstance(r, str) and r.strip() for r in esame.NON_GUARDA))
         riuscita, righe = esame.autoprova()
         self.assertTrue(riuscita, righe)
+
+
+class TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA(_GuardieSugliAttrezziDelLavoro):
+    """CARICO-2 (15/12/2026): sul PC l'esame del carico misurava anche la rete di casa (100
+    aperture di linea verso Stripe insieme: a volte 33 perse e 15 s di attesa per le altre),
+    quindi le notifiche lente non si potevano attribuire al nostro codice. Il giro
+    `carico.yml` lo rifa' da un centro dati di GitHub, con la chiave di PROVA che sta fra i
+    segreti. Queste guardie pretendono che resti di PROVA, a mano, e che l'attrezzo usi il
+    Locust installato dal giro e la chiave scritta dal giro (non quelli del PC)."""
+
+    FILE = os.path.join(QUI, ".github", "workflows", "carico.yml")
+
+    def _giro(self):
+        self.assertTrue(os.path.isfile(self.FILE), "manca .github/workflows/carico.yml")
+        with io.open(self.FILE, encoding="utf-8") as f:
+            testo = f.read()
+        return testo, yaml.safe_load(testo) or {}
+
+    def test_PARTE_SOLO_A_MANO_E_LEGGE_E_BASTA(self):
+        _testo, doc = self._giro()
+        self.assertEqual(_trigger(doc), {"workflow_dispatch": None},
+                         "il carico sullo Stripe di prova parte solo a mano: mai a ogni push, "
+                         "mai programmato (consuma il tetto di richieste dello Stripe di prova)")
+        self.assertEqual(doc.get("permissions"), {"contents": "read"})
+
+    def test_USA_SOLO_LA_CHIAVE_DI_PROVA_E_LA_PASSA_COME_FILE(self):
+        testo, doc = self._giro()
+        self.assertNotIn("live", testo.lower(), "nel giro del carico non compare nulla di vivo")
+        segreti = sorted(set(re.findall(r"secrets\.([A-Za-z0-9_]+)", testo)))
+        self.assertEqual(segreti, ["STRIPE_TEST_SECRET_KEY"])
+        comandi = "\n".join(str(p.get("run", "")) for j in (doc.get("jobs") or {}).values()
+                            for p in (j or {}).get("steps") or [])
+        self.assertIn("STRIPE_TEST_KEY_FILE", comandi + testo,
+                      "la chiave arriva all'esame come FILE (e2e.FILE_CHIAVE), come sul PC")
+        self.assertIn("CARICO_LOCUST", testo)
+        self.assertIn("collaudi/esame_carico.py", comandi)
+        self.assertNotIn("--scrivi", comandi,
+                         "il giro non scrive la casella: la spunta entra solo con una PR")
+
+    def test_INSTALLA_IL_LOCUST_CHE_L_ESAME_PRETENDE(self):
+        testo, _doc = self._giro()
+        esame = self._carica("esame_carico.py", "_esame_carico_giro_github")
+        self.assertIn("locust==%s" % esame.VERSIONE_LOCUST, testo,
+                      "il giro deve installare la stessa versione che le precondizioni pretendono")
+
+    def test_L_ESAME_USA_IL_LOCUST_INDICATO_DAL_GIRO(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CARICO_LOCUST": "/opt/locust_del_giro/bin/locust"}):
+            esame = self._carica("esame_carico.py", "_esame_carico_locust_da_fuori")
+        self.assertEqual(esame.LOCUST, "/opt/locust_del_giro/bin/locust")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CARICO_LOCUST", None)
+            esame = self._carica("esame_carico.py", "_esame_carico_locust_del_pc")
+        self.assertTrue(esame.LOCUST.endswith("locust.exe"), esame.LOCUST)
 
 
 class TestLEsameDelCaricoNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):

@@ -4194,7 +4194,9 @@ stata toccata per farli tacere: solo configurazione, workflow, e un attrezzo nuo
 > forma»: erano lo stato misurato, e toglierle era un passo indietro. Rimesse lo stesso giorno.
 
 ```
-CONSEGNE AGGIORNATE A: b38e28c
+CONSEGNE AGGIORNATE A: 4edd959
+
+- 🔵 15/12 (chat ef6439ab), CARICO-2, IL CARICO SI MISURA DA UN CENTRO DATI: giro nuovo `.github/workflows/carico.yml` (solo a mano, solo lettura, chiave di PROVA dal segreto `STRIPE_TEST_SECRET_KEY` come file, Locust 2.48.0 separato) e `esame_carico.LOCUST` da `CARICO_LOCUST`. Guardia `TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA` vista ROSSA 4 su 4 prima, verde dopo; test_pipeline_ci 615 (l'unico rosso era questo conteggio, ora 8821). Ramo riallineato a master c91c7ef (4edd959). ORDINE: si unisce DOPO la rete (#396) e l'anno fiscale (#397), riallineando ancora; poi D17 (tocca fase83, CARICO-1); poi `gh workflow run carico.yml --ref master` e si legge l'esame: se le notifiche restano oltre 10 s anche da li', CARICO-2 e' nel nostro codice (linee verso Stripe nuove a ogni domanda) e si ripara; se tornano sotto, era la rete di casa e la casella si scrive con una PR.
 
 - 🧬 15/12 notte, PR #395: il giro 49402408285 (su 7618b9c, caselle rimisurate) ha il job `caselle` ROSSO alla MUTAZIONE sulle righe cambiate (76 provati, 70 uccisi, 6 SOPRAVVISSUTI in fase83_server.py: freno 3 `tornato_host > 0`, `tid` del grido «NON PRESO IN CARICO», `scritto = False` e `ripagato = False` negli except, le due `and` della condizione del ripagamento nel giro orario). Il codice del server NON cambia: 5 prove nuove (1 in test_admin_rimborso_money, 4 in TestF2 di test_fase83_server), viste ROSSE coi 6 guasti messi con l'editor e VERDI dopo, impronta sha256 di fase83_server.py identica prima e dopo (88228F35...). Si rilancia la CI e si legge intera.
 
@@ -6944,7 +6946,7 @@ primi host. MANDATO PERMANENTE del fondatore (2026-09-21): commit, unione dopo g
 deploy dopo sonde verdi AUTORIZZATI senza richiedere conferma; fermarsi su rosso/denaro nuovo/strategia.
 
 
-SUITE ATTUALE: Ran 8817 test
+SUITE ATTUALE: Ran 8821 test
    ^^^^^^^^^^^^^^^^^^^^^^^^^ ⛔ QUESTA RIGA E' UN AGGANCIO, NON UNA FRASE. La parola «Ran»
    la pretende alla lettera la guardia test_IL_NUMERO_DELLA_SUITE_DICHIARATO_E_QUELLO_VERO
    (in `test_pipeline_ci.py`, regex `SUITE ATTUALE: Ran (\d+) test`), che confronta questo

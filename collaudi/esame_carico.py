@@ -79,8 +79,10 @@ ALLOGGI, UNITA, GIORNI = 10, 50, 60
 INIZIO = "2027-07-01"
 WH = "whsec_esame_orologi"              # il segreto delle notifiche del banco (`esame_orologi.Banco.WH`)
 FILE_CHIAVE = e2e.FILE_CHIAVE
-LOCUST = os.path.join(os.path.expanduser("~"), "strumenti_verifica", "locust_venv", "Scripts",
-                      "locust.exe")
+# CARICO-2 (15/12): sul giro di GitHub (`carico.yml`) Locust lo installa il giro e lo indica qui;
+# sul PC resta quello di `strumenti_verifica`. La versione la controllano comunque le precondizioni.
+LOCUST = os.environ.get("CARICO_LOCUST") or os.path.join(
+    os.path.expanduser("~"), "strumenti_verifica", "locust_venv", "Scripts", "locust.exe")
 VERSIONE_LOCUST = "2.48.0"
 LOCUSTFILE = os.path.join(QUI, "locust_carico.py")
 VARIABILI_PROXY = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY")
