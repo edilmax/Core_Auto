@@ -1145,5 +1145,104 @@ class TestB1_IlBonificoAllHostSiSegueFinoInBanca(unittest.TestCase):
         self.assertEqual(s.chiamate, [])
 
 
+class _StripeDueFacce(_StripeDeiVersamenti):
+    """Il bonifico letto nella LISTA e riletto da solo (`/v1/transfers/<id>`) puo' essere diverso:
+    fra le due letture Stripe lo puo' stornare. `dettaglio` e' la seconda lettura."""
+
+    def __init__(self, transfer, dettaglio, *a, **k):
+        super().__init__(transfer, *a, **k)
+        self.dettaglio = dettaglio
+
+    def __call__(self, url, body, headers):
+        if urllib.parse.urlsplit(url).path.startswith("/v1/transfers/"):
+            super().__call__(url, body, headers)
+            return dict(self.dettaglio)
+        return super().__call__(url, body, headers)
+
+
+class TestMutazione16_12_IlVersamentoDellHostSenzaPuntiCiechi(unittest.TestCase):
+    """Mutazione del 16/12 sul percorso del denaro (casella 5 del blocco 1): dieci punti di
+    `bonifico_di`, `_lista` e `stato_versamento` si potevano rompere con le prove verdi. Una prova
+    per punto; ognuna vista ROSSA col suo guasto dentro prima di essere tenuta."""
+
+    _B1 = TestB1_IlBonificoAllHostSiSegueFinoInBanca
+    ORA, GIORNO, PY = _B1.ORA, _B1.GIORNO, _B1.PY
+    _tr, _po, _stato = _B1._tr, _B1._po, _B1._stato
+    _mov = staticmethod(_B1._mov)
+
+    def test_un_errore_che_non_si_sa_leggere_e_non_risponde(self):
+        """Riga `muto = True`: se capire l'errore va a sua volta in errore, nel dubbio Stripe
+        «non risponde» e si riprova (D19: lo stato impossibile si costruisce a mano)."""
+        class CodiceCheCambia(Exception):
+            letture = 0
+
+            @property
+            def code(self):
+                CodiceCheCambia.letture += 1
+                if CodiceCheCambia.letture > 1:
+                    raise RuntimeError("seconda lettura")
+                return 400
+
+        r = ProviderConnect("sk", fetch=_StripeLista(lettura=CodiceCheCambia("x"))).bonifico_di(
+            "acct_1", "R")
+        self.assertFalse(r["ok"])
+        self.assertIs(r.get("non_risponde"), True, r)
+
+    def test_una_lista_con_un_elemento_senza_id_e_una_risposta_inattesa(self):
+        for strano in ({"object": "payout", "status": "paid"},
+                       {"id": "", "object": "payout", "status": "paid"}):
+            with self.subTest(strano=strano):
+                p = dict(strano, created=self.ORA - self.GIORNO)
+                r = self._stato(_StripeDeiVersamenti(self._tr(), [p]))
+                self.assertEqual(r["stato"], "", r)
+                self.assertIn("risposta_inattesa", r["motivo"])
+
+    def test_lo_storno_si_vede_da_ognuna_delle_tre_letture(self):
+        pulito = {"reversed": False, "amount_reversed": 0}
+        for nome, lista, riletto in (
+                ("solo la lista", {"reversed": True, "amount_reversed": 0}, None),
+                ("solo la rilettura", pulito, {"reversed": True, "amount_reversed": 0}),
+                ("solo l'importo riletto", pulito, {"reversed": False, "amount_reversed": 5})):
+            with self.subTest(nome):
+                tr = self._tr(**lista)
+                s = (_StripeDeiVersamenti(tr, [self._po("po_1", "paid", 12)],
+                                          {"po_1": self._mov(self.PY)}) if riletto is None else
+                     _StripeDueFacce(tr, self._tr(**riletto), [self._po("po_1", "paid", 12)],
+                                     {"po_1": self._mov(self.PY)}))
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "stornato", r)
+                self.assertNotIn("/v1/payouts", [c[0] for c in s.chiamate])
+
+    def test_senza_pagamento_dell_host_o_senza_data_non_si_cercano_i_versamenti(self):
+        for nome, altro in (("non e' un pagamento py_", {"destination_payment": "po_x"}),
+                            ("senza data", {"created": None}),
+                            ("data booleana", {"created": True})):
+            with self.subTest(nome):
+                s = _StripeDeiVersamenti(self._tr(**altro), [self._po("po_1", "paid", 12)],
+                                         {"po_1": self._mov(self.PY)})
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "", r)
+                self.assertTrue(r["motivo"].startswith("bonifico senza pagamento"), r)
+                self.assertNotIn("/v1/payouts", [c[0] for c in s.chiamate])
+
+    def test_il_fallito_senza_elenco_dice_il_codice_di_Stripe(self):
+        fallito = self._po("po_9", "failed", 15, reconciliation_status="not_applicable",
+                           failure_code="no_account")
+        r = self._stato(_StripeDeiVersamenti(self._tr(), [fallito], {}))
+        self.assertEqual(r["stato"], "fallito", r)
+        self.assertIn("codice no_account", r["motivo"])
+
+    def test_argomenti_non_validi_lo_dicono(self):
+        c = ProviderConnect(CHIAVE_FINTA, fetch=_StripeDeiVersamenti(self._tr()))
+        for acct, rif in (("", "RIF1"), ("non_un_conto", "RIF1"), (None, "RIF1"),
+                          (_StripeDeiVersamenti.ACCT, ""), (_StripeDeiVersamenti.ACCT, None)):
+            with self.subTest(acct=acct, rif=rif):
+                self.assertEqual(c.stato_versamento(acct, rif, ora=self.ORA)["motivo"],
+                                 "argomenti_non_validi")
+        senza = ProviderConnect("", fetch=_StripeDeiVersamenti(self._tr()))
+        self.assertEqual(senza.stato_versamento(_StripeDeiVersamenti.ACCT, "RIF1")["motivo"],
+                         "argomenti_non_validi")
+
+
 if __name__ == "__main__":
     unittest.main()
