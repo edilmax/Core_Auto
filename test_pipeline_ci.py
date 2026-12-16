@@ -19354,8 +19354,19 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                     # falla ALPINE-CVE-2026-140044 e' il servizio httpd di BusyBox avviato da openrc
                     # (busybox-extras-openrc): la prova guarda il db di apk e il programma busybox, coi nomi scritti
                     # QUI e non letti dall'esame (S6). Una falla nuova di busybox senza i suoi nomi scritti qui e' rossa.
-                    nomi_busybox = {("busybox", "ALPINE-CVE-2026-140044"): {
-                        "lib/apk/db/installed": ("P:busybox-extras", "P:openrc"), "bin/busybox": ("httpd",)}}
+                    # 16/12 sera: le due falle di awk (sub/gsub) e di ash chiedono un ingresso scelto da chi attacca;
+                    # awk e ash girano solo negli script d'avvio dell'immagine: senza sub( e senza nulla che scarichi
+                    script_di_avvio = ("docker-entrypoint.d/10-listen-on-ipv6-by-default.sh",
+                                       "docker-entrypoint.d/15-local-resolvers.envsh",
+                                       "docker-entrypoint.d/20-envsubst-on-templates.sh",
+                                       "docker-entrypoint.d/30-tune-worker-processes.sh")
+                    nomi_busybox = {
+                        ("busybox", "ALPINE-CVE-2026-140044"): {
+                            "lib/apk/db/installed": ("P:busybox-extras", "P:openrc"), "bin/busybox": ("httpd",)},
+                        ("busybox", "ALPINE-CVE-2026-38753"): {
+                            f: ("sub(", "wget", "curl", "/dev/tcp") for f in script_di_avvio},
+                        ("busybox", "ALPINE-CVE-2026-38754"): {
+                            f: ("wget", "curl", "/dev/tcp") for f in script_di_avvio}}
                     self.assertIn(chiave, nomi_busybox, "%s: falla di busybox senza i suoi nomi scritti qui" % (chiave,))
                     for f, nomi in nomi_busybox[chiave].items():
                         su_f = [p for p in prove if p["file"] == f]
