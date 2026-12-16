@@ -1302,11 +1302,13 @@ class TestContrattoAdminAccountsFase192(BaseContratto, unittest.TestCase):
         "admin_account": ("email TEXT PK1", "salt TEXT NOT NULL", "pw_hash TEXT NOT NULL",
                           "ruolo TEXT NOT NULL", "attivo INTEGER NOT NULL",
                           "creato_ts INTEGER NOT NULL", "creato_da TEXT NOT NULL"),
+        # 16/12: i biglietti annullati con «Esci» (nonce + scadenza, nessun dato di persona)
+        "admin_op_annullati": ("nonce TEXT PK1", "exp INTEGER NOT NULL"),
     }
     INDICI = {}
-    UNICI = {"admin_account": ("pk(email)",)}
-    CHECK = {"admin_account": ()}
-    FK = {"admin_account": ()}
+    UNICI = {"admin_account": ("pk(email)",), "admin_op_annullati": ("pk(nonce)",)}
+    CHECK = {"admin_account": (), "admin_op_annullati": ()}
+    FK = {"admin_account": (), "admin_op_annullati": ()}
     TRIGGER = {}
     DENARO = ()
 
