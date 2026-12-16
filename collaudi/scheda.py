@@ -438,6 +438,9 @@ FUORI_CI = {
     "python collaudi/esame_rete.py --scrivi":
         "guasta la rete verso Stripe di PROVA con Toxiproxy per Windows: chiave ed eseguibile "
         "stanno sul computer del fondatore, non in CI (in CI gira solo la sua guardia)",
+    "python collaudi/esame_carico.py --scrivi":
+        "paga su Stripe di PROVA sotto carico: si rifa' a mano col giro `carico.yml` (chiave di "
+        "PROVA fra i segreti, rete di un centro dati; sul PC la rete di casa fa rosse le notifiche)",
     "python collaudi/esame_produzione.py --scrivi":
         "legge gli invarianti sulla macchina di PRODUZIONE (ssh)",
     "python collaudi/esame_produzione.py --casella ogni-ora --scrivi":
