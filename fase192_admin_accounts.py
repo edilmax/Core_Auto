@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import sqlite3
 import time
 from typing import Any, Callable, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 PBKDF2_ITER = 200_000
 RUOLI = ("admin", "supporto")
@@ -73,6 +76,9 @@ class AdminAccounts:
                     email TEXT PRIMARY KEY, salt TEXT NOT NULL, pw_hash TEXT NOT NULL,
                     ruolo TEXT NOT NULL, attivo INTEGER NOT NULL DEFAULT 1,
                     creato_ts INTEGER NOT NULL, creato_da TEXT NOT NULL DEFAULT '')""")
+                # Biglietti annullati con «Esci» (16/12): valgono fino a 'exp', poi si buttano.
+                con.execute("""CREATE TABLE IF NOT EXISTS admin_op_annullati (
+                    nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL)""")
         finally:
             con.close()
 
@@ -160,6 +166,41 @@ class AdminAccounts:
             return False
         finally:
             con.close()
+
+    def annulla_biglietto(self, nonce: str, exp: int) -> bool:
+        """«Esci»: il biglietto con questo nonce non vale piu', fino alla sua scadenza 'exp'
+        (dopo non serve ricordarlo: scade da solo). I gia' scaduti si buttano qui."""
+        con = None
+        try:
+            con = self._apri()
+            with con:
+                con.execute("DELETE FROM admin_op_annullati WHERE exp < ?", (self._now(),))
+                con.execute("INSERT OR REPLACE INTO admin_op_annullati (nonce, exp) VALUES (?,?)",
+                            (str(nonce), int(exp)))
+            return True
+        except Exception:
+            return False                   # chi chiama (fase83 `_gate_logout`) lo dice e risponde 503
+        finally:
+            if con is not None:
+                con.close()
+
+    def biglietto_annullato(self, nonce: str) -> bool:
+        """True se il biglietto e' stato annullato con «Esci». FAIL-CLOSED: se l'archivio non
+        risponde il biglietto si tratta come annullato (resta la chiave principale)."""
+        con = None
+        try:
+            con = self._apri()
+            r = con.execute("SELECT 1 FROM admin_op_annullati WHERE nonce=?",
+                            (str(nonce),)).fetchone()
+            return r is not None
+        except Exception:
+            logger.error("BIGLIETTO OPERATORE NON CONTROLLABILE | codice: archivio_annullati_in_errore"
+                         " | messaggio: lo tratto come annullato, entra solo la chiave principale",
+                         exc_info=True)
+            return True
+        finally:
+            if con is not None:
+                con.close()
 
     def riattiva(self, email: str) -> bool:
         con = self._apri()
