@@ -18157,6 +18157,9 @@ class TestOgniCancellazioneDichiaraSeAzzeraIByte(unittest.TestCase):
                                                  "di una prenotazione: nessun contatto"),
         "fase131_payout_dashboard.py": (False, "identificativo dell'host e un importo, senza "
                                                "nessun contatto: pseudonimo, non anagrafica"),
+        "fase192_admin_accounts.py": (False, "si buttano solo i biglietti annullati e scaduti: "
+                                             "un codice a caso e una scadenza, nessun contatto "
+                                             "(gli account non si cancellano mai: si revocano)"),
         "fase86_email.py": (True, "la coda delle email fallite: indirizzo, oggetto e testo "
                                   "dell'email (voucher, PIN di check-in, link)"),
     }

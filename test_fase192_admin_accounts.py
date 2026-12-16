@@ -151,5 +151,38 @@ class TestGliAccountOperatore(unittest.TestCase):
         self.assertEqual(len(bytes.fromhex(righe[0][1])), 16)
 
 
+class TestIBigliettiAnnullatiConEsci(unittest.TestCase):
+    """16/12: «Esci» annulla il biglietto dell'operatore sul server, fino alla sua scadenza."""
+
+    def setUp(self):
+        self.oro = _Orologio()
+        self.acc = crea_admin_accounts(":memory:", orologio=self.oro)
+
+    def test_annullato_solo_quello_e_gli_scaduti_si_buttano(self):
+        self.assertFalse(self.acc.biglietto_annullato("n1"))
+        self.assertTrue(self.acc.annulla_biglietto("n1", self.oro.t + 100))
+        self.assertTrue(self.acc.biglietto_annullato("n1"))
+        self.assertFalse(self.acc.biglietto_annullato("n2"), "annullarne uno non annulla gli altri")
+        self.oro.t += 101                      # n1 e' scaduto: il prossimo annullo lo butta
+        self.assertTrue(self.acc.annulla_biglietto("n2", self.oro.t + 100))
+        self.assertFalse(self.acc.biglietto_annullato("n1"), "lo scaduto si butta (scade da solo)")
+        self.assertTrue(self.acc.biglietto_annullato("n2"))
+
+    def test_scaduto_esatto_resta_fino_al_suo_secondo(self):
+        self.acc.annulla_biglietto("n1", self.oro.t)          # scade proprio adesso
+        self.acc.annulla_biglietto("n2", self.oro.t + 100)
+        self.assertTrue(self.acc.biglietto_annullato("n1"), "exp == adesso non si butta ancora")
+
+    def test_archivio_guasto_annullo_dice_no_e_il_biglietto_non_vale(self):
+        """D19: l'archivio che non risponde. «Esci» deve sapere che non ha annullato, e un
+        biglietto che non si puo' controllare NON vale (fail-closed)."""
+        def rotto():
+            raise sqlite3.OperationalError("disco rotto")
+        self.acc._cf = rotto
+        self.assertFalse(self.acc.annulla_biglietto("n1", self.oro.t + 100))
+        self.assertTrue(self.acc.biglietto_annullato("n1"),
+                        "archivio guasto: il biglietto va trattato come annullato")
+
+
 if __name__ == "__main__":
     unittest.main()

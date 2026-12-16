@@ -3482,7 +3482,7 @@ class RouterHTTP:
                 return None
             if int(exp) < int(_t.time()):
                 return None
-            return {"email": email, "ruolo": ruolo}
+            return {"email": email, "ruolo": ruolo, "nonce": nonce, "exp": int(exp)}
         except Exception:
             return None
 
@@ -3508,6 +3508,8 @@ class RouterHTTP:
             return None
         aa = getattr(self._sys, "admin_accounts", None)
         if aa is not None:
+            if aa.biglietto_annullato(d["nonce"]):   # «Esci» (16/12): annullato sul server
+                return None
             return aa.ruolo_attivo(d["email"])   # revocato/cambiato -> None/nuovo ruolo, all'istante
         return d.get("ruolo")
 
@@ -15575,6 +15577,14 @@ class RouterHTTP:
         logout la ri-navigazione a una pagina riservata torna al login (con le pagine gia'
         marcate no-store, il browser non ne conserva copia)."""
         vuoti = [("bv_admin", "", 0), ("bv_host", "", 0), ("bv_bunker", "", 0)]
+        # «Esci» dell'OPERATORE (16/12): il suo biglietto firmato valeva fino a 8 ore anche dopo
+        # l'uscita. Se lo manda, si annulla sul server (fase192, su disco). Chi lo manda lo ha gia'.
+        d = self._verifica_op(headers.get("X-Admin-Op", "") or headers.get("x-admin-op", ""))
+        aa = getattr(self._sys, "admin_accounts", None)
+        if d and (aa is None or not aa.annulla_biglietto(d["nonce"], d["exp"])):
+            logger.error("ESCI OPERATORE: biglietto NON annullato sul server | codice: "
+                         "annullo_non_scritto | messaggio: resta valido fino alla scadenza")
+            return 503, {"errore": "biglietto_non_annullato", "_cookie": vuoti}
         return 200, {"ok": True, "_cookie": vuoti}
 
     def _host_calendario_prezzi(self, query, headers):

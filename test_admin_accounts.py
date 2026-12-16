@@ -187,6 +187,31 @@ class TestAdminAccounts(unittest.TestCase):
         self.assertEqual(s, 401, "il biglietto dell'operatore ha aperto il bunker: %r" % (o,))
         self.assertNotIn("sessione", o)
 
+    # ── 16/12: all'«Esci» il biglietto dell'operatore restava valido sul server fino a 8 ore
+    # (firmato, nessuna revoca): chi l'aveva copiato continuava a entrare. Ora «Esci» lo annulla
+    # in un elenco su disco (fase192), letto da OGNI processo e dopo un riavvio.
+    def test_esci_annulla_il_biglietto_sul_server_anche_dopo_un_riavvio(self):
+        self._crea("sup@x.it", "password123", "supporto")
+        tok = self._login_op("sup@x.it", "password123")[1]["op_token"]
+        altro = self._login_op("sup@x.it", "password123")[1]["op_token"]   # un altro dispositivo
+        # un SECONDO server sugli stessi archivi: e' il riavvio (o un altro processo)
+        sis2 = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"h" * 32, db_payout=self.d + "/p.db",
+            db_finanza=self.d + "/fin.db"))
+        r2 = crea_router(sis2, host_key="hk", admin_key="ak", base_url="https://x")
+
+        def g2(h):
+            return r2.gestisci("GET", "/api/admin/prenotazioni", {}, None, h)[0]
+        H = {"X-Admin-Op": tok, **IP}
+        self.assertEqual(g2(H), 200, "premessa: il secondo server accetta il biglietto")
+        s, o = self.g("POST", "/api/gate/logout", None, H)
+        self.assertEqual(s, 200, o)
+        self.assertEqual(self.g("GET", "/api/admin/prenotazioni", None, H)[0], 401,
+                         "dopo «Esci» il biglietto dell'operatore apre ancora il pannello")
+        self.assertEqual(g2(H), 401, "dopo «Esci» il biglietto vale ancora per l'altro server")
+        self.assertEqual(g2({"X-Admin-Op": altro, **IP}), 200,
+                         "«Esci» su un dispositivo non deve buttare fuori l'operatore dagli altri")
+
 
 class TestCoerenzaAutenticazioneAutorizzazione(unittest.TestCase):
     """I DUE strati (chi sei / cosa puoi) devono dire la STESSA cosa sullo stesso chiamante.

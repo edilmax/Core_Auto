@@ -125,6 +125,58 @@ async function api(metodo, percorso, corpo, intestazioni) {
       }
     }
     await ctx.close();
+
+    // 4) «Esci» (16/12): il biglietto dell'operatore deve smettere di valere SUL SERVER, non solo
+    //    sparire dal browser (prima restava buono fino a 8 ore per chi l'aveva copiato)
+    if (haCampi) {
+      const ctx4 = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const p4 = await ctx4.newPage();
+      p4.on('pageerror', e => sacco.push(`pagina (Esci): ${String(e).slice(0, 160)}`));
+      await p4.goto(BASE + '/entra-admin', { waitUntil: 'networkidle', timeout: 20000 });
+      await p4.fill('#em', EMAIL);
+      await p4.fill('#pw', PW);
+      await Promise.all([
+        p4.waitForNavigation({ waitUntil: 'networkidle', timeout: 20000 }).catch(() => {}),
+        p4.click('#go'),
+      ]);
+      await p4.waitForTimeout(1500);
+      const biglietto = await p4.evaluate(() => localStorage.getItem('bookinvip_admin_op'));
+      const prima = biglietto ? (await api('GET', '/api/admin/prenotazioni', undefined, { 'X-Admin-Op': biglietto })).status : 0;
+      if (esigi(prima === 200, `premessa dell'«Esci»: il biglietto appena preso non apre il pannello (${prima})`)) {
+        await Promise.all([
+          p4.waitForNavigation({ waitUntil: 'networkidle', timeout: 20000 }).catch(() => {}),
+          p4.click('#btnLogout'),
+        ]);
+        await p4.waitForTimeout(1500);
+        const dopoEsci = (await api('GET', '/api/admin/prenotazioni', undefined, { 'X-Admin-Op': biglietto })).status;
+        esigi(dopoEsci === 401, `dopo «Esci» il biglietto dell'operatore apre ancora il pannello (${dopoEsci})`);
+      }
+      await ctx4.close();
+
+      // 5) «Esci» che il server NON riesce ad annullare (503): il pannello non deve buttare il
+      //    biglietto in silenzio, ma tenerlo e dirlo, cosi' l'operatore riprova
+      const ctx5 = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const p5 = await ctx5.newPage();
+      await p5.goto(BASE + '/entra-admin', { waitUntil: 'networkidle', timeout: 20000 });
+      await p5.fill('#em', EMAIL);
+      await p5.fill('#pw', PW);
+      await Promise.all([
+        p5.waitForNavigation({ waitUntil: 'networkidle', timeout: 20000 }).catch(() => {}),
+        p5.click('#go'),
+      ]);
+      await p5.waitForTimeout(1500);
+      if (esigi(new URL(p5.url()).pathname === '/admin.html', 'premessa del 503: l\'operatore non e\' entrato')) {
+        await p5.route('**/api/gate/logout', r => r.fulfill({ status: 503, contentType: 'application/json',
+          body: '{"errore":"biglietto_non_annullato"}' }));
+        await p5.click('#btnLogout');
+        await p5.waitForTimeout(2000);
+        const tenuto = await p5.evaluate(() => localStorage.getItem('bookinvip_admin_op'));
+        esigi(!!tenuto, 'col 503 il pannello ha buttato il biglietto ancora valido sul server');
+        const avviso = (await p5.innerText('#msg').catch(() => '')) || '';
+        esigi(avviso.trim().length > 0, 'col 503 il pannello non dice niente all\'operatore');
+      }
+      await ctx5.close();
+    }
   } finally {
     await browser.close();
   }

@@ -19641,5 +19641,57 @@ class TestCarico4bLaCommissioneDelBloccoSiChiedeALucchettoAperto(_BancoDelBlocco
                           "rimandata a una notifica che non c'e': non la scrive nessuno")
 
 
+class TestEsciAnnullaIlBigliettoDellOperatore(unittest.TestCase):
+    """16/12: `_gate_logout` annulla sul server il biglietto dell'operatore (fase192). Il caso
+    «impossibile» si costruisce a mano (D19): l'archivio che non scrive l'annullo."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.sis = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"h" * 32, db_payout=self.d + "/p.db",
+            db_finanza=self.d + "/fin.db"))
+        self.r = crea_router(self.sis, host_key="hk", admin_key="ak", base_url="https://x")
+        self.tok = self.r._firma_op("sup@x.it", "supporto")
+        self.sis.admin_accounts.crea("sup@x.it", "password123", "supporto")
+
+    def _esci(self, h):
+        return self.r.gestisci("POST", "/api/gate/logout", {}, None, h)
+
+    def test_senza_biglietto_o_con_uno_falso_resta_l_uscita_di_sempre(self):
+        for h in ({}, {"X-Admin-Op": "op|x@x.it|supporto|9999999999|n|00"}):
+            s, o = self._esci(h)
+            self.assertEqual(s, 200, o)
+            self.assertEqual({c[0] for c in o["_cookie"]}, {"bv_admin", "bv_host", "bv_bunker"})
+
+    def test_annullo_non_scritto_risponde_503_e_lo_dice(self):
+        self.sis.admin_accounts.annulla_biglietto = lambda nonce, exp: False
+        with self.assertLogs("core_auto.server", level="ERROR") as reg:
+            s, o = self._esci({"X-Admin-Op": self.tok})
+        self.assertEqual(s, 503, o)
+        self.assertEqual(o["errore"], "biglietto_non_annullato")
+        self.assertEqual({c[0] for c in o["_cookie"]}, {"bv_admin", "bv_host", "bv_bunker"},
+                         "anche se l'annullo non si scrive, il browser esce lo stesso")
+        self.assertIn("annullo_non_scritto", "\n".join(reg.output))
+
+    def test_senza_registro_degli_operatori_non_dice_ok(self):
+        """Senza fase192 il biglietto vale col ruolo firmato (`_ruolo_operatore`): «Esci» non
+        puo' annullarlo, quindi non deve rispondere «ok» come se l'avesse fatto."""
+        self.sis.admin_accounts = None
+        with self.assertLogs("core_auto.server", level="ERROR") as reg:
+            s, o = self._esci({"X-Admin-Op": self.tok})
+        self.assertEqual(s, 503, o)
+        self.assertEqual(o["errore"], "biglietto_non_annullato")
+        self.assertIn("annullo_non_scritto", "\n".join(reg.output))
+
+    def test_annullo_riceve_il_nonce_e_la_scadenza_del_biglietto(self):
+        visti = []
+        self.sis.admin_accounts.annulla_biglietto = lambda nonce, exp: visti.append((nonce, exp)) or True
+        s, _o = self._esci({"x-admin-op": self.tok})            # anche minuscolo
+        self.assertEqual(s, 200)
+        _op, _em, _ru, exp, nonce, _sig = self.tok.split("|")
+        self.assertEqual(visti, [(nonce, int(exp))])
+
+
 if __name__ == "__main__":
     unittest.main()
