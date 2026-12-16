@@ -153,6 +153,40 @@ class TestAdminAccounts(unittest.TestCase):
         self.assertEqual(self.g("GET", "/api/admin/prenotazioni", None, H)[0], 401,
                          "dopo la revoca il token operatore non deve piu' autenticare")
 
+    # ── 16/12: da quando l'operatore entra dalla PAGINA, il pannello aperto ripete il suo
+    # biglietto ogni minuto. Un biglietto scaduto o revocato NON e' un tentativo di indovinare
+    # la chiave principale: non deve bloccare l'indirizzo (e con lui il fondatore).
+    def test_biglietto_scaduto_non_blocca_la_chiave_principale(self):
+        self._crea("sup@x.it", "password123", "supporto")
+        scaduto = self.r._firma_op("sup@x.it", "supporto", ttl_sec=-60)
+        for _ in range(30):              # mezz'ora di pannello aperto, due richieste al minuto
+            s, _o = self.g("GET", "/api/admin/prenotazioni", None, {"X-Admin-Op": scaduto, **IP})
+            self.assertEqual(s, 401)
+        s, o = self.g("GET", "/api/admin/prenotazioni", None, {"X-Admin-Key": "ak", **IP})
+        self.assertEqual(s, 200, "la chiave principale dallo stesso indirizzo e' stata bloccata "
+                                 "dal biglietto scaduto dell'operatore: %r" % (o,))
+
+    def test_chiave_sbagliata_col_biglietto_conta_ancora(self):
+        """Anti-vacuita': un biglietto (anche valido) accanto a chiavi sbagliate non spegne il
+        buttafuori sulle chiavi."""
+        self._crea("sup@x.it", "password123", "supporto")
+        scaduto = self.r._firma_op("sup@x.it", "supporto", ttl_sec=-60)
+        for _ in range(30):
+            self.g("GET", "/api/admin/prenotazioni", None,
+                   {"X-Admin-Op": scaduto, "X-Admin-Key": "sbagliata", **IP})
+        s, _o = self.g("GET", "/api/admin/prenotazioni", None, {"X-Admin-Key": "ak", **IP})
+        self.assertEqual(s, 401, "dopo 30 chiavi sbagliate l'indirizzo deve restare bloccato")
+
+    def test_il_biglietto_operatore_non_apre_il_bunker(self):
+        """Il bunker chiede la CHIAVE PRINCIPALE + il codice: il biglietto di un operatore (anche
+        di ruolo admin) non e' la chiave principale, e ora il pannello lo manda anche li'."""
+        self._crea("sup@x.it", "password123", "admin")
+        tok = self._login_op("sup@x.it", "password123")[1]["op_token"]
+        s, o = self.g("POST", "/api/bunker/login", {"codice": "SuperPw@1"},
+                      {"X-Admin-Op": tok, **IP})
+        self.assertEqual(s, 401, "il biglietto dell'operatore ha aperto il bunker: %r" % (o,))
+        self.assertNotIn("sessione", o)
+
 
 class TestCoerenzaAutenticazioneAutorizzazione(unittest.TestCase):
     """I DUE strati (chi sei / cosa puoi) devono dire la STESSA cosa sullo stesso chiamante.

@@ -1084,6 +1084,14 @@ jobs:
           BASE_VISIVO: http://127.0.0.1:8095
         run: node collaudi/admin_storna_browser.js
 
+      # L'OPERATORE DI SUPPORTO ENTRA DALLA PAGINA (16/12, difetto trovato dal fondatore): creato
+      # nel bunker, entra da /entra-admin con email e password e il pannello lavora col suo
+      # biglietto (X-Admin-Op), mai con la chiave principale.
+      - name: L'operatore di supporto entra con email e password
+        env:
+          BASE_VISIVO: http://127.0.0.1:8095
+        run: node collaudi/admin_operatore_browser.js
+
       - name: Spegni il terzo banco
         if: always()
         run: kill "$(cat server_pin.pid)" 2>/dev/null || true
