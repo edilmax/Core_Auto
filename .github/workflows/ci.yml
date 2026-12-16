@@ -497,8 +497,10 @@ jobs:
       # importano quello che importano i test. Piu' mypy, alla versione del job qualita:
       # `--riesegui` rifa' anche collaudi/esame_mypy.py, che senza mypy si ferma con uscita 2
       # (visto il 22/11 sulla PR #341: la casella «rifatta in CI no», cancello rosso).
+      # E CrossHair (16/12), alla versione su cui e' provato `collaudi/esame_crosshair.py`
+      # (VERSIONE_PROVATA): senza, l'esame della sua casella si ferma con uscita 2.
       - name: Dipendenze di test
-        run: pip install -r requirements.txt hypothesis pyyaml coverage z3-solver mypy==1.19.1
+        run: pip install -r requirements.txt hypothesis pyyaml coverage z3-solver mypy==1.19.1 crosshair-tool==0.0.118
       # Java e TLC, come nel job qualita: `--riesegui` rifa' anche collaudi/esame_tla.py, che
       # senza Java o col jar sbagliato si ferma con uscita 2 (la lezione del 22/11 su mypy).
       - uses: actions/setup-java@v6
@@ -555,7 +557,9 @@ jobs:
       # Si alzano di proposito, rifacendo la fotografia e leggendo cosa e' cambiato.
       # pyyaml: collaudi/esame_mypy.py legge questo file come YAML per sapere se il suo passo
       # blocca davvero (senza, si ferma con uscita 2 e il passo e' rosso).
-      - run: pip install ruff==0.15.22 bandit==1.8.6 pip-audit==2.9.0 semgrep==1.136.0 mypy==1.19.1 pyyaml==6.0.2
+      # crosshair-tool: collaudi/esame_crosshair.py (passo «CrossHair sugli importi» qui sotto),
+      # alla versione su cui l'esame e' provato; con un'altra l'esame si ferma.
+      - run: pip install ruff==0.15.22 bandit==1.8.6 pip-audit==2.9.0 semgrep==1.136.0 mypy==1.19.1 pyyaml==6.0.2 crosshair-tool==0.0.118
       # --- GATE VERO 1 -------------------------------------------------------
       # Selezione STRETTA: solo regole da "bug certo" o "buco di sicurezza certo".
       # Oggi vale ZERO rilievi su tutto il prodotto -> se si accende, e' un difetto
@@ -604,6 +608,15 @@ jobs:
         env:
           TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
         run: python collaudi/esame_tla.py
+      # --- GATE VERO 1d: CROSSHAIR SULLE CONDIZIONI DEGLI IMPORTI (dal 2026-12-16) -----------
+      # CrossHair cerca un ingresso che rompa le condizioni scritte in collaudi/contratti_crosshair.py
+      # (commissione, tariffa tecnica, divisione fra ospiti, rimborso, netto dell'host da cui nasce
+      # il bonifico). A OGNI PR, non solo quando la casella si riscrive: una PR che rompe un calcolo
+      # dei soldi si ferma qui. L'esame prima prova se stesso (tre condizioni false messe apposta
+      # devono cadere sulla loro riga) e controlla che questo passo resti bloccante.
+      # VISTO ROSSO: con la divisione fra ospiti rotta apposta in fase65 (16/12) il giro e' rosso.
+      - name: CrossHair sulle condizioni degli importi (BLOCCA)
+        run: python collaudi/esame_crosshair.py
       # ⛔ `pip-audit` SENZA `-r` guarda l'ambiente in cui gira: qui dentro c'e'
       #    ruff, bandit, mypy e semgrep, cioe' gli ATTREZZI, non il prodotto.
       #    Misurato il 2026-08-26: 136 falle in 31 pacchetti dell'ambiente contro
