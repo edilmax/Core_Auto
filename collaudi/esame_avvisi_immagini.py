@@ -265,6 +265,41 @@ ECCEZIONI.update({
         "contesto_nginx": True, "dal": "2026-12-02", "scadenza": "2026-12-15"},
 })
 
+# 16/12/2026 sera. I giri 49888922084 (push) e 49889193138 (manuale con ZAP) su 27cc4c1 erano ROSSI per due falle
+# nuove di busybox 1.37.0-r31, riparate in Alpine 3.24 con la r33 (CVE-2026-38754) e la r34 (CVE-2026-38753) (secdb di
+# v3.24/main letto quella sera). Docker Hub letto quella sera: la 1.31.11-alpine piu' nuova (indice sha256:25a0ee12...,
+# 14/12) ha ancora la r31 (misurato con `apk list -I` dentro l'immagine): nessuna immagine ufficiale le ripara. Testo
+# intero degli avvisi letto da OSV quella sera: tutte e due sono un blocco (DoS) che chiede a chi attacca di FORNIRE
+# l'ingresso: un programma awk (CVE-2026-38753, awk_sub: le funzioni sub() e gsub() di awk) o un testo da spezzare
+# alla shell ash (CVE-2026-38754, ifsbreakup). Misurato nel contenitore vivo casavip_nginx (impronta 05bbdd39): girano
+# solo nginx master e worker (PID 1 e' nginx: l'avvio fa `exec "$@"`); awk e ash girano solo all'avvio, negli script
+# dell'immagine in /docker-entrypoint.d, su testi che scrivono l'immagine, il compose e Docker (/etc/resolv.conf),
+# non chi si collega; gli script non usano sub() ne' gsub() e non scaricano niente (wget, curl, /dev/tcp: zero).
+# La prova guarda i quattro script per nome esatto; il compose (`contesto_nginx`) non ha `command:`, `entrypoint:`
+# ne' `env_file:`. Scadenza corta, apposta: arrivata l'immagine con la r34, l'impronta si cambia con la fase `nginx`
+# di D17 e queste voci cadono da sole (versione).
+_SCRIPT_DI_AVVIO_NGINX = ("docker-entrypoint.d/10-listen-on-ipv6-by-default.sh",
+                          "docker-entrypoint.d/15-local-resolvers.envsh",
+                          "docker-entrypoint.d/20-envsubst-on-templates.sh",
+                          "docker-entrypoint.d/30-tune-worker-processes.sh")
+_NON_SCARICANO = ("wget", "curl", "/dev/tcp")
+ECCEZIONI.update({
+    ("busybox", "ALPINE-CVE-2026-38753"): {
+        "motivo": "la falla e' in sub()/gsub() di awk con un programma awk scelto da chi attacca: awk gira solo "
+                  "all'avvio, negli script dell'immagine, che non usano sub() ne' gsub() e non scaricano niente",
+        "versione": "1.37.0-r31",
+        "prove": tuple({"file": f, "esatto": True, "presenti": ("#!/bin/sh",),
+                        "simboli_assenti": ("sub(",) + _NON_SCARICANO} for f in _SCRIPT_DI_AVVIO_NGINX),
+        "contesto_nginx": True, "dal": "2026-12-16", "scadenza": "2026-12-30"},
+    ("busybox", "ALPINE-CVE-2026-38754"): {
+        "motivo": "la falla e' in ash con un testo scelto da chi attacca: ash gira solo all'avvio, negli script "
+                  "dell'immagine, su testi dell'immagine, del compose e di Docker; gli script non scaricano niente",
+        "versione": "1.37.0-r31",
+        "prove": tuple({"file": f, "esatto": True, "presenti": ("#!/bin/sh",), "simboli_assenti": _NON_SCARICANO}
+                       for f in _SCRIPT_DI_AVVIO_NGINX),
+        "contesto_nginx": True, "dal": "2026-12-16", "scadenza": "2026-12-30"},
+})
+
 NON_GUARDA = (
     "i pacchetti Debian e pip dell'immagine dell'app: il Dockerfile fa `apt-get upgrade` alla "
     "costruzione, quindi la base ufficiale non e' cio' che gira. Li guarda Trivy nel job "
