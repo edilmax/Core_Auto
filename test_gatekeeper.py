@@ -121,6 +121,31 @@ class TestGatekeeper(unittest.TestCase):
         self.assertIn("no-store", hd.get("cache-control", ""))
         self.assertIn("adminkey", body)                  # ORA sì: struttura dashboard servita
 
+    # ── 3b) l'OPERATORE (fase192) entra dalla PAGINA con email e password (16/12) ──
+    # Difetto trovato dal fondatore: /entra-admin chiedeva solo la chiave principale e il
+    # pannello mandava solo X-Admin-Key: l'operatore creato nel bunker non poteva entrare.
+    # La prova col browser vero e' collaudi/admin_operatore_browser.js; qui il contratto.
+    def test_operatore_entra_dalla_pagina_con_email_e_password(self):
+        st, _hd, pagina, _ = self.req("GET", "/entra-admin")
+        self.assertEqual(st, 200)
+        self.assertIn('id="em" type="email"', pagina)
+        self.assertIn('id="pw" type="password"', pagina)
+        self.assertIn("JSON.stringify({email:em,password:pw})", pagina)
+        self.assertIn("bookinvip_admin_op", pagina)       # dove il pannello cerca il biglietto
+        aa = self.sis.admin_accounts
+        aa.crea("supporto.gate@x.it", "password123", "supporto")
+        st, _hd, body, cookies = self.req(
+            "POST", "/api/admin/login", {"Content-Type": "application/json"},
+            '{"email":"supporto.gate@x.it","password":"password123"}')
+        self.assertEqual(st, 200, body)
+        self.assertIn("op_token", body)
+        sc = next((c for c in cookies if c.startswith("bv_admin=")), "")
+        st, _hd, pannello, _ = self.req("GET", "/admin.html",
+                                        {"Cookie": "bv_admin=" + self._valore_cookie(sc)})
+        self.assertEqual(st, 200)
+        self.assertIn("'X-Admin-Op'", pannello)            # il pannello sa mandare il biglietto
+        self.assertIn("bookinvip_admin_op", pannello)
+
     def test_admin_chiave_errata_niente_cookie(self):
         st, hd, body, cookies = self.req(
             "POST", "/api/admin/login", {"X-Admin-Key": "SBAGLIATA"})

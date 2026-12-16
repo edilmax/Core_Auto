@@ -2217,12 +2217,32 @@ def pagina_login_gate(livello: str, base_url: str = "", lang: str = "it") -> str
     sotto = sotto_js = ""          # footer (Registrati / Password dimenticata) — solo per l'host
     if livello == "admin":
         titolo, sub = "Area amministrazione", "Accesso riservato"
-        campi = ('<input id="k" type="password" placeholder="Chiave admin" '
-                 'autocomplete="current-password" aria-label="Chiave admin">')
-        js = ("var k=document.getElementById('k').value;"
-              "if(!k){msg('Inserisci la chiave.');return;}btn(true);try{"
+        # OPERATORE (fase192) con email e password, OPPURE la chiave principale. Prima c'era solo
+        # la chiave: l'operatore creato nel bunker non aveva una pagina da cui entrare (16/12).
+        # Il suo biglietto va in 'bookinvip_admin_op', che il pannello manda come X-Admin-Op.
+        campi = ('<input id="em" type="email" placeholder="Email operatore" autocomplete="username" '
+                 'aria-label="Email operatore"><input id="pw" type="password" '
+                 'placeholder="Password operatore" autocomplete="current-password" '
+                 'aria-label="Password operatore">'
+                 '<div class="sub" style="text-align:center;margin:.2rem 0 .7rem">'
+                 'oppure la chiave principale</div>'
+                 '<input id="k" type="password" placeholder="Chiave admin" '
+                 'autocomplete="off" aria-label="Chiave admin">')
+        js = ("var em=document.getElementById('em').value,pw=document.getElementById('pw').value,"
+              "k=document.getElementById('k').value;"
+              "if(em||pw){if(!em||!pw){msg('Inserisci email e password.');return;}btn(true);try{"
+              "var ro=await fetch('/api/admin/login',{method:'POST',headers:"
+              "{'Content-Type':'application/json'},body:JSON.stringify({email:em,password:pw})});"
+              "var d=null;try{d=await ro.json();}catch(_){}"
+              "if(ro.status===200&&d&&d.op_token){try{localStorage.setItem('bookinvip_admin_op',d.op_token);"
+              "localStorage.removeItem('bookinvip_admin_key');}catch(e){}location.replace('/admin.html');}"
+              "else if(ro.status===429){msg('Troppi tentativi, riprova tra poco.');btn(false);}"
+              "else{msg('Email o password errata.');btn(false);}"
+              "}catch(e){msg('Errore di rete.');btn(false);}return;}"
+              "if(!k){msg('Inserisci email e password, oppure la chiave.');return;}btn(true);try{"
               "var r=await fetch('/api/admin/login',{method:'POST',headers:{'X-Admin-Key':k}});"
-              "if(r.status===200){try{localStorage.setItem('bookinvip_admin_key',k);}catch(e){}"
+              "if(r.status===200){try{localStorage.setItem('bookinvip_admin_key',k);"
+              "localStorage.removeItem('bookinvip_admin_op');}catch(e){}"
               "location.replace('/admin.html');}"
               "else if(r.status===429){msg('Troppi tentativi, riprova tra poco.');btn(false);}"
               "else{msg('Chiave errata.');btn(false);}"
@@ -3425,6 +3445,11 @@ class RouterHTTP:
         if tok and self._ruolo_operatore(headers) is not None:
             return True
         fornita = headers.get("X-Admin-Key", "") or headers.get("x-admin-key", "")
+        if tok and not fornita:
+            # Biglietto scaduto o revocato e nessuna chiave: NON e' un tentativo di indovinare la
+            # chiave principale (il biglietto e' firmato, non si indovina). Contarlo bloccava
+            # l'indirizzo, fondatore compreso, mentre il pannello dell'operatore ripete ogni minuto.
+            return False
         return self._auth_con_rate("admin", str(fornita), str(self._admin_key), headers)
 
     def _firma_op(self, email, ruolo, ttl_sec=28800):
@@ -4235,8 +4260,12 @@ class RouterHTTP:
             if not ok:
                 logger.critical("BUNKER login BLOCCATO (rate-limit) ip=%s attesa=%ds", ip, attesa)
                 return 429, {"errore": "troppi_tentativi", "riprova_tra_sec": attesa}
-        # 1° fattore: chiave admin. Se sbagliata -> NON autorizzato (loggato critico).
-        if not self._auth_admin(headers):
+        # 1° fattore: la CHIAVE PRINCIPALE. Se sbagliata -> NON autorizzato (loggato critico).
+        # Non _auth_admin: quello accetta anche il biglietto di un operatore (fase192), e il
+        # bunker -- che crea gli operatori -- non si apre con il biglietto di un operatore.
+        fornita = headers.get("X-Admin-Key", "") or headers.get("x-admin-key", "")
+        if self._admin_key is None or not self._auth_con_rate(
+                "admin", str(fornita), str(self._admin_key), headers):
             logger.critical("BUNKER: chiave admin ERRATA (tentativo intrusione) ip=%s", ip)
             if k:
                 self._rate.fallito(k)
