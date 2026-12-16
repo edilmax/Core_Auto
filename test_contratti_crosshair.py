@@ -136,10 +136,24 @@ class TestLEsameCrossHairNonPuoBarare(unittest.TestCase):
     def test_se_l_autoprova_non_trova_l_errore_l_esame_si_ferma(self):
         with mock.patch.object(E, "autoprova", return_value=(False, "nessun controesempio")), \
                 mock.patch.object(E, "crosshair_cmd", return_value="crosshair"), \
-                mock.patch.object(E, "versione", return_value=E.VERSIONE_PROVATA):
+                mock.patch.object(E, "ambiente_crosshair", return_value=(E.VERSIONE_PROVATA, (3, 11))):
             ok, pre = E.precondizioni()
         self.assertFalse(ok)
         self.assertIn("AUTOPROVA: CrossHair trova l'errore messo apposta", [n for n, _, _ in pre])
+
+    def test_crosshair_su_python_3_9_ferma_l_esame_prima_dell_autoprova(self):
+        # misurato il 16/12 nel job `caselle`: su 3.9 CrossHair 0.0.118 non parte nemmeno
+        with mock.patch.object(E, "autoprova") as autoprova, \
+                mock.patch.object(E, "crosshair_cmd", return_value="crosshair"), \
+                mock.patch.object(E, "ambiente_crosshair", return_value=(E.VERSIONE_PROVATA, (3, 9))):
+            ok, pre = E.precondizioni()
+        self.assertFalse(ok)
+        esiti = {n: o for n, o, _ in pre}
+        self.assertFalse([o for n, o in esiti.items() if n.startswith("il Python di CrossHair")][0])
+        autoprova.assert_not_called()
+
+    def test_senza_il_python_di_crosshair_non_c_e_versione(self):
+        self.assertEqual(E.ambiente_crosshair(os.path.join(E.QUI, "non_esiste", "crosshair")), (None, None))
         with mock.patch.object(E, "precondizioni", return_value=(False, [])), \
                 mock.patch.object(E, "lancia") as lancia:
             self.assertEqual(E.main(["--scrivi"]), 2)
@@ -203,8 +217,8 @@ class TestLEsameCrossHairNonPuoBarare(unittest.TestCase):
             "passo tolto": ci.replace(passo, "run: echo niente\n"),
             "; true": ci.replace(passo, "run: python collaudi/esame_crosshair.py; true\n"),
             "versione diversa": ci.replace(pin, "crosshair-tool==0.0.1", 1),
-            "non installato in caselle": ci.replace(" " + pin + "\n", "\n", 1)
-            if ci.count(pin) == 2 else ci,
+            "non installato in caselle": ci.replace("requirements.txt " + pin + "\n", "requirements.txt\n", 1),
+            "non installato in qualita": ci.replace("pyyaml==6.0.2 " + pin + "\n", "pyyaml==6.0.2\n", 1),
         }
         for come, testo in spenti.items():
             self.assertNotEqual(testo, ci, "l'iniezione %r non ha cambiato niente" % come)

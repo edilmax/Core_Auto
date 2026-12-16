@@ -112,12 +112,25 @@ def crosshair_cmd():
     return vicino if os.path.exists(vicino) else shutil.which("crosshair")
 
 
-def versione():
+def ambiente_crosshair(cmd=None):
+    """(versione di crosshair-tool, (maggiore, minore) del Python) chiesti al Python CHE ESEGUE
+    `crosshair`, non a quello di questo esame: nel job `caselle` l'esame gira su 3.9 e CrossHair
+    in un ambiente 3.11 a parte (su 3.9 CrossHair 0.0.118 non parte, misurato il 16/12).
+    (None, None) se quel Python non si trova o non risponde."""
+    cmd = cmd or crosshair_cmd()
+    if not cmd:
+        return None, None
+    py = os.path.join(os.path.dirname(os.path.realpath(cmd)), "python" + (".exe" if os.name == "nt" else ""))
+    if not os.path.exists(py):
+        return None, None
+    domanda = ("import sys, importlib.metadata as m; "
+               "print(m.version('crosshair-tool'), sys.version_info[0], sys.version_info[1])")
     try:
-        from importlib.metadata import version
-        return version("crosshair-tool")
-    except Exception:
-        return None
+        r = subprocess.run([py, "-c", domanda], capture_output=True, text=True, timeout=120)  # nosec B603
+        v, mag, mino = r.stdout.split()
+        return v, (int(mag), int(mino))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None, None
 
 
 def contratti_dichiarati(percorso=CONTRATTI):
@@ -174,8 +187,12 @@ def rami_raggiunti():
 JOB_CI = "qualita"
 PASSO_CI = "python collaudi/esame_crosshair.py"
 CI_YML = os.path.join(RADICE, ".github", "workflows", "ci.yml")
-# i job che fanno girare l'esame: `qualita` a ogni PR, `caselle` quando la PR riscrive la casella
+# i job che fanno girare l'esame: `qualita` a ogni PR, `caselle` quando la PR riscrive la casella.
+# In `caselle` l'esame gira su Python 3.9, dove CrossHair 0.0.118 NON parte (AttributeError su
+# base64._b32encode, misurato il 16/12): li' CrossHair sta in un ambiente 3.11 a parte, e
+# `ambiente_crosshair` chiede versione e Python al suo interprete
 JOB_CHE_INSTALLANO = ("qualita", "caselle")
+PYTHON_MINIMO = (3, 10)
 
 
 def passo_ci_bloccante(testo_ci):
@@ -219,7 +236,7 @@ def passo_ci_bloccante(testo_ci):
     for nome in JOB_CHE_INSTALLANO:
         passi_job = (jobs.get(nome) or {}).get("steps") or []
         testo = " ".join(str(s.get("run", "")) for s in passi_job if isinstance(s, dict))
-        if not re.search(r"pip install [^\n]*" + re.escape(pin) + r"(\s|$)", testo):
+        if not re.search(r"pip\"?\s+install [^\n]*" + re.escape(pin) + r"(\s|$)", testo):
             return False, "il job %r non installa %s" % (nome, pin)
     return True, "%s esegue %r, bloccante, aspettato dal gate; %s in %s" % (
         JOB_CI, PASSO_CI, pin, " e ".join(JOB_CHE_INSTALLANO))
@@ -294,9 +311,11 @@ def precondizioni():
     i = indice_casella()
     fuori.append(("UNA condizione del blocco nomina CrossHair", i is not None, "indice %s" % i))
     fuori.append(("il programma crosshair c'e'", bool(crosshair_cmd()), crosshair_cmd() or "non trovato"))
-    v = versione()
+    v, py = ambiente_crosshair()
     fuori.append(("la versione di CrossHair e' quella provata", v == VERSIONE_PROVATA,
                   "%s (provato su %s)" % (v, VERSIONE_PROVATA)))
+    fuori.append(("il Python di CrossHair e' almeno %d.%d (su 3.9 non parte)" % PYTHON_MINIMO,
+                  py is not None and py >= PYTHON_MINIMO, "%s" % (py and "%d.%d" % py)))
     dich = contratti_dichiarati()
     fuori.append(("il file dei contratti ne dichiara almeno uno", len(dich) > 0, "%d contratti" % len(dich)))
     nascosti = contratti_nascosti()
