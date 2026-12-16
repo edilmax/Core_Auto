@@ -476,9 +476,8 @@ class ProviderConnect:
                        non si puo' aprire): chi chiama non cambia niente; con piu' bonifici per
                        lo stesso riferimento 'bonifico' li elenca («tr_a, tr_b»). Mai solleva."""
         vuoto = {"stato": "", "motivo": "", "bonifico": "", "payout": ""}
-        if not (self._key and isinstance(account_id, str) and account_id.startswith("acct_")
-                and isinstance(riferimento, str) and riferimento):
-            return dict(vuoto, motivo="argomenti_non_validi")
+        # gli argomenti li controlla `bonifico_di` (motivo 'argomenti_non_validi', nessuna
+        # chiamata): un secondo controllo uguale qui era invisibile alla mutazione (16/12)
         letto = self.bonifico_di(account_id, riferimento)
         if not letto.get("ok"):
             # CR2b (13/12): piu' bonifici per lo stesso riferimento = l'host pagato piu' volte;
