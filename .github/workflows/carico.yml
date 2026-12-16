@@ -11,7 +11,9 @@ name: Esame del carico (Stripe di PROVA)
 # da solo con una chiave viva (`e2e_rimborso_stripe.leggi_chiave`). Il sito vero non c'entra.
 # ⛔ SOLO A MANO: ogni giro consuma il tetto di richieste dello Stripe di prova, quindi niente
 # push, niente programmazione. Lo pretende `TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA`.
-# ⛔ NON SCRIVE LA CASELLA: il giro legge e basta; una spunta entra su master solo con una PR.
+# ⛔ LA CASELLA LA SCRIVE SOLO NELLA SUA COPIA (16/12: sul PC la rete di casa la fa rossa, da qui
+# e' verde): la scheda scritta si consegna come file da scaricare, il giro non ha permesso di
+# scrivere sul progetto e non spinge niente. Una spunta entra su master solo con una PR.
 on:
   workflow_dispatch:
 
@@ -59,7 +61,7 @@ jobs:
         # le pile dei fili del server ogni 5 s: dicono DOVE si aspetta (CARICO-3, 15/12)
         env:
           CARICO_PILE_S: "5"
-        run: python collaudi/esame_carico.py
+        run: python collaudi/esame_carico.py --scrivi
       - name: Via la chiave
         if: always()
         run: rm -f "$RUNNER_TEMP/stripe_prova.txt"
@@ -77,3 +79,13 @@ jobs:
             /tmp/esame_carico_*/locust_failures.csv
           retention-days: 7
           if-no-files-found: warn
+      # La scheda con la casella scritta da questo giro (anche un rosso): si scarica, si rilegge
+      # e si porta su master con una PR. Nessun segreto dentro: solo esito, commit e impronte.
+      - name: La scheda scritta dal giro
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: carico-scheda
+          path: collaudi/scheda.json
+          retention-days: 7
+          if-no-files-found: error

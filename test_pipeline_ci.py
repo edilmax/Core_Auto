@@ -15478,8 +15478,16 @@ class TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA(_GuardieSugliAttrezziDelLa
                       "cartella dell'ambiente porterebbe il suo `python` nei passi dopo")
         self.assertNotIn("locust_venv/bin\" >> \"$GITHUB_PATH\"", comandi)
         self.assertIn("collaudi/esame_carico.py", comandi)
-        self.assertNotIn("--scrivi", comandi,
-                         "il giro non scrive la casella: la spunta entra solo con una PR")
+        # 16/12: sul PC la rete di casa fa ROSSO il passo delle notifiche lente (61 su 786),
+        # da GitHub e' verde (giro 49855280333): la casella la scrive il giro, ma SOLO nella sua
+        # copia, e la consegna come file da scaricare. Sul progetto entra solo con una PR:
+        # il giro non ha permesso di scrivere (vedi sopra) e non spinge niente.
+        self.assertIn("collaudi/esame_carico.py --scrivi", comandi,
+                      "il giro scrive la casella nella SUA copia della scheda")
+        self.assertIn("collaudi/scheda.json", testo,
+                      "la scheda scritta dal giro si consegna come file da scaricare")
+        self.assertNotIn("git push", comandi, "il giro non spinge niente: la spunta entra con una PR")
+        self.assertNotIn("contents: write", testo)
 
     def test_INSTALLA_IL_LOCUST_CHE_L_ESAME_PRETENDE(self):
         testo, _doc = self._giro()
