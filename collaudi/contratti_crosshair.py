@@ -27,6 +27,9 @@ from fase188_paga_struttura import (GATEWAY_BPS, GATEWAY_BPS_CAMBIO,  # noqa: E4
                                     GATEWAY_FISSO_CENTS, calcola)
 
 TETTO_CENTS = 10 ** 9
+# il tetto del preventivo online e della paga in struttura (1 milione di euro): lo stesso nome lo
+# usano i giri di Hypothesis, cosi' i due giudici guardano lo STESSO dominio
+TETTO_MILIONE_CENTS = 10 ** 8
 POLITICHE = ("flessibile", "moderata", "rigida", "non_rimborsabile")
 
 
@@ -139,7 +142,7 @@ def contratto_preventivo_online(notte: int, comm_bps: int, psp_bps: int, fisso: 
     paga il prezzo pulito; prezzo = netto dell'host (il bonifico) + commissione + tariffa tecnica;
     la tariffa tecnica e' la percentuale sul totale addebitato piu' la quota fissa; l'host non va
     mai sotto zero. Se il prezzo non regge la tariffa, il preventivo si RIFIUTA (422), mai in perdita."""
-    assert 1 <= notte <= 10 ** 8
+    assert 1 <= notte <= TETTO_MILIONE_CENTS
     assert 0 <= comm_bps <= 10000
     assert 0 <= psp_bps <= 1000
     assert 0 <= fisso <= 1000
@@ -166,7 +169,7 @@ def contratto_paga_in_struttura(prezzo: int, notti: int, comm: int, psp_bps: int
     copertura carta; l'host incassa il saldo e non va mai sotto zero; quando l'anticipo non e'
     stato tagliato al totale, la copertura carta non sta sotto il costo Stripe peggiore ne' sotto
     la tariffa tecnica."""
-    assert 0 <= prezzo <= 10 ** 8
+    assert 0 <= prezzo <= TETTO_MILIONE_CENTS
     assert 1 <= notti <= 60
     assert 0 <= comm <= prezzo
     assert 0 <= psp_bps <= 1000

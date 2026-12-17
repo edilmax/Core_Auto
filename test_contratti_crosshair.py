@@ -7,7 +7,6 @@ guardie dell'esame CrossHair.
 2. L'esame non puo' barare (D18): un contratto non esaminato, un controesempio o un'autoprova che
    non trova l'errore messo apposta lo rendono ROSSO o FERMO.
 """
-import importlib.util
 import os
 import sys
 import tempfile
@@ -19,17 +18,10 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 QUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(QUI, "collaudi"))
 
+# lo stesso modulo che l'esame importa con `import contratti_crosshair` (sys.modules)
+import contratti_crosshair as C  # noqa: E402
+import esame_crosshair as E  # noqa: E402
 
-def _carica(nome):
-    spec = importlib.util.spec_from_file_location(nome, os.path.join(QUI, "collaudi", nome + ".py"))
-    modulo = importlib.util.module_from_spec(spec)
-    sys.modules[nome] = modulo        # l'esame fa `import contratti_crosshair`: lo stesso modulo
-    spec.loader.exec_module(modulo)
-    return modulo
-
-
-C = _carica("contratti_crosshair")
-E = _carica("esame_crosshair")
 IMPORTO = st.integers(0, C.TETTO_CENTS)
 BPS = st.integers(0, 10000)
 POL = st.integers(0, len(C.POLITICHE) - 1)
@@ -74,12 +66,12 @@ class TestLeCondizioniDegliImportiConHypothesis(unittest.TestCase):
         C.contratto_rimborso_piu_presto_non_rende_meno(p, g, prima, q)
 
     @MOLTI
-    @given(st.integers(1, 10 ** 8), BPS, st.integers(0, 1000), st.integers(0, 1000))
+    @given(st.integers(1, C.TETTO_MILIONE_CENTS), BPS, st.integers(0, 1000), st.integers(0, 1000))
     def test_contratto_preventivo_online(self, n, c, psp, f):
         C.contratto_preventivo_online(n, c, psp, f)
 
     @MOLTI
-    @given(st.integers(0, 10 ** 8), st.integers(1, 60), st.data(), st.integers(0, 1000), st.booleans())
+    @given(st.integers(0, C.TETTO_MILIONE_CENTS), st.integers(1, 60), st.data(), st.integers(0, 1000), st.booleans())
     def test_contratto_paga_in_struttura(self, p, notti, dati, psp, estera):
         C.contratto_paga_in_struttura(p, notti, dati.draw(st.integers(0, p)), psp, estera)
 
@@ -148,8 +140,7 @@ class TestLEsameCrossHairNonPuoBarare(unittest.TestCase):
                 mock.patch.object(E, "ambiente_crosshair", return_value=(E.VERSIONE_PROVATA, (3, 9))):
             ok, pre = E.precondizioni()
         self.assertFalse(ok)
-        esiti = {n: o for n, o, _ in pre}
-        self.assertFalse([o for n, o in esiti.items() if n.startswith("il Python di CrossHair")][0])
+        self.assertFalse(next(o for n, o, _ in pre if n.startswith("il Python di CrossHair")))
         autoprova.assert_not_called()
 
     def test_senza_il_python_di_crosshair_non_c_e_versione(self):

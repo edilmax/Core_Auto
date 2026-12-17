@@ -38,8 +38,10 @@ import scheda  # noqa: E402
 from piano import BLOCCHI  # noqa: E402
 
 BLOCCO_SOLDI = 1
-COMANDO = "python collaudi/esame_crosshair.py --scrivi"
+PASSO_CI = "python collaudi/esame_crosshair.py"
+COMANDO = PASSO_CI + " --scrivi"
 CONTRATTI = os.path.join(QUI, "contratti_crosshair.py")
+EXE = ".exe" if os.name == "nt" else ""
 # 300 e non 120 (16/12): con 60 s CrossHair NON trovava l'errore messo apposta nel preventivo
 # online, con 300 s si' (in circa 100 s). Lo stesso tempo vale per l'autoprova e per l'esame vero:
 # l'autoprova prova proprio che in QUESTO tempo CrossHair arriva dentro le funzioni grandi.
@@ -108,7 +110,7 @@ NON_GUARDA = (
 
 def crosshair_cmd():
     """Il programma `crosshair`: prima accanto a questo Python, poi nel PATH."""
-    vicino = os.path.join(os.path.dirname(sys.executable), "crosshair" + (".exe" if os.name == "nt" else ""))
+    vicino = os.path.join(os.path.dirname(sys.executable), "crosshair" + EXE)
     return vicino if os.path.exists(vicino) else shutil.which("crosshair")
 
 
@@ -120,7 +122,7 @@ def ambiente_crosshair(cmd=None):
     cmd = cmd or crosshair_cmd()
     if not cmd:
         return None, None
-    py = os.path.join(os.path.dirname(os.path.realpath(cmd)), "python" + (".exe" if os.name == "nt" else ""))
+    py = os.path.join(os.path.dirname(os.path.realpath(cmd)), "python" + EXE)
     if not os.path.exists(py):
         return None, None
     domanda = ("import sys, importlib.metadata as m; "
@@ -133,10 +135,14 @@ def ambiente_crosshair(cmd=None):
         return None, None
 
 
-def contratti_dichiarati(percorso=CONTRATTI):
-    """{numero di riga: nome} delle funzioni `contratto_*` (lette dall'albero, non dal testo)."""
+def _albero(percorso):
     with open(percorso, encoding="utf-8") as f:
-        albero = ast.parse(f.read())
+        return ast.parse(f.read())
+
+
+def contratti_dichiarati(percorso=CONTRATTI, albero=None):
+    """{numero di riga: nome} delle funzioni `contratto_*` (lette dall'albero, non dal testo)."""
+    albero = albero or _albero(percorso)
     return {n.lineno: n.name for n in albero.body
             if isinstance(n, ast.FunctionDef) and n.name.startswith("contratto_")}
 
@@ -145,11 +151,10 @@ def contratti_nascosti(percorso=CONTRATTI):
     """I `contratto_*` che NON stanno al primo livello come `def` semplice (dentro un `if`, una
     classe, o `async`): CrossHair o l'esame potrebbero non vederli, e un contratto non visto
     sembrerebbe «senza errori». Devono essere zero."""
-    with open(percorso, encoding="utf-8") as f:
-        albero = ast.parse(f.read())
+    albero = _albero(percorso)
     tutti = {n.name for n in ast.walk(albero)
              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("contratto_")}
-    return sorted(tutti - set(contratti_dichiarati(percorso).values()))
+    return sorted(tutti - set(contratti_dichiarati(percorso, albero).values()))
 
 
 def rami_raggiunti():
@@ -158,34 +163,38 @@ def rami_raggiunti():
     l'anticipo fosse sempre tagliato, le condizioni di quei rami non sarebbero mai eseguite e
     CrossHair direbbe «confermato» senza aver guardato niente."""
     import contratti_crosshair as C
-    fuori = []
-    try:
+
+    def preventivo():
         # una notte, commissione e tariffa tecnica scelte QUI (non lette dal sito): il netto
         # dell'host atteso e' il prezzo meno le due
         netto = C.contratto_preventivo_online(10000, 1000, 500, 25)
-        fuori.append(("il preventivo online arriva al ramo «accettato»", netto == 8475,
-                      "netto dell'host %r (atteso 8475)" % (netto,)))
-    except Exception as e:
-        fuori.append(("il preventivo online arriva al ramo «accettato»", False, "%s: %s" % (type(e).__name__, e)))
-    try:
+        return netto == 8475, "netto dell'host %r (atteso 8475)" % (netto,)
+
+    def paga_in_struttura():
         r = C.contratto_paga_in_struttura(100000, 2, 10000, 500, False)
-        fuori.append(("la paga in struttura arriva al ramo «anticipo sotto il totale»",
-                      r["anticipo_online_cents"] < r["ospite_paga_totale_cents"],
-                      "anticipo %d, totale %d" % (r["anticipo_online_cents"], r["ospite_paga_totale_cents"])))
-    except Exception as e:
-        fuori.append(("la paga in struttura arriva al ramo «anticipo sotto il totale»", False,
-                      "%s: %s" % (type(e).__name__, e)))
-    try:
-        C.contratto_commissione(-1, 0)
-        fuori.append(("le condizioni `assert` sono accese (niente python -O)", False,
-                      "un ingresso fuori dominio e' passato"))
-    except AssertionError:
-        fuori.append(("le condizioni `assert` sono accese (niente python -O)", True, ""))
+        a, t = r["anticipo_online_cents"], r["ospite_paga_totale_cents"]
+        return a < t, "anticipo %d, totale %d" % (a, t)
+
+    def assert_accesi():
+        try:
+            C.contratto_commissione(-1, 0)
+        except AssertionError:
+            return True, ""
+        return False, "un ingresso fuori dominio e' passato"
+
+    fuori = []
+    for nome, prova in (("il preventivo online arriva al ramo «accettato»", preventivo),
+                        ("la paga in struttura arriva al ramo «anticipo sotto il totale»", paga_in_struttura),
+                        ("le condizioni `assert` sono accese (niente python -O)", assert_accesi)):
+        try:
+            ok, dettaglio = prova()
+        except Exception as e:
+            ok, dettaglio = False, "%s: %s" % (type(e).__name__, e)
+        fuori.append((nome, ok, dettaglio))
     return fuori
 
 
 JOB_CI = "qualita"
-PASSO_CI = "python collaudi/esame_crosshair.py"
 CI_YML = os.path.join(RADICE, ".github", "workflows", "ci.yml")
 # i job che fanno girare l'esame: `qualita` a ogni PR, `caselle` quando la PR riscrive la casella.
 # In `caselle` l'esame gira su Python 3.9, dove CrossHair 0.0.118 NON parte (AttributeError su
@@ -242,10 +251,13 @@ def passo_ci_bloccante(testo_ci):
         JOB_CI, PASSO_CI, pin, " e ".join(JOB_CHE_INSTALLANO))
 
 
-def indice_casella():
+def condizioni_blocco():
     blocco = [b for b in BLOCCHI if b["ordine"] == BLOCCO_SOLDI]
-    cond = blocco[0]["finito_quando"] if len(blocco) == 1 else ()
-    trovate = [i for i, t in enumerate(cond) if "CrossHair" in str(t)]
+    return blocco[0]["finito_quando"] if len(blocco) == 1 else ()
+
+
+def indice_casella():
+    trovate = [i for i, t in enumerate(condizioni_blocco()) if "CrossHair" in str(t)]
     return trovate[0] if len(trovate) == 1 else None
 
 
@@ -310,8 +322,9 @@ def precondizioni():
     fuori = []
     i = indice_casella()
     fuori.append(("UNA condizione del blocco nomina CrossHair", i is not None, "indice %s" % i))
-    fuori.append(("il programma crosshair c'e'", bool(crosshair_cmd()), crosshair_cmd() or "non trovato"))
-    v, py = ambiente_crosshair()
+    cmd = crosshair_cmd()
+    fuori.append(("il programma crosshair c'e'", bool(cmd), cmd or "non trovato"))
+    v, py = ambiente_crosshair(cmd)
     fuori.append(("la versione di CrossHair e' quella provata", v == VERSIONE_PROVATA,
                   "%s (provato su %s)" % (v, VERSIONE_PROVATA)))
     fuori.append(("il Python di CrossHair e' almeno %d.%d (su 3.9 non parte)" % PYTHON_MINIMO,
@@ -390,8 +403,7 @@ def main(argv):
     for m in motivi:
         print("   perche': %s" % m)
     if "--scrivi" in argv:
-        condizioni = [b for b in BLOCCHI if b["ordine"] == BLOCCO_SOLDI][0]["finito_quando"]
-        riga = scheda.registra(condizioni[indice_casella()], esito=verde, denominatore=len(dichiarati),
+        riga = scheda.registra(condizioni_blocco()[indice_casella()], esito=verde, denominatore=len(dichiarati),
                                comando=COMANDO, ordine=BLOCCO_SOLDI, motivo="; ".join(motivi) or None)
         print("SCRITTA: blocco %d · esito %s · denominatore %d · impronta %s"
               % (riga["blocco"], riga["esito"], riga["denominatore"], riga["impronta"]))
