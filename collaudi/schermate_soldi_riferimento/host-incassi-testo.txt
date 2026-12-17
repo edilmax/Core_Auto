@@ -1,0 +1,3 @@
+- heading "💰 I tuoi incassi" [level=2]
+- paragraph: "Riepilogo per valuta. In maturazione = prenotazioni confermate, soldi tuoi a fine soggiorno · In transito = in pagamento · Pagato = già versato · Fermo = soldi bloccati da una cancellazione o da una controversia: non sono in arrivo."
+- text: In maturazione 305.75 EUR

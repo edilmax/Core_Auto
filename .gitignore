@@ -112,6 +112,13 @@ htmlcov/
 node_modules/
 !package.json
 video_pubblici/
+# le foto di un giro di Playwright Test (le differenze): i RIFERIMENTI invece stanno in
+# collaudi/schermate_soldi_riferimento/ e si versionano. ⛔ Anche i TESTI di riferimento: la
+# riga `*.txt` qui sopra li escluderebbe in silenzio (sbaglio S13, misurato il 17/12 con
+# `git add --dry-run`: le tre foto entravano, i tre testi no)
+test-results/
+playwright-report/
+!collaudi/schermate_soldi_riferimento/*.txt
 
 # I DIVIETI DEVONO VIAGGIARE COL PROGETTO, non restare sul computer di uno solo.
 # `*.json` piu' sopra escluderebbe anche questo: qui l'eccezione, di proposito.
