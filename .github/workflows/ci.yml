@@ -44,7 +44,7 @@ permissions:
 # ============================================================================
 #  BLOCCANTI (entrano nel job finale "gate"):
 #    money-smoke · full-suite · full-suite-311 · copertura · mutazione · caselle ·
-#    qualita · w3c · accessibilita · atheris · immagine · browser
+#    qualita · w3c · accessibilita · atheris · immagine · browser · hypothesis-soldi
 #  NON BLOCCANTI (fuori dal "gate", di proposito):
 #    lint-severo  -> lint severo su codice gia' scritto: informativo, si legge il log
 #    zap          -> gira solo a schedule/manuale, non ad ogni commit
@@ -529,6 +529,35 @@ jobs:
         run: python collaudi/scheda.py --cricchetto HEAD^1 --riesegui
       - name: Mutazione sulle righe cambiate
         run: python collaudi/mutazione_prodotto.py --diff HEAD^1 --tetto 80
+
+  # ==========================================================================
+  #  LA MACCHINA A STATI DI HYPOTHESIS SUI SOLDI (dal 2026-12-17) — BLOCCA
+  # ==========================================================================
+  #  collaudi/esame_hypothesis_soldi.py guida il server VERO (rete di Stripe finta, orologio
+  #  finto) con sequenze casuali di gesti, tempo che passa, webhook rimandati e malformati, e
+  #  dopo ogni passo pretende che i conti tornino. Prima prova se stesso: i sei guasti veri di
+  #  test_macchina_dei_soldi._guasti() devono farlo cadere. Un job A PARTE e non un passo di
+  #  `qualita`: la macchina carica il server, quindi serve requirements.txt, e in `qualita`
+  #  pip-audit e le fotografie del cricchetto guardano l'ambiente degli attrezzi (17/12).
+  #  Python 3.11, quello della produzione. VISTO ROSSO: ognuno dei sei guasti lo fa cadere col
+  #  conto che quel guasto rompe. Hypothesis INCHIODATO (17/12): col seme fisso ogni versione
+  #  sceglie sequenze sue, e la prima CI di #415 (6.177.1 libera) e' caduta nell'autoprova che
+  #  sul PC (6.141.1) passava. Si cambia versione solo con l'esame rifatto.
+  #  (Il job `caselle` lo rifa' su Python 3.9 con la 6.141.1, l'ultima per il 3.9: due giudici
+  #  con sequenze diverse, misurati verdi tutti e due.)
+  hypothesis-soldi:
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Dipendenze
+        run: pip install -r requirements.txt hypothesis==6.177.1 pyyaml
+      - name: Macchina a stati di Hypothesis sui soldi (BLOCCA)
+        run: python collaudi/esame_hypothesis_soldi.py
 
   # ==========================================================================
   #  QUALITA' STATICA — qui ci sono i GATE VERI del lint (blocca sul certo)
@@ -1477,6 +1506,7 @@ jobs:
       - atheris
       - immagine
       - browser
+      - hypothesis-soldi
     steps:
       # Nota: i nomi dei job con il trattino si leggono con le parentesi quadre
       # (needs['full-suite']) — e' la forma sicura documentata da GitHub.
@@ -1494,6 +1524,7 @@ jobs:
           echo "atheris ........... ${{ needs.atheris.result }}"
           echo "immagine .......... ${{ needs.immagine.result }}"
           echo "browser ........... ${{ needs.browser.result }}"
+          echo "hypothesis-soldi .. ${{ needs['hypothesis-soldi'].result }}"
           {
             echo "## Esito della CI"
             echo ""
@@ -1511,6 +1542,7 @@ jobs:
             echo "| atheris | ${{ needs.atheris.result }} |"
             echo "| immagine | ${{ needs.immagine.result }} |"
             echo "| browser | ${{ needs.browser.result }} |"
+            echo "| hypothesis-soldi | ${{ needs['hypothesis-soldi'].result }} |"
             echo ""
             echo "I job \`lint-severo\` e \`zap\` sono informativi e non contano qui."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1553,7 +1585,7 @@ jobs:
           ${{ contains(needs.*.result, 'failure')
           || contains(needs.*.result, 'cancelled')
           || contains(needs.*.result, 'skipped')
-          || join(needs.*.result, ' ') != 'success success success success success success success success success success success success' }}
+          || join(needs.*.result, ' ') != 'success success success success success success success success success success success success success' }}
         run: |
           echo "::error title=CI ROSSA::Almeno un job bloccante non e' verde, OPPURE non ha consegnato nessun esito. Guarda la tabella qui sopra: se un job ha esito diverso da 'success' e' quello da aprire; se una riga e' VUOTA quel job non e' mai partito (guasto di GitHub o runner mai assegnato) e il suo controllo NON e' stato fatto."
           exit 1
