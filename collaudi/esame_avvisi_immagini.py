@@ -300,6 +300,36 @@ ECCEZIONI.update({
         "contesto_nginx": True, "dal": "2026-12-16", "scadenza": "2026-12-30"},
 })
 
+# 17/12/2026 sera. Il giro manuale 50140468011 su 31bee87 era ROSSO per tre falle nuove di busybox 1.37.0-r31, tutte
+# riparate in Alpine 3.24 con la r35 (OSV letto quella sera, voci modificate il 17/12 alle 17:30 UTC): CVE-2025-60876
+# (wget accetta a-capo e caratteri di controllo nell'indirizzo e chi lo sceglie inietta intestazioni), CVE-2026-124747
+# (wget che riprende uno scaricamento FTP si fida della misura data dal server) e CVE-2026-38755 (ash, evalcommand, con
+# un testo scelto da chi attacca: come la 38754). Misurato quella sera: il deposito v3.24/main ha gia' la r35, ma
+# nessuna nginx ufficiale la porta: la 1.31.11-alpine piu' nuova (indice sha256:25a0ee12..., 14/12) e' la stessa
+# immagine del compose (creata il 9/12, Alpine 3.24.4, `apk info -v` = busybox-1.37.0-r31), e alpine:3.24 e' ferma
+# alla 3.24.4 dell'8/11. Nel contenitore vivo casavip_nginx (impronta 05bbdd39): Healthcheck=null, girano nginx master
+# e worker; nel compose il servizio nginx non ha `healthcheck:`, `command:` ne' `entrypoint:` (da oggi il contesto lo
+# pretende). Quindi wget non gira mai e ash solo all'avvio, sugli script dell'immagine. Stessa prova della 38754;
+# scadenza corta, apposta: arrivata l'immagine con la r35, l'impronta si cambia con la fase `nginx` di D17.
+ECCEZIONI.update({
+    ("busybox", cve): {
+        "motivo": motivo,
+        "versione": "1.37.0-r31",
+        "prove": tuple({"file": f, "esatto": True, "presenti": ("#!/bin/sh",), "simboli_assenti": _NON_SCARICANO}
+                       for f in _SCRIPT_DI_AVVIO_NGINX),
+        "contesto_nginx": True, "dal": "2026-12-17", "scadenza": "2026-12-30"}
+    for cve, motivo in (
+        ("ALPINE-CVE-2025-60876", "la falla e' in wget con un indirizzo scelto da chi attacca: dentro nginx wget non "
+                                  "gira mai (nessun controllo di salute, nessun comando nel compose) e gli script "
+                                  "d'avvio non scaricano niente"),
+        ("ALPINE-CVE-2026-124747", "la falla e' in wget che riprende uno scaricamento FTP: dentro nginx wget non gira "
+                                   "mai (nessun controllo di salute, nessun comando nel compose) e gli script d'avvio "
+                                   "non scaricano niente"),
+        ("ALPINE-CVE-2026-38755", "la falla e' in ash con un testo scelto da chi attacca: ash gira solo all'avvio, "
+                                  "negli script dell'immagine, su testi dell'immagine, del compose e di Docker; gli "
+                                  "script non scaricano niente"))
+})
+
 NON_GUARDA = (
     "i pacchetti Debian e pip dell'immagine dell'app: il Dockerfile fa `apt-get upgrade` alla "
     "costruzione, quindi la base ufficiale non e' cio' che gira. Li guarda Trivy nel job "
@@ -308,6 +338,10 @@ NON_GUARDA = (
     "OSV.dev e' uno specchio: un avviso che la fonte pubblica e OSV non ha ancora importato "
     "arriva il giorno dopo (Alpine e PSF sono importati di continuo)",
     "le falle SENZA riparazione si stampano ma non fanno rosso",
+    "i comandi lanciati A MANO nel contenitore nginx (`docker exec`): le eccezioni di busybox (wget, ash) reggono "
+    "perche' compose e immagine non fanno girare quei programmi, ma un `docker exec casavip_nginx wget ...` per una "
+    "diagnosi li farebbe girare e qui non si vedrebbe (17/12: un `grep` lanciato cosi' e' rimasto bloccato 10 ore). "
+    "Dentro nginx a mano solo `nginx -t`, `nginx -s reload` e `cat` (come fa deploy/protocollo_d17.sh)",
     "le ECCEZIONI (zlib CVE-2026-4738; dal 26/11 expat e libxml2, «nginx non le carica») non fanno rosso "
     "finche' la loro prova regge e non sono scadute: la prova cerca nomi nei file, non dimostra che il resto sia "
     "sano. Quella di expat/libxml2 legge il nginx.conf DELL'IMMAGINE: se il compose montasse un nginx.conf nostro "
@@ -575,8 +609,10 @@ def contesto_nginx(compose, cfg):
     if not m:
         return False, "il servizio nginx non si trova nel compose: il contesto non si guarda"
     blocco = m.group(1)
-    for vietato, perche in ((r"(?m)^\s+command:", "il servizio nginx ha `command:`"),
-                            (r"(?m)^\s+entrypoint:", "il servizio nginx ha `entrypoint:`"),
+    # 17/12 notte (revisioni della PR #416): YAML accetta la chiave anche fra apici e con lo spazio prima dei due punti
+    k = r"""(?m)^\s+["']?%s["']?\s*:"""
+    for vietato, perche in ((k % "command", "il servizio nginx ha `command:`"),
+                            (k % "entrypoint", "il servizio nginx ha `entrypoint:`"),
                             (r"LD_PRELOAD", "il servizio nginx nomina LD_PRELOAD"),
                             (r":/etc/nginx/nginx\.conf\b", "il compose monta un nginx.conf"),
                             (r":/etc/nginx/modules\b", "il compose monta la cartella dei moduli"),
@@ -588,11 +624,20 @@ def contesto_nginx(compose, cfg):
                             (r":/etc/ssl\b", "il compose monta la configurazione di OpenSSL"),
                             (r"LD_LIBRARY_PATH|OPENSSL_(CONF|MODULES|ENGINES)",
                              "il servizio nginx porta un'altra libreria o configurazione di OpenSSL"),
-                            (r"(?m)^\s+env_file:", "il servizio nginx ha `env_file:`, che qui non si legge"),
-                            (r"(?m)^\s+<<\s*:", "il servizio nginx eredita chiavi da un'ancora YAML, che qui non si legge")):
+                            (k % "env_file", "il servizio nginx ha `env_file:`, che qui non si legge"),
+                            # 17/12 sera: le eccezioni di busybox (awk, ash, wget) reggono perche' quei programmi girano
+                            # solo all'avvio; un controllo di salute ne fa girare uno ogni pochi secondi
+                            (k % "healthcheck", "il servizio nginx ha `healthcheck:`, un comando che gira nel "
+                                                "contenitore a ogni controllo"),
+                            (r"(?m)^\s+<<\s*:", "il servizio nginx eredita chiavi da un'ancora YAML, che qui non si legge"),
+                            (k % "extends", "il servizio nginx eredita chiavi con `extends:`, che qui non si legge")):
         if re.search(vietato, blocco):
             return False, perche
     c = cfg.get("config") or {}
+    if not c:
+        return False, "la configurazione dell'immagine manca: Cmd, Entrypoint, Env e Healthcheck non si guardano"
+    if c.get("Healthcheck"):
+        return False, "l'immagine ha un Healthcheck: un comando che gira nel contenitore a ogni controllo"
     avvio = " ".join(str(x) for chiave in ("Cmd", "Entrypoint", "Env") for x in (c.get(chiave) or []))
     for vietato in ("load_module", "LD_PRELOAD", "LD_LIBRARY_PATH", "OPENSSL_CONF", "OPENSSL_MODULES",
                     "OPENSSL_ENGINES"):
