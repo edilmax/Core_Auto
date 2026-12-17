@@ -1,0 +1,18 @@
+- text: Totale (3 x notte) € 540.00 Totale € 540.00 EUR Su un OTA pagheresti ~€ 707.94 · risparmi € 167.94 (-24%) 💳 Come vuoi pagare?
+- radio "✅ Paga ora online — prezzo pieno — € 540.00" [checked]
+- text: ✅ Paga ora online — prezzo pieno — € 540.00
+- 'radio "🏠 Paga in struttura — € 544.50 Se scegli questa opzione: anticipo ora € 61.57 + saldo di persona alla struttura € 482.93 (include una piccola fee di servizio € 4.50)."'
+- text: "🏠 Paga in struttura — € 544.50 Se scegli questa opzione: anticipo ora € 61.57 + saldo di persona alla struttura € 482.93 (include una piccola fee di servizio € 4.50). 🛡️ Pagando online tratteniamo noi l’importo fino al check-in: protezione totale, rimborso secondo la policy. Il saldo che paghi di persona non passa da noi: non possiamo rimborsarlo. 👥 Dividi tra amici:"
+- combobox "Dividi tra amici:":
+  - option "1" [selected]
+  - option "2"
+  - option "3"
+  - option "4"
+  - option "5"
+  - option "6"
+  - option "7"
+  - option "8"
+  - option "9"
+  - option "10"
+- text: ⏳ Prezzo e disponibilità bloccati per te ancora hh:mm
+- button "📧 Inviami il preventivo via email"

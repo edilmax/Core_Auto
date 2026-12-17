@@ -1,0 +1,3 @@
+- text: 🔬 🟡 RIFERIMENTO Prenotazione attico-roma-visivo · AAAA-MM-GG→AAAA-MM-GG · pagato · ospite.schermate@visivo.it Payout maturato · 305.75 EUR
+- button "💶 Lo pago io a mano"
+- text: Garanzia in_garanzia · host 0.00 EUR · rimborso ospite 0.00 EUR Stripe 🟡 Stripe non verificabile ora (ERRORE_DI_RETE) 📜 incasso 360.00 EUR pagamento ospite ricevuto 📜 commissione 54.25 EUR commissione piattaforma (comm+costo carta-credito)

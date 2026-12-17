@@ -901,6 +901,8 @@ jobs:
           # Stesso motivo gia' scritto sul job `accessibilita` (difetto del 2026-07-28).
       - name: Dipendenze del server (le stesse della produzione)
         run: pip install -r requirements.txt
+      - name: PyYAML per l'esame delle schermate (legge ci.yml; non e' del server)
+        run: pip install pyyaml==6.0.2
       - name: Dipendenze del browser (playwright, gia' in package.json)
         run: npm install --no-audit --no-fund
       # Stessa cura del job `accessibilita`, e qui e' nata: il 2026-08-18 questo passo si e'
@@ -1120,6 +1122,17 @@ jobs:
       - name: Spegni il terzo banco
         if: always()
         run: kill "$(cat server_pin.pid)" 2>/dev/null || true
+
+      # LE PAGINE DEI SOLDI CONTRO LA SCHERMATA DI RIFERIMENTO (casella del blocco 1, 17/12):
+      # preventivo dell'ospite, incassi dell'host, scheda contabile dell'admin, ognuna col testo
+      # e con la foto. Gira nell'immagine ufficiale di Playwright (la stessa del PC), col suo
+      # banco DENTRO il contenitore; prima del giro vero prova che una cifra, una valuta e un
+      # pulsante cambiati apposta lo fanno ROSSO. Nessun `|| true`: blocca.
+      # Tetto del passo: quattro giri al loro tetto (180 s) piu' lo scaricamento dell'immagine;
+      # se scade, il rosso porta il nome di QUESTO passo invece di un job annullato e muto.
+      - name: Le pagine dei soldi contro la schermata di riferimento (BLOCCA)
+        timeout-minutes: 15
+        run: python collaudi/esame_schermate.py
 
       - name: I registri dei banchi come allegato (quando va storta)
         if: failure()
