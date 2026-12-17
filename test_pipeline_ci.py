@@ -19366,6 +19366,14 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                         ("busybox", "ALPINE-CVE-2026-38753"): {
                             f: ("sub(", "wget", "curl", "/dev/tcp") for f in script_di_avvio},
                         ("busybox", "ALPINE-CVE-2026-38754"): {
+                            f: ("wget", "curl", "/dev/tcp") for f in script_di_avvio},
+                        # 17/12 sera: due falle di wget e una di ash (evalcommand), stessa prova della 38754; che wget
+                        # non giri nemmeno per un controllo di salute lo pretende il contesto (`healthcheck`)
+                        ("busybox", "ALPINE-CVE-2025-60876"): {
+                            f: ("wget", "curl", "/dev/tcp") for f in script_di_avvio},
+                        ("busybox", "ALPINE-CVE-2026-124747"): {
+                            f: ("wget", "curl", "/dev/tcp") for f in script_di_avvio},
+                        ("busybox", "ALPINE-CVE-2026-38755"): {
                             f: ("wget", "curl", "/dev/tcp") for f in script_di_avvio}}
                     self.assertIn(chiave, nomi_busybox, "%s: falla di busybox senza i suoi nomi scritti qui" % (chiave,))
                     for f, nomi in nomi_busybox[chiave].items():
@@ -19640,6 +19648,30 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                 self.assertFalse(esame.contesto_nginx(testo, c)[0], nome)
         # l'altra direzione: i montaggi che il compose ha davvero (certificati, certbot, video) non fanno cadere niente
         self.assertTrue(esame.contesto_nginx(nel_blocco("    volumes:\n      - ./v:/var/www/video:ro\n"), cfg)[0])
+
+    def test_IL_CONTESTO_DI_NGINX_NON_HA_UN_CONTROLLO_DI_SALUTE(self):
+        """17/12/2026 sera. Le eccezioni di busybox (awk, ash, wget) reggono perche' dentro nginx quei programmi girano
+        solo all'avvio, negli script dell'immagine. Un controllo di salute (`healthcheck:` nel compose, o Healthcheck
+        dell'immagine) fa girare un comando nel contenitore ogni pochi secondi, spesso proprio `wget` o `sh -c`: il
+        contesto non lo guardava. Misurato quella sera: il compose non ne ha e nel contenitore vivo Healthcheck=null."""
+        esame = self._esame()
+        with io.open(os.path.join(QUI, "docker-compose.casavip.yml"), encoding="utf-8") as f:
+            compose = f.read()
+        cfg = {"config": {"Cmd": ["nginx", "-g", "daemon off;"], "Entrypoint": ["/docker-entrypoint.sh"],
+                          "Env": ["PATH=/usr/local/sbin:/usr/bin", "NGINX_VERSION=1.31.11"]}}
+        self.assertTrue(esame.contesto_nginx(compose, cfg)[0], "PREMESSA: il compose di oggi deve reggere")
+        nel_blocco = lambda riga: compose.replace("\n  nginx:\n", "\n  nginx:\n" + riga, 1)  # noqa: E731
+        casi = (("healthcheck nel compose", nel_blocco(
+                    "    healthcheck:\n      test: [\"CMD\", \"wget\", \"-q\", \"--spider\", \"http://127.0.0.1/\"]\n"), cfg),
+                ("Healthcheck dell'immagine", compose,
+                 {"config": dict(cfg["config"], Healthcheck={"Test": ["CMD-SHELL", "wget -q -O- http://127.0.0.1/"]})}))
+        for nome, testo, c in casi:
+            with self.subTest(caso=nome):
+                self.assertFalse(esame.contesto_nginx(testo, c)[0], nome)
+        # l'altra direzione: il controllo di salute dell'APP (che il compose ha davvero) non riguarda nginx
+        self.assertIn("\n  app:\n", compose, "PREMESSA: il servizio app del compose non si trova")
+        self.assertTrue(esame.contesto_nginx(compose.replace(
+            "\n  app:\n", "\n  app:\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n", 1), cfg)[0])
 
     def test_UN_COLLEGAMENTO_IN_UNO_STRATO_SOPRA_TOGLIE_IL_FILE_DI_SOTTO(self):
         """leggi_apk teneva solo i file normali: se uno strato piu' in alto sostituiva un file con un collegamento
