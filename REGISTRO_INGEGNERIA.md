@@ -7,7 +7,7 @@
 > Niente resta "costruito e dimenticato". Se una cosa è costruita ma spenta → va scritta nella
 > tabella "COSTRUITO ma SPENTO" con **come accenderla**.
 >
-> Aggiornato: 2026-12-07 (questa riga diceva 2026-07-16 mentre il diario arrivava a dicembre:
+> Aggiornato: 2026-12-17 (questa riga diceva 2026-07-16 mentre il diario arrivava a dicembre:
 > la data vera dell'ultima voce si legge nel diario qui sotto). Vedi anche le memory `bookinvip-*` (dettagli per area) e
 > `_MAPPA_PROGETTO.md`. La verità di runtime è sempre il codice: verifica prima di asserire.
 
