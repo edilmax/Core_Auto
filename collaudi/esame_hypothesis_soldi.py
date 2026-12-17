@@ -9,9 +9,10 @@ COSA FA. Non costruisce un prodotto finto: guida `Corsa` di `test_macchina_dei_s
 server vero in un processo, la rete di Stripe finta che ricorda, l'orologio finto di
 `bombe_a_tempo`) con una `RuleBasedStateMachine` di Hypothesis:
   · inizio   = una configurazione (arrivo, politica, host collegato, importo) + prenota e paga;
-  · regole   = un gesto (se la sua premessa vera regge adesso), il tempo che avanza col giro orario,
-               un webhook gia' mandato RIMANDATO (doppio e fuori ordine, con un evento nuovo e una
-               firma nuova), un webhook MALFORMATO (firma sbagliata, JSON rotto, metadati mancanti,
+  · regole   = un gesto per regola (se la sua premessa vera regge adesso, dopo il tempo che
+               avanza col giro orario; una regola per gesto perche' Hypothesis per ogni vita ne
+               spegne alcune a caso, e cosi' due gesti rari si incontrano), un webhook gia'
+               mandato RIMANDATO (doppio e fuori ordine, con un evento nuovo e una firma nuova), un webhook MALFORMATO (firma sbagliata, JSON rotto, metadati mancanti,
                tipo sconosciuto, prenotazione di un altro);
   · dopo OGNI passo: i conti di `conti()` tornano (le ESPOSIZIONI si contano a parte, come in
                `esplora`) e `fase202_invarianti_archivi.scansiona_archivi` non trova violazioni ne'
@@ -47,11 +48,15 @@ JOB_CI = "hypothesis-soldi"
 CI_YML = os.path.join(RADICE, ".github", "workflows", "ci.yml")
 SEGNO = "ESITO_JSON="
 # I NUMERI, DICHIARATI. Esempi = vite intere di una prenotazione; passi = regole per vita.
-# 60 per l'autoprova (17/12): con 20 il guasto «garanzia gia' divisa» (giorno d'arrivo, «tutto
-# ok», rimborso dell'admin) non veniva trovato; con 60 tutti e 6, in 8 minuti sul PC.
+# L'AUTOPROVA HA LE STESSE VITE DEL GIRO (ricontrollo del 17/12). Il guasto «garanzia gia'
+# divisa» (rimborso dell'admin dopo che la garanzia e' passata all'host) con 60 vite usciva per
+# caso: gesti in una regola sola, Hypothesis 6.177.1 (Python 3.11, la CI) 4 semi su 8 e col seme
+# fisso no. Un gesto per regola: 8 semi su 8 sulla 6.177.1 e 8 su 8 sulla 6.141.1 (Python 3.9),
+# ma col seme fisso la 6.141.1 ancora no; con 200 si' su tutte e due. Hypothesis si ferma al
+# primo controesempio: le vite in piu' costano tempo solo quando un guasto sfugge.
 ESEMPI = 200
 PASSI = 10
-ESEMPI_AUTOPROVA = 60
+ESEMPI_AUTOPROVA = ESEMPI
 VERSIONE_MINIMA = (6, 100)        # l'interfaccia delle macchine a stati che l'esame usa
 MALFORMATI = ("firma_sbagliata", "json_rotto", "metadati_mancanti", "tipo_sconosciuto",
               "prenotazione_di_un_altro", "senza_firma")
@@ -64,8 +69,11 @@ NON_GUARDA = (
     "una prenotazione per vita, un ospite, due notti, gli importi e le configurazioni di "
     "test_macchina_dei_soldi; niente gare fra due richieste nello stesso istante",
     "%d vite per giro, al piu' %d passi ognuna, sequenze scelte da Hypothesis con seme fisso "
-    "(derandomize): stesso codice, stesse sequenze; non e' una prova su tutte le sequenze "
-    "(quella, fino a due gesti, la fa test_macchina_dei_soldi)" % (ESEMPI, PASSI),
+    "(derandomize): stesso codice e stessa versione di Hypothesis, stesse sequenze; un'altra "
+    "versione sceglie sequenze diverse (il job della CI la inchioda; il job `caselle` e il PC "
+    "su Python 3.9 hanno la 6.141.1), e l'autoprova regge solo se i guasti escono con margine, "
+    "non per fortuna (misurato su 8 semi per versione, non su tutti); non e' una prova "
+    "su tutte le sequenze (quella, fino a due gesti, la fa test_macchina_dei_soldi)" % (ESEMPI, PASSI),
     "fuori ordine alla prima consegna manda solo il pagamento differito e la chiusura di una "
     "contestazione (vinta o persa); un bonifico tornato indietro (transfer.reversed) no: la rete "
     "finta non da' l'id del bonifico",
@@ -113,15 +121,20 @@ def costruisci(M, radice, configurazioni, contatori):
             self.inviati = []
 
         def _webhook(self, tipo, oggetto):
-            esito = super()._webhook(tipo, oggetto)
-            # il corpo INTERO, con lo stesso id dell'evento: Stripe ritenta proprio quello
+            # Come `Corsa._webhook`, ma il corpo si costruisce UNA volta: si manda e si ricorda
+            # quello, con lo stesso id, perche' Stripe ritenta proprio quello. (Ricostruito dopo,
+            # col contatore della rete, l'id era un altro se il server intanto aveva chiesto un
+            # bonifico o un rimborso: ricontrollo del 17/12.)
+            self.rete.conta += 1
             corpo = json.dumps({"id": "evt_%d" % self.rete.conta, "type": tipo,
                                 "data": {"object": oggetto}})
+            esito = self.riconsegna(corpo)
             self.inviati.append((tipo, json.loads(json.dumps(oggetto)), corpo))
             return esito
 
         def riconsegna(self, corpo):
-            """La riconsegna di Stripe: lo STESSO evento (stesso id, stesso corpo), firma nuova."""
+            """Manda `corpo` al webhook con una firma nuova: la prima consegna e la riconsegna di
+            Stripe (lo STESSO evento, stesso id e stesso corpo)."""
             firma = M._P["firma_di_test"](corpo, M.SEGRETO_WEBHOOK, M._ora())
             return self.r.gestisci("POST", "/api/payments/webhook", {}, corpo,
                                    {"Stripe-Signature": firma})
@@ -143,14 +156,10 @@ def costruisci(M, radice, configurazioni, contatori):
             self.c.prenota_e_paga()
             self.a_meta = False
 
-        # «subito» pesa di piu' (17/12): un gesto fatto prima che passi il tempo (l'ospite che
-        # cancella appena pagato) e' dove stanno tre dei sei guasti dell'autoprova; scelto 1 volta
-        # su 6, con 4 tipi di passo e 11 gesti, non usciva quasi mai.
-        @rule(tempo=st.one_of(st.just("subito"), st.sampled_from(M.TEMPI)),
-              gesto=st.sampled_from(M.GESTI))
         def un_gesto(self, tempo, gesto):
             """Un momento e un gesto in quel momento, come le sequenze di `corri` ("subito" =
-            adesso, senza far passare il tempo)."""
+            adesso, senza far passare il tempo). Non e' una regola: ogni gesto ha la SUA (sotto,
+            `gesto_<nome>`), perche' lo sciame di Hypothesis accende e spegne le regole."""
             # NIENTE regola «il tempo passa» a se' (17/12): Hypothesis sceglieva quella molto piu'
             # dei gesti (217 contro 39) e il guasto «garanzia gia' divisa» non usciva; il tempo
             # passa qui, e un gesto impossibile in quel momento resta un passo di solo tempo.
@@ -288,6 +297,23 @@ def costruisci(M, radice, configurazioni, contatori):
             finally:
                 self.c.chiudi()
 
+    # UN GESTO, UNA REGOLA (ricontrollo del 17/12). Hypothesis sceglie la regola fra quelle
+    # accese e, per ogni vita, ne spegne alcune a caso («swarm testing», Groce et al., ISSTA
+    # 2012: `FeatureStrategy` in hypothesis/stateful.py). Con gli 11 gesti dentro una regola sola
+    # non poteva spegnerne nessuno, e due gesti rari in fila (giorno d'arrivo: «tutto ok», poi il
+    # rimborso dell'admin) uscivano per caso: con la 6.141 si', con la 6.177 della CI no.
+    # «subito» pesa di piu' (17/12): un gesto fatto prima che passi il tempo (l'ospite che
+    # cancella appena pagato) e' dove stanno tre dei sei guasti dell'autoprova.
+    momenti = st.one_of(st.just("subito"), st.sampled_from(M.TEMPI))
+
+    def regola_del_gesto(gesto):
+        def fai_il_gesto(self, tempo):
+            self.un_gesto(tempo, gesto)
+        fai_il_gesto.__name__ = "gesto_" + gesto      # lo sciame le distingue per nome
+        return rule(tempo=momenti)(fai_il_gesto)
+
+    for gesto in M.GESTI:
+        setattr(MacchinaDeiSoldi, "gesto_" + gesto, regola_del_gesto(gesto))
     return MacchinaDeiSoldi
 
 
@@ -422,7 +448,8 @@ def indice_casella():
 
 def passo_ci_bloccante(testo_ci):
     """(ok, dettaglio): il job JOB_CI esegue PASSO_CI ESATTAMENTE una volta, senza `if` ne'
-    `continue-on-error`, installa requirements.txt e Hypothesis, e il gate lo aspetta."""
+    `continue-on-error`, installa requirements.txt e Hypothesis a versione fissa, e il gate lo
+    aspetta."""
     try:
         import yaml
     except Exception as e:
@@ -450,7 +477,9 @@ def passo_ci_bloccante(testo_ci):
         if chiave in passo:
             return False, "il passo ha %r: %r" % (chiave, passo[chiave])
     installa = " ".join(str(s.get("run", "")) for s in passi[: passi.index(passo)])
-    for serve in ("-r requirements.txt", "hypothesis"):
+    # `hypothesis==`: la versione INCHIODATA (17/12): con un'altra le sequenze cambiano e
+    # l'autoprova misurata non vale piu'
+    for serve in ("-r requirements.txt", "hypothesis=="):
         if "pip install" not in installa or serve not in installa:
             return False, "il job %r non installa %r prima dell'esame" % (JOB_CI, serve)
     gate = jobs.get("gate")

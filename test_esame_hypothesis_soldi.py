@@ -4,8 +4,10 @@ passo della CI, toglie l'autoprova o la rende cieca, qualcosa diventa rosso lo s
 Prove veloci: la macchina vera (minuti, orologio finto) non gira qui, gira nel job
 `hypothesis-soldi` della CI.
 """
+import json
 import os
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -41,9 +43,15 @@ class TestLEsameHypothesisNonPuoBarare(unittest.TestCase):
             "fuori dal gate": ci.replace("      - browser\n      - hypothesis-soldi\n", "      - browser\n"),
             "passo tolto": ci.replace(passo, "run: echo niente\n"),
             "senza requirements": ci.replace(
-                "pip install -r requirements.txt hypothesis pyyaml\n", "pip install hypothesis pyyaml\n"),
+                "pip install -r requirements.txt hypothesis==6.177.1 pyyaml\n",
+                "pip install hypothesis==6.177.1 pyyaml\n"),
             "senza hypothesis": ci.replace(
-                "pip install -r requirements.txt hypothesis pyyaml\n", "pip install -r requirements.txt pyyaml\n"),
+                "pip install -r requirements.txt hypothesis==6.177.1 pyyaml\n",
+                "pip install -r requirements.txt pyyaml\n"),
+            # 17/12: una versione libera cambia le sequenze e la prima CI di #415 e' caduta
+            "hypothesis senza versione fissa": ci.replace(
+                "pip install -r requirements.txt hypothesis==6.177.1 pyyaml\n",
+                "pip install -r requirements.txt hypothesis pyyaml\n"),
         }
         for come, testo in spenti.items():
             self.assertNotEqual(testo, ci, "l'iniezione %r non ha cambiato niente" % come)
@@ -93,6 +101,65 @@ class TestLEsameHypothesisNonPuoBarare(unittest.TestCase):
         self.assertEqual(codice, 2)
         self.assertEqual(figlio.call_count, 1)
         registra.assert_not_called()
+
+    def test_la_riconsegna_rimanda_proprio_l_evento_che_il_server_ha_ricevuto(self):
+        """17/12, ricontrollo della chat dopo: il corpo da riconsegnare si ricostruiva DOPO che il
+        server aveva gestito il webhook, col contatore della rete finta; se intanto il server
+        chiedeva un bonifico o un rimborso (che fanno crescere lo stesso contatore) l'id era un
+        altro e la «riconsegna identica» era un evento nuovo."""
+        ricevuti = []
+
+        class Rete:
+            conta = 0
+
+        class Router:
+            def __init__(self, rete):
+                self.rete = rete
+
+            def gestisci(self, metodo, percorso, query, corpo, intestazioni):
+                ricevuti.append(corpo)
+                self.rete.conta += 1          # il server, gestendolo, fa un bonifico (tr_N)
+                return 200, {}
+
+        class Corsa:
+            def __init__(self, config, radice):
+                self.rete = Rete()
+                self.r = Router(self.rete)
+
+            def _webhook(self, tipo, oggetto):  # come `Corsa._webhook` di test_macchina_dei_soldi
+                self.rete.conta += 1
+                corpo = json.dumps({"id": "evt_%d" % self.rete.conta, "type": tipo,
+                                    "data": {"object": oggetto}})
+                return self.r.gestisci("POST", "/api/payments/webhook", {}, corpo,
+                                       {"Stripe-Signature": "t=1,v1=x"})
+
+            def prenota_e_paga(self):
+                self._webhook("checkout.session.completed", {"id": "cs_X"})
+
+        M = types.SimpleNamespace(Corsa=Corsa, TEMPI=("subito",), GESTI=("tutto_ok",),
+                                  SEGRETO_WEBHOOK="whsec_x", _ora=lambda: 1,
+                                  _P={"firma_di_test": lambda corpo, segreto, ora: "t=1,v1=y"})
+        macchina = E.costruisci(M, "radice", (("una",),), {})()
+        macchina.prenota_e_paga(config=("una",))
+        self.assertEqual(len(ricevuti), 1)
+        self.assertEqual(macchina.c.inviati[0][2], ricevuti[0],
+                         "l'evento registrato per la riconsegna non e' quello mandato al server")
+        macchina.c.riconsegna(macchina.c.inviati[0][2])
+        self.assertEqual(ricevuti[1], ricevuti[0])
+
+    def test_ogni_gesto_e_una_regola_a_se_perche_lo_sciame_li_accenda_e_spenga(self):
+        """17/12, ricontrollo della chat dopo: con gli 11 gesti dentro UNA regola, Hypothesis non
+        puo' spegnerne nessuno (lo «swarm testing» di `FeatureStrategy` lavora sulle regole) e due
+        gesti rari in fila escono per caso: in CI (Hypothesis 6.177) il guasto «garanzia gia'
+        divisa» non e' uscito in 60 vite, sul PC (6.141) si'."""
+        import test_macchina_dei_soldi as M
+        macchina = E.costruisci(M, "radice", M.CONFIGURAZIONI[:1], {})()
+        nomi = sorted(r.function.__name__ for r in macchina.rules)
+        self.assertEqual(sorted(set(nomi)), nomi, "due regole con lo stesso nome: lo sciame le "
+                                                  "accende e spegne insieme")
+        for gesto in M.GESTI:
+            self.assertIn("gesto_" + gesto, nomi)
+        self.assertEqual(len(nomi), len(M.GESTI) + 2, nomi)   # + rimanda e webhook strano
 
     def test_un_giro_vuoto_non_e_verde(self):
         buona = ({"problemi": [], "autoprova": [_caduta()], "produzione_intatta": True}, "")

@@ -539,8 +539,12 @@ jobs:
   #  test_macchina_dei_soldi._guasti() devono farlo cadere. Un job A PARTE e non un passo di
   #  `qualita`: la macchina carica il server, quindi serve requirements.txt, e in `qualita`
   #  pip-audit e le fotografie del cricchetto guardano l'ambiente degli attrezzi (17/12).
-  #  Python 3.11, quello della produzione. Misurato sul PC il 17/12: autoprova 8 minuti.
-  #  VISTO ROSSO: ognuno dei sei guasti lo fa cadere col conto che quel guasto rompe.
+  #  Python 3.11, quello della produzione. VISTO ROSSO: ognuno dei sei guasti lo fa cadere col
+  #  conto che quel guasto rompe. Hypothesis INCHIODATO (17/12): col seme fisso ogni versione
+  #  sceglie sequenze sue, e la prima CI di #415 (6.177.1 libera) e' caduta nell'autoprova che
+  #  sul PC (6.141.1) passava. Si cambia versione solo con l'esame rifatto.
+  #  (Il job `caselle` lo rifa' su Python 3.9 con la 6.141.1, l'ultima per il 3.9: due giudici
+  #  con sequenze diverse, misurati verdi tutti e due.)
   hypothesis-soldi:
     timeout-minutes: 60
     runs-on: ubuntu-24.04
@@ -551,7 +555,7 @@ jobs:
           python-version: '3.11'
           cache: pip
       - name: Dipendenze
-        run: pip install -r requirements.txt hypothesis pyyaml
+        run: pip install -r requirements.txt hypothesis==6.177.1 pyyaml
       - name: Macchina a stati di Hypothesis sui soldi (BLOCCA)
         run: python collaudi/esame_hypothesis_soldi.py
 

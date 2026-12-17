@@ -1007,9 +1007,9 @@
  "a93418ec01f2": {
   "blocco": 1,
   "comando": "python collaudi/esame_hypothesis_soldi.py --scrivi",
-  "commit": "a870d23",
+  "commit": "7203df3",
   "condizione": "una macchina a stati di Hypothesis guida i soldi con sequenze casuali -- pagamento, webhook doppi, fuori ordine o malformati, rimborso, bonifico, controversia -- e dopo OGNI passo gli invarianti dei soldi reggono",
-  "denominatore": 234,
+  "denominatore": 226,
   "esito": true,
   "impronta": "1946cd4b5b72",
   "impronte_moduli": {
@@ -1041,7 +1041,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-17T16:40:05"
+  "quando": "2026-12-17T18:01:08"
  },
  "b083bc980d6f": {
   "blocco": 1,
