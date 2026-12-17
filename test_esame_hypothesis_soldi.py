@@ -92,6 +92,62 @@ class TestLEsameHypothesisNonPuoBarare(unittest.TestCase):
         for come, esito in casi.items():
             self.assertFalse(E.giudica_autoprova(esito)[0], come)
 
+    def test_un_NO_dell_autoprova_dice_quali_conti_ha_visto_e_tutto_il_racconto(self):
+        # 17/12, secondo giro rosso della #415: il NO stampava solo gli ultimi 300 caratteri
+        # («argeback(tempo='subito')») e non si sapeva QUALE conto aveva visto la macchina
+        racconto = ("INIZIO-DEL-RACCONTO state = MacchinaDeiSoldi()\n" + "x" * 2000
+                    + "\nContiRotti: conti rotti: HOST/assegnato_diverso_da_pagato FINE-DEL-RACCONTO")
+        a = dict(_caduta(visto=False), conto="PIATTAFORMA", testo=racconto,
+                 contatori={"conti_rotti": ["HOST", "OSPITE"]})
+        ok, righe = E.giudica_autoprova({"problemi": [], "autoprova": [a], "produzione_intatta": True})
+        self.assertFalse(ok)
+        tutto = "\n".join(righe)
+        self.assertIn("conti visti: HOST, OSPITE", tutto)
+        self.assertIn("INIZIO-DEL-RACCONTO", tutto)
+        self.assertIn("FINE-DEL-RACCONTO", tutto)
+        # caduta per altro (nessun conto): lo deve dire, non tacere
+        b = dict(_caduta(visto=False), testo="AssertionError: il gesto chargeback risponde 500")
+        tutto = "\n".join(E.giudica_autoprova({"problemi": [], "autoprova": [b],
+                                                "produzione_intatta": True})[1])
+        self.assertIn("conti visti: nessuno", tutto)
+        self.assertIn("risponde 500", tutto)
+
+    def test_il_figlio_ammette_solo_i_conti_misurati_e_consegna_tutto_il_racconto(self):
+        # 17/12, silent-failure-hunter: nessuna prova eseguiva il calcolo di `conto_visto` dentro
+        # `figlio()`. Qui con una macchina finta, nei due versi: HOST basta per il guasto della
+        # garanzia (misurato, ALTRI_CONTI), NON per un altro guasto che dichiara PIATTAFORMA; e il
+        # racconto arriva intero, dall'autoprova e dal giro
+        class Router:
+            _garanzia_gia_divisa = _altro = staticmethod(lambda *a: None)
+        guasti = [("garanzia", "_garanzia_gia_divisa", None, "c", (), "PIATTAFORMA"),
+                  ("altro", "_altro", None, "c", (), "PIATTAFORMA")]
+        finta = types.SimpleNamespace(
+            _accendi=lambda: None, precondizioni=lambda radice: [], _guasti=lambda: guasti,
+            _P={"server": types.SimpleNamespace(RouterHTTP=Router)},
+            _impronta_produzione=lambda: "stessa", CONFIGURAZIONI=("c",))
+        racconto = "INIZIO-DEL-RACCONTO\n" + "x" * 5000 + "\nFINE-DEL-RACCONTO"
+        caduta_su_host = (False, racconto, {"conti_rotti": ["HOST"]}, 1)
+        with mock.patch.dict(sys.modules, {"test_macchina_dei_soldi": finta}), \
+                mock.patch.object(E, "gira", return_value=caduta_su_host):
+            ap = {a["guasto"]: a for a in E.figlio(["--autoprova"])["autoprova"]}
+            giro = E.figlio([])["giro"]
+        self.assertTrue(ap["garanzia"]["conto_visto"], ap["garanzia"]["conto"])
+        self.assertFalse(ap["altro"]["conto_visto"], "HOST ammesso anche dove non e' misurato")
+        self.assertEqual((ap["garanzia"]["conto"], ap["altro"]["conto"]),
+                         ("PIATTAFORMA o HOST", "PIATTAFORMA"))
+        self.assertEqual(ap["garanzia"]["testo"], racconto)
+        self.assertEqual(giro["testo"], racconto)
+
+    def test_gli_altri_conti_ammessi_sono_solo_quelli_misurati(self):
+        # un conto in piu' ammesso rende l'autoprova piu' facile: si allarga solo con la misura
+        # scritta in ALTRI_CONTI (sequenza rifatta col prodotto sano e col guasto), e cambiando qui
+        self.assertEqual(E.ALTRI_CONTI, {"_garanzia_gia_divisa": ("HOST",)})
+        # la chiave dev'essere il METODO di un guasto vero (il secondo campo di `_guasti()`), non
+        # una parola che c'e' nel testo: con una chiave sbagliata l'allargamento non scatta
+        sys.path.insert(0, QUI)
+        import test_macchina_dei_soldi as M
+        self.assertLessEqual(set(E.ALTRI_CONTI), {g[1] for g in M._guasti()})
+
     def test_un_autoprova_fallita_non_misura_e_non_scrive(self):
         cieca = ({"problemi": [], "autoprova": [_caduta(caduta=False)], "produzione_intatta": True}, "")
         with mock.patch.object(E, "precondizioni", return_value=(True, [])), \

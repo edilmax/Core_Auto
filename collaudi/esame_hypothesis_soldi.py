@@ -58,6 +58,16 @@ ESEMPI = 200
 PASSI = 10
 ESEMPI_AUTOPROVA = ESEMPI
 VERSIONE_MINIMA = (6, 100)        # l'interfaccia delle macchine a stati che l'esame usa
+# UN GUASTO PUO' FAR CADERE PIU' DI UN CONTO, e Hypothesis si ferma al primo controesempio. Qui
+# solo quelli MISURATI (chiave = il metodo del guasto in `_guasti()`). 17/12, secondo e terzo giro
+# rosso della #415, rifatto su Linux con Python 3.11.18 e Hypothesis 6.177.1: col freno «garanzia
+# gia' divisa» tolto la macchina trova ospite_cancella (giorno d'arrivo) -> admin_rimborso ->
+# chargeback e cade sul conto HOST; la stessa sequenza col prodotto SANO e' verde (il rimborso
+# dell'admin risponde 409), col guasto risponde 200 e mette in 'trattenuto' un bonifico gia'
+# partito. E' il guasto visto da un altro conto, non un caso. Che il conto PIATTAFORMA veda
+# ancora questo guasto lo sorveglia la suite, con la sequenza fissa di `_guasti()`:
+# test_C_l_autoprova_vede_i_guasti_veri_e_tace_a_macchina_sana in test_macchina_dei_soldi.py.
+ALTRI_CONTI = {"_garanzia_gia_divisa": ("HOST",)}
 MALFORMATI = ("firma_sbagliata", "json_rotto", "metadati_mancanti", "tipo_sconosciuto",
               "prenotazione_di_un_altro", "senza_firma")
 
@@ -407,14 +417,17 @@ def figlio(argv):
                     ok, testo, cont, sec = gira(M, radice, (config,), ESEMPI_AUTOPROVA, PASSI)
                 finally:
                     setattr(cls, metodo, vero)
-                fuori["autoprova"].append({"guasto": nome, "conto": conto, "caduta": not ok,
-                                           "conto_visto": conto in cont.get("conti_rotti", ()),
+                ammessi = (conto,) + ALTRI_CONTI.get(metodo, ())
+                fuori["autoprova"].append({"guasto": nome, "conto": " o ".join(ammessi),
+                                           "caduta": not ok,
+                                           "conto_visto": bool(set(ammessi)
+                                                               & set(cont.get("conti_rotti", ()))),
                                            "secondi": sec,
-                                           "testo": testo[-1500:], "contatori": cont})
+                                           "testo": testo, "contatori": cont})
             fuori["produzione_intatta"] = prima == M._impronta_produzione()
         else:
             ok, testo, cont, sec = gira(M, radice, M.CONFIGURAZIONI, ESEMPI, PASSI)
-            fuori["giro"] = {"ok": ok, "testo": testo[-4000:], "contatori": cont, "secondi": sec}
+            fuori["giro"] = {"ok": ok, "testo": testo, "contatori": cont, "secondi": sec}
         return fuori
     finally:
         import shutil
@@ -526,9 +539,14 @@ def giudica_autoprova(esito):
     for a in esito.get("autoprova", []):
         buono = a["caduta"] and a["conto_visto"]
         ok = ok and buono
-        righe.append("%s %s (conto %s, %d s)%s" % (
-            "OK  " if buono else "NO  ", a["guasto"], a["conto"], a["secondi"],
-            "" if buono else " -> " + (a["testo"][-300:] or "la macchina NON e' caduta")))
+        righe.append("%s %s (conto %s, %d s)" % (
+            "OK  " if buono else "NO  ", a["guasto"], a["conto"], a["secondi"]))
+        if not buono:
+            # un NO dice QUALI conti ha visto e tutto il racconto (17/12: tagliato a 300
+            # caratteri, il secondo giro rosso della #415 non diceva quale conto era caduto)
+            visti = (a.get("contatori") or {}).get("conti_rotti") or []
+            righe.append("     conti visti: %s" % (", ".join(visti) if visti else "nessuno"))
+            righe.extend("     | " + r for r in (a["testo"] or "la macchina NON e' caduta").splitlines())
     if not esito.get("produzione_intatta"):
         ok = False
         righe.append("NO   i file di produzione sono cambiati durante l'autoprova (sha256)")
@@ -564,7 +582,9 @@ def main(argv):
     elif esito.get("problemi"):
         motivi.append("la macchina dei soldi non e' in condizione di misurare: %s" % esito["problemi"])
     elif not esito["giro"]["ok"]:
-        motivi.append(esito["giro"]["testo"])
+        visti = (esito["giro"].get("contatori") or {}).get("conti_rotti") or []
+        motivi.append("conti visti: %s\n%s" % (", ".join(visti) if visti else "nessuno",
+                                                esito["giro"]["testo"]))
     giro = (esito or {}).get("giro") or {}
     cont = giro.get("contatori") or {}
     if giro and not cont.get("vite"):
