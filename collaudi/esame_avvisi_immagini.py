@@ -338,6 +338,10 @@ NON_GUARDA = (
     "OSV.dev e' uno specchio: un avviso che la fonte pubblica e OSV non ha ancora importato "
     "arriva il giorno dopo (Alpine e PSF sono importati di continuo)",
     "le falle SENZA riparazione si stampano ma non fanno rosso",
+    "i comandi lanciati A MANO nel contenitore nginx (`docker exec`): le eccezioni di busybox (wget, ash) reggono "
+    "perche' compose e immagine non fanno girare quei programmi, ma un `docker exec casavip_nginx wget ...` per una "
+    "diagnosi li farebbe girare e qui non si vedrebbe (17/12: un `grep` lanciato cosi' e' rimasto bloccato 10 ore). "
+    "Dentro nginx a mano solo `nginx -t`, `nginx -s reload` e `cat` (come fa deploy/protocollo_d17.sh)",
     "le ECCEZIONI (zlib CVE-2026-4738; dal 26/11 expat e libxml2, «nginx non le carica») non fanno rosso "
     "finche' la loro prova regge e non sono scadute: la prova cerca nomi nei file, non dimostra che il resto sia "
     "sano. Quella di expat/libxml2 legge il nginx.conf DELL'IMMAGINE: se il compose montasse un nginx.conf nostro "
@@ -605,8 +609,10 @@ def contesto_nginx(compose, cfg):
     if not m:
         return False, "il servizio nginx non si trova nel compose: il contesto non si guarda"
     blocco = m.group(1)
-    for vietato, perche in ((r"(?m)^\s+command:", "il servizio nginx ha `command:`"),
-                            (r"(?m)^\s+entrypoint:", "il servizio nginx ha `entrypoint:`"),
+    # 17/12 notte (revisioni della PR #416): YAML accetta la chiave anche fra apici e con lo spazio prima dei due punti
+    k = r"""(?m)^\s+["']?%s["']?\s*:"""
+    for vietato, perche in ((k % "command", "il servizio nginx ha `command:`"),
+                            (k % "entrypoint", "il servizio nginx ha `entrypoint:`"),
                             (r"LD_PRELOAD", "il servizio nginx nomina LD_PRELOAD"),
                             (r":/etc/nginx/nginx\.conf\b", "il compose monta un nginx.conf"),
                             (r":/etc/nginx/modules\b", "il compose monta la cartella dei moduli"),
@@ -618,15 +624,18 @@ def contesto_nginx(compose, cfg):
                             (r":/etc/ssl\b", "il compose monta la configurazione di OpenSSL"),
                             (r"LD_LIBRARY_PATH|OPENSSL_(CONF|MODULES|ENGINES)",
                              "il servizio nginx porta un'altra libreria o configurazione di OpenSSL"),
-                            (r"(?m)^\s+env_file:", "il servizio nginx ha `env_file:`, che qui non si legge"),
+                            (k % "env_file", "il servizio nginx ha `env_file:`, che qui non si legge"),
                             # 17/12 sera: le eccezioni di busybox (awk, ash, wget) reggono perche' quei programmi girano
                             # solo all'avvio; un controllo di salute ne fa girare uno ogni pochi secondi
-                            (r"(?m)^\s+healthcheck:", "il servizio nginx ha `healthcheck:`, un comando che gira nel "
-                                                      "contenitore a ogni controllo"),
-                            (r"(?m)^\s+<<\s*:", "il servizio nginx eredita chiavi da un'ancora YAML, che qui non si legge")):
+                            (k % "healthcheck", "il servizio nginx ha `healthcheck:`, un comando che gira nel "
+                                                "contenitore a ogni controllo"),
+                            (r"(?m)^\s+<<\s*:", "il servizio nginx eredita chiavi da un'ancora YAML, che qui non si legge"),
+                            (k % "extends", "il servizio nginx eredita chiavi con `extends:`, che qui non si legge")):
         if re.search(vietato, blocco):
             return False, perche
     c = cfg.get("config") or {}
+    if not c:
+        return False, "la configurazione dell'immagine manca: Cmd, Entrypoint, Env e Healthcheck non si guardano"
     if c.get("Healthcheck"):
         return False, "l'immagine ha un Healthcheck: un comando che gira nel contenitore a ogni controllo"
     avvio = " ".join(str(x) for chiave in ("Cmd", "Entrypoint", "Env") for x in (c.get(chiave) or []))

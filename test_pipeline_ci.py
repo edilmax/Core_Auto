@@ -19673,6 +19673,34 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertTrue(esame.contesto_nginx(compose.replace(
             "\n  app:\n", "\n  app:\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n", 1), cfg)[0])
 
+    def test_IL_CONTESTO_DI_NGINX_LEGGE_LE_CHIAVI_IN_OGNI_FORMA_E_PRETENDE_LA_CONFIGURAZIONE(self):
+        """17/12/2026 notte, revisioni sulla PR #416 (silent-failure-hunter e code-review). Le chiavi vietate si
+        cercavano solo scritte `chiave:`: YAML accetta anche `"chiave":`, `'chiave':` e `chiave :`, e quelle passavano.
+        `extends:` porta nel servizio le chiavi di un altro (un controllo di salute, un comando) senza che compaiano
+        nel blocco, come l'ancora `<<:` gia' vietata. E una configurazione dell'immagine vuota o mancante faceva
+        reggere il contesto senza aver guardato Cmd, Entrypoint, Env e Healthcheck."""
+        esame = self._esame()
+        with io.open(os.path.join(QUI, "docker-compose.casavip.yml"), encoding="utf-8") as f:
+            compose = f.read()
+        cfg = {"config": {"Cmd": ["nginx", "-g", "daemon off;"], "Entrypoint": ["/docker-entrypoint.sh"],
+                          "Env": ["PATH=/usr/local/sbin:/usr/bin", "NGINX_VERSION=1.31.11"]}}
+        self.assertTrue(esame.contesto_nginx(compose, cfg)[0], "PREMESSA: il compose di oggi deve reggere")
+        nel_blocco = lambda riga: compose.replace("\n  nginx:\n", "\n  nginx:\n" + riga, 1)  # noqa: E731
+        righe = []
+        for chiave, valore in (("healthcheck", "{test: [\"CMD\", \"wget\", \"http://127.0.0.1/\"]}"),
+                               ("command", "[\"sh\", \"-c\", \"nginx\"]"), ("entrypoint", "[\"/bin/sh\"]"),
+                               ("env_file", ".env")):
+            righe += ["    \"%s\": %s\n" % (chiave, valore), "    '%s': %s\n" % (chiave, valore),
+                      "    %s : %s\n" % (chiave, valore)]
+        righe += ["    extends:\n      service: base\n", "    extends: {file: altro.yml, service: base}\n"]
+        for riga in righe:
+            with self.subTest(riga=riga):
+                self.assertFalse(esame.contesto_nginx(nel_blocco(riga), cfg)[0], riga)
+        for nome, c in (("configurazione mancante", {}), ("configurazione vuota", {"config": {}}),
+                        ("configurazione nulla", {"config": None})):
+            with self.subTest(caso=nome):
+                self.assertFalse(esame.contesto_nginx(compose, c)[0], nome)
+
     def test_UN_COLLEGAMENTO_IN_UNO_STRATO_SOPRA_TOGLIE_IL_FILE_DI_SOTTO(self):
         """leggi_apk teneva solo i file normali: se uno strato piu' in alto sostituiva un file con un collegamento
         (senza la cancellazione `.wh.`), restava la copia vecchia di sotto, e una prova l'avrebbe letta al posto
