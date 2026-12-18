@@ -68,6 +68,10 @@ NON_GUARDA = (
     "cambia il server",
     "il Python del banco e' quello dell'immagine di Playwright, non il 3.11 del server: conta per "
     "le pagine, non per i calcoli (quelli li guardano le altre caselle)",
+    "nel banco non c'e' la TASSA DI SOGGIORNO: un totale che la perde o la conta due volte qui non "
+    "si vede (visto il 18/12/2026 ricontrollando la casella con un guasto vero)",
+    "le pagine dell'host e dell'admin non scrivono le cifre con `BV.money` di `deploy/app.js`: un "
+    "guasto in quella funzione cambia solo le zone dell'ospite (visto il 18/12/2026)",
 )
 
 
