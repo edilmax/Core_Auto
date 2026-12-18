@@ -19730,6 +19730,247 @@ class TestLEsameDegliAvvisiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertEqual(file.get("etc/nginx/nginx.conf"), b"pulito", "PREMESSA: senza lo strato sopra il file si legge")
 
 
+class TestLEsameDeiCampiDiStripeNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_campi_stripe.py` (18/12), l'attrezzo che scrive la casella
+    del blocco dei soldi sui campi degli oggetti di Stripe letti dal nostro codice, confrontati con
+    la descrizione ufficiale (OpenAPI) pubblicata da Stripe.
+
+    Qui NON si scarica niente: la descrizione vera (7,8 MB) la legge l'esame. Si usa una descrizione
+    PICCOLA scritta nella prova, con le stesse forme di quella di Stripe ($ref, anyOf, liste, mappe,
+    `enum`, valori scritti nel testo del campo), e codice finto in memoria: ogni controllo dice VERDE
+    sul giusto e ROSSO, con un motivo, sul guasto. Senza descrizione, con un'impronta diversa o con
+    un'altra versione l'esame si ferma (uscita 2) e non scrive; un verde con l'autoprova rossa non si
+    scrive; un rosso si scrive ROSSO. In piu' (variant-analysis del 18/12): ogni modulo di produzione
+    che parla con Stripe deve stare nell'elenco dei moduli guardati.
+    """
+
+    def _esame(self):
+        return self._carica("esame_campi_stripe.py", "_esame_campi_stripe_sotto_guardia")
+
+    @staticmethod
+    def _spec(esame):
+        return {
+            "info": {"version": esame.VERSIONE_API},
+            "components": {"schemas": {
+                "cosa": {"properties": {
+                    "status": {"type": "string", "enum": ["paid", "open"]},
+                    "testo": {"type": "string", "description": "This can be `pending` or `done`."},
+                    "libero": {"type": "string"},
+                    "metadata": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "chiusa": {"type": "object", "additionalProperties": False,
+                               "properties": {"a": {"type": "string"}}},
+                    "figlio": {"anyOf": [{"maxLength": 5000, "type": "string"},
+                                         {"$ref": "#/components/schemas/figlio"}]},
+                    "lista": {"type": "array", "items": {"$ref": "#/components/schemas/figlio"}}}},
+                "figlio": {"properties": {"id": {"type": "string"}}}}},
+            "paths": {"/v1/cose": {"get": {"responses": {"200": {"content": {"application/json": {
+                "schema": {"properties": {"data": {
+                    "type": "array", "items": {"$ref": "#/components/schemas/cosa"}}}}}}}}}}},
+        }
+
+    def test_LA_DESCRIZIONE_NELLE_DUE_DIREZIONI(self):
+        esame = self._esame()
+        spec = self._spec(esame)
+        buone = [("cosa", "status", "m:f", ("paid",)), ("cosa", "testo", "m:f", ("done",)),
+                 ("cosa", "metadata.*", "m:f", ()), ("cosa", "figlio", "m:f", ()),
+                 ("cosa", "figlio.id", "m:f", ()), ("cosa", "lista.[].id", "m:f", ()),
+                 ("cosa", "chiusa.a", "m:f", ()), ("GET /v1/cose", "data.[].status", "m:f", ("open",))]
+        for voce in buone:
+            buona, motivo = esame.giudica_voce(spec, voce)
+            self.assertTrue(buona, "%s e' giusta ma il giudizio dice ROSSO: %s" % (voce, motivo))
+        cattive = [("cosa", "charges", "m:f", ()),                  # campo che Stripe non manda
+                   ("cosa", "status", "m:f", ("cancelled",)),       # valore fuori dall'enum
+                   ("cosa", "testo", "m:f", ("altro",)),            # valore fuori dal testo
+                   ("cosa", "libero", "m:f", ("x",)),               # valori che Stripe non dichiara
+                   ("cosa", "figlio.nome", "m:f", ()),              # dentro l'espandibile non c'e'
+                   ("cosa", "lista.id", "m:f", ()),                 # lista letta come oggetto
+                   ("cosa", "chiusa.*", "m:f", ()),                 # mappa chiusa letta come aperta
+                   ("cosa", "status.dentro", "m:f", ()),            # dentro una stringa
+                   ("oggetto_che_non_c_e", "id", "m:f", ()),
+                   ("GET /v1/niente", "data", "m:f", ())]
+        for voce in cattive:
+            buona, motivo = esame.giudica_voce(spec, voce)
+            self.assertFalse(buona, "%s e' sbagliata ma il giudizio dice VERDE" % (voce,))
+            self.assertTrue(motivo, "%s: il rosso e' MUTO" % (voce,))
+
+    def test_IL_CODICE_NELLE_DUE_DIREZIONI(self):
+        esame = self._esame()
+        mod = esame.MODULI_STRIPE[0]
+        voci = (("cosa", "status", mod + ":f", ("paid",)),)
+        giusto = "def f(x):\n    return x.get('status') == 'paid'\n"
+        self.assertEqual(esame.giudica_codice({mod: giusto}, voci, nostre={}), ([], {}))
+        con_g = giusto + "def g(x):\n    return x['nuova']\n"
+        self.assertEqual(esame.giudica_codice({mod: con_g}, voci, nostre={mod + ":g": ("nuova",)}),
+                         ([], {}), "una chiave dichiarata NOSTRA deve passare")
+        casi = (("una chiave letta e non classificata", con_g, {}),
+                ("la voce non si legge piu'", "def f(x):\n    return x.get('stato') == 'paid'\n", {}),
+                ("il valore confrontato non c'e' piu'", "def f(x):\n    return x.get('status') == 'open'\n", {}),
+                ("la funzione della voce non c'e' piu'", "def h(x):\n    return 1\n", {}),
+                ("NOSTRE nomina una funzione che non c'e'", giusto, {mod + ":sparita": ("a",)}))
+        for nome, testo, nostre in casi:
+            rossi, non_class = esame.giudica_codice({mod: testo}, voci, nostre=nostre)
+            self.assertTrue(rossi or non_class, "con «%s» il giudizio del codice dice VERDE" % nome)
+        server = "def h(ev):\n    if ev['type'] == 'charge.refunded':\n        return ev['zzz']\n"
+        _r, non_class = esame.giudica_codice({esame.SERVER: server}, (), nostre={})
+        self.assertEqual(non_class.get(esame.SERVER + ":h"), ["type", "zzz"],
+                         "una funzione del server che nomina un evento di Stripe non e' stata guardata")
+        rossi, _nc = esame.misura(self._spec(esame), {mod: con_g}, voci, nostre={})
+        self.assertTrue(any("senza classe" in r for r in rossi), "misura() perde le chiavi non classificate")
+
+    def test_UN_MODULO_CHE_PARLA_CON_STRIPE_FUORI_ELENCO_E_ROSSO(self):
+        esame = self._esame()
+        with tempfile.TemporaryDirectory() as d:
+            for nome, testo in (("fase998_finto.py", 'URL = "https://api.stripe.com/v1/charges"\n'),
+                                ("fase997_finto.py", "import stripe\n"),
+                                ("fase996_finto.py", "from fase101_stripe_connect import STRIPE_URL\n"),
+                                ("fase995_muto.py", "X = 1\n"),
+                                ("test_fase994.py", 'U = "https://api.stripe.com"\n')):
+                with io.open(os.path.join(d, nome), "w", encoding="utf-8") as f:
+                    f.write(testo)
+            self.assertEqual(esame.moduli_che_parlano_con_stripe(d),
+                             ["fase996_finto", "fase997_finto", "fase998_finto"])
+            rossi, _nc = esame.misura(self._spec(esame), {}, voci=(), nostre={}, radice_prog=d)
+            for m in ("fase996_finto", "fase997_finto", "fase998_finto"):
+                self.assertTrue(any(m in r for r in rossi), "%s parla con Stripe e misura() tace" % m)
+        fuori = sorted(set(esame.moduli_che_parlano_con_stripe())
+                       - set(esame.MODULI_STRIPE + (esame.SERVER,)))
+        self.assertEqual(fuori, [], "moduli di produzione che parlano con Stripe e l'esame non guarda")
+
+    def test_I_BUCHI_TROVATI_DAL_SILENT_FAILURE_HUNTER_SONO_ROSSI(self):
+        """R1-R5 del 18/12 (agente silent-failure-hunter sull'esame): ognuno era un VERDE finto."""
+        esame = self._esame()
+        mod = esame.MODULI_STRIPE[0]
+        voci = (("cosa", "status", mod + ":f", ("paid",)),)
+        # R1: il campo scritto in un dizionario NOSTRO non e' una lettura
+        rossi, _nc = esame.giudica_codice({mod: "def f(x):\n    return {'status': 'paid'}\n"}, voci, nostre={})
+        self.assertTrue(rossi, "R1: una scrittura passa per lettura")
+        # R2: due funzioni con lo stesso nome in classi diverse non si fondono
+        doppie = ("class A:\n    def f(self, x):\n        return x.get('status') == 'paid'\n"
+                  "class B:\n    def f(self, x):\n        return 1\n")
+        rossi, _nc = esame.giudica_codice({mod: doppie}, voci, nostre={})
+        self.assertTrue(any("ambiguo" in r for r in rossi), "R2: nome doppio accettato: %s" % rossi)
+        voci_a = (("cosa", "status", mod + ":A.f", ("paid",)),)
+        self.assertEqual(esame.giudica_codice({mod: doppie}, voci_a, nostre={}), ([], {}),
+                         "R2: col nome della classe la voce e' giusta")
+        voci_b = (("cosa", "status", mod + ":B.f", ("paid",)),)
+        self.assertTrue(esame.giudica_codice({mod: doppie}, voci_b, nostre={})[0],
+                        "R2: la lettura di A.f copre B.f")
+        # R3: una funzione del server nominata in VOCI si guarda tutta
+        server = "def _contesa(obj):\n    return obj['status'], obj['evidence']\n"
+        _r, nc = esame.giudica_codice({esame.SERVER: server},
+                                      (("dispute", "status", esame.SERVER + ":_contesa", ()),), nostre={})
+        self.assertEqual(nc.get(esame.SERVER + ":_contesa"), ["evidence"], "R3: lettura nuova nel server non vista")
+        # R4: gli eventi di Stripe che la regola non conosceva
+        for evento in ("setup_intent.succeeded", "payment_method.attached", "balance.available",
+                       "capability.updated", "person.updated", "external_account.created", "topup.succeeded"):
+            server = "def h(ev):\n    if ev['type'] == %r:\n        return ev['zzz']\n" % evento
+            _r, nc = esame.giudica_codice({esame.SERVER: server}, (), nostre={})
+            self.assertIn("zzz", nc.get(esame.SERVER + ":h", []), "R4: %s non riconosciuto" % evento)
+        # R5: una chiave NOSTRA che la funzione non legge piu' e' una voce vecchia
+        rossi, _nc = esame.giudica_codice({mod: "def f(x):\n    return x.get('status') == 'paid'\n"}, voci,
+                                          nostre={mod + ":f": ("vecchia",)})
+        self.assertTrue(any("vecchia" in r for r in rossi), "R5: NOSTRE con una chiave che non si legge piu'")
+        # R1-bis: la sola eccezione (chiave letta con una variabile) e' scritta e non si allarga in silenzio
+        self.assertEqual(set(esame.LETTE_CON_VARIABILE), {("fase101_stripe_connect:stato_versamento", "source")})
+
+    def test_IMPORT_DI_STRIPE_URL_SU_PIU_RIGHE_E_MODULI_ILLEGGIBILI(self):
+        esame = self._esame()
+        with tempfile.TemporaryDirectory() as d:
+            with io.open(os.path.join(d, "fase993_finto.py"), "w", encoding="utf-8") as f:
+                f.write("from fase101_stripe_connect import (\n    costruisci_params,\n    STRIPE_URL,\n)\n")
+            self.assertEqual(esame.moduli_che_parlano_con_stripe(d), ["fase993_finto"],
+                             "R8: l'import su piu' righe sfugge")
+        scritture = []
+        veri = (esame.scheda.registra, esame.leggi_spec, esame.MODULI_STRIPE)
+        try:
+            esame.scheda.registra = lambda *a, **k: scritture.append(k)
+            esame.leggi_spec = lambda percorso=None: (self._spec(esame), "finta")
+            esame.MODULI_STRIPE = veri[2] + ("fase_che_non_esiste",)
+            self.assertEqual(esame.main(["--scrivi"]), 2, "R9: un modulo che non si legge doveva fermare")
+            self.assertEqual(scritture, [])
+        finally:
+            esame.scheda.registra, esame.leggi_spec, esame.MODULI_STRIPE = veri
+
+    def test_SUL_CODICE_VERO_OGNI_LETTURA_E_CLASSIFICATA(self):
+        """Senza rete: la meta' dell'esame che guarda il NOSTRO codice gira in ogni suite."""
+        esame = self._esame()
+        self.assertEqual(esame.giudica_codice(esame.sorgenti()), ([], {}))
+
+    def test_SENZA_DESCRIZIONE_O_CON_UN_IMPRONTA_DIVERSA_NON_LA_USA(self):
+        import hashlib
+        from unittest import mock
+        esame = self._esame()
+        spec, motivo = esame.leggi_spec(os.path.join(QUI, "test_pipeline_ci.py"))
+        self.assertIsNone(spec)
+        self.assertIn("impronta", motivo)
+        vera = esame.COPIA_PC
+        try:
+            esame.COPIA_PC = os.path.join(QUI, "descrizione_che_non_esiste.json")
+            with mock.patch.object(esame.urllib.request, "urlopen", side_effect=OSError("rete giu'")):
+                self.assertIsNone(esame.leggi_spec()[0], "senza rete ha dato una descrizione")
+            finta = mock.MagicMock()
+            finta.__enter__.return_value.read.return_value = b'{"info": {}}'
+            with mock.patch.object(esame.urllib.request, "urlopen", return_value=finta):
+                self.assertIsNone(esame.leggi_spec()[0], "ha preso una descrizione con un'altra impronta")
+        finally:
+            esame.COPIA_PC = vera
+        with tempfile.TemporaryDirectory() as d:
+            dati = json.dumps(self._spec(esame)).encode("utf-8")
+            p = os.path.join(d, "spec3.json")
+            with open(p, "wb") as f:
+                f.write(dati)
+            vecchia = esame.SHA256_SPEC
+            try:
+                esame.SHA256_SPEC = hashlib.sha256(dati).hexdigest()
+                self.assertEqual(esame.leggi_spec(p)[0]["info"]["version"], esame.VERSIONE_API,
+                                 "PREMESSA: con l'impronta giusta la descrizione si legge")
+            finally:
+                esame.SHA256_SPEC = vecchia
+
+    def test_FERMO_NON_SCRIVE_IL_ROSSO_SI_SCRIVE_ROSSO(self):
+        esame = self._esame()
+        scritture = []
+        veri = (esame.scheda.registra, esame.leggi_spec, esame.misura, esame.autoprova)
+        spec = self._spec(esame)
+        altra = self._spec(esame)
+        altra["info"]["version"] = "2099-01-01.altra"
+
+        def registra(*_a, **k):
+            scritture.append(k)
+            return {"blocco": k.get("ordine"), "esito": k.get("esito"),
+                    "denominatore": k.get("denominatore"), "impronta": "finta"}
+        try:
+            esame.scheda.registra = registra
+            esame.leggi_spec = lambda percorso=None: (None, "finta: nessuna descrizione")
+            self.assertEqual(esame.main(["--scrivi"]), 2, "senza descrizione: doveva fermarsi")
+            esame.leggi_spec = lambda percorso=None: (altra, "finta: altra versione")
+            self.assertEqual(esame.main(["--scrivi"]), 2, "con un'altra versione di Stripe: doveva fermarsi")
+            esame.leggi_spec = lambda percorso=None: (spec, "finta")
+            esame.misura = lambda *a, **k: ([], {})
+            esame.autoprova = lambda *a, **k: [("guasto finto visto", False, "")]
+            self.assertEqual(esame.main(["--scrivi"]), 2, "verde con l'autoprova rossa: doveva fermarsi")
+            self.assertEqual(scritture, [], "un giro fermo ha scritto nella scheda")
+            esame.misura = lambda *a, **k: (["rosso finto"], {})
+            self.assertEqual(esame.main(["--scrivi"]), 1)
+            self.assertEqual([s["esito"] for s in scritture], [False], "un rosso non e' stato scritto ROSSO")
+            esame.misura = lambda *a, **k: ([], {})
+            esame.autoprova = lambda *a, **k: [("guasto finto visto", True, "")]
+            self.assertEqual(esame.main(["--scrivi"]), 0)
+            self.assertEqual((scritture[-1]["esito"], scritture[-1]["denominatore"], scritture[-1]["comando"]),
+                             (True, len(esame.VOCI), esame.COMANDO))
+        finally:
+            esame.scheda.registra, esame.leggi_spec, esame.misura, esame.autoprova = veri
+
+    def test_L_ESAME_DICHIARA_COSA_NON_GUARDA_E_NON_RICOPIA_LA_CASELLA(self):
+        esame = self._esame()
+        self.assertTrue(esame.NON_GUARDA)
+        self.assertTrue(all(isinstance(r, str) and r.strip() for r in esame.NON_GUARDA))
+        i = esame.indice_casella()
+        self.assertIsNotNone(i, "nessuna condizione (o piu' d'una) del blocco parla della descrizione di Stripe")
+        with io.open(os.path.join(QUI, "collaudi", "esame_campi_stripe.py"), encoding="utf-8") as f:
+            self.assertNotIn(esame.condizioni_blocco()[i], f.read())
+
+
 class TestLaDedicaAPippoRestaInCima(unittest.TestCase):
     """BookinVIP e' dedicato a Pippo, il cane del fondatore, morto il 27/11/2026. Il fondatore ha chiesto che la dedica,
     con le sue parole, stia in cima a README.md e a CLAUDE.md e che nessuna chat la dimentichi (29/11/2026). Una

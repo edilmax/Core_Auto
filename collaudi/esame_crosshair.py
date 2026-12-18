@@ -105,6 +105,9 @@ NON_GUARDA = (
     "dell'host che il preventivo fissa e da cui il bonifico nasce",
     "CrossHair ragiona sul codice Python: le parti in C (sqlite, Decimal di CPython) le esegue con "
     "valori concreti, quindi su quelle cerca meno a fondo",
+    "il contratto della RIPARTIZIONE controlla la COERENZA (le parti tornano al totale), non il "
+    "VALORE: con un tetto sbagliato messo apposta nella commissione restava «dimostrato» (visto il "
+    "18/12/2026); il valore lo guarda il contratto della commissione, che l'ha preso",
 )
 
 

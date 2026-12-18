@@ -44,7 +44,10 @@ e domani ne trovera' uno che oggi non esiste.
   · non dice che il CONTENUTO dello schedario sia giusto: dice che puo' viaggiare;
   · non guarda gli schedari fuori dal repository (`/root/...` sul VPS): quelli non sono
     file del progetto e git non c'entra;
-  · non guarda i file `.json` che nessun modulo dichiara come proprio schedario.
+  · non guarda i file `.json` che nessun modulo dichiara come proprio schedario;
+  · non guarda i percorsi costruiti dalla cartella di casa o da quella temporanea: un modulo
+    che scrivesse un vero schedario del progetto passando da `os.path.expanduser("~")`
+    (percorso valido solo su un computer) non lo vedrebbe.
 """
 
 from __future__ import unicode_literals
@@ -61,6 +64,13 @@ CARTELLA_COLLAUDI = os.path.join(QUI, "collaudi")
 # ----------------------------------------------------------------------------------
 #  LA DERIVAZIONE — chi e' uno "schedario"
 # ----------------------------------------------------------------------------------
+
+# Un `os.path.join` che parte da qui costruisce un percorso FUORI dal repository (la cartella di
+# casa, la cartella temporanea): quel file non e' del progetto e git non c'entra. Aggiunto il
+# 18/12/2026 (PR #420): la copia scaricata della descrizione di Stripe in `~/strumenti_verifica`
+# era presa per `collaudi/spec3.json`.
+_RADICI_FUORI_DAL_REPOSITORY = ("expanduser", "gettempdir")
+
 
 def schedari_di_una_sorgente(testo, nome_file="(memoria)"):
     """I nomi di file `.json` che QUESTA sorgente dichiara come propri schedari.
@@ -81,6 +91,9 @@ def schedari_di_una_sorgente(testo, nome_file="(memoria)"):
         li porti sarebbe un allarme che non si puo' spegnere (regola ferrea 10);
       · senza «ha un nome davanti» entrerebbe la stringa `".json"` dentro le tuple
         `ESTENSIONI` e `TESTUALI`, che sono elenchi di estensioni e non file.
+    E un `os.path.join` che parte dalla cartella di casa (`os.path.expanduser`) o da quella
+    temporanea (`tempfile.gettempdir`) costruisce un percorso fuori dal repository: non conta
+    (falso allarme vero del 18/12/2026, la copia scaricata della descrizione di Stripe).
     """
     try:
         albero = ast.parse(testo, nome_file)
@@ -98,6 +111,10 @@ def schedari_di_una_sorgente(testo, nome_file="(memoria)"):
             f = pezzo.func
             if not (isinstance(f, ast.Attribute) and f.attr == "join"):
                 continue
+            radice = pezzo.args[0] if pezzo.args else None
+            if (isinstance(radice, ast.Call) and isinstance(radice.func, ast.Attribute)
+                    and radice.func.attr in _RADICI_FUORI_DAL_REPOSITORY):
+                continue                           # casa o cartella temporanea: non e' del progetto
             for arg in pezzo.args:
                 valore = getattr(arg, "value", None) if isinstance(arg, ast.Constant) else None
                 if not isinstance(valore, str):
@@ -303,6 +320,20 @@ class TestIlCriterioMisuraSeStesso(unittest.TestCase):
         Un allarme su quello non si potrebbe spegnere in nessun modo, e un falso allarme
         insegna a ignorare i segnali (regola ferrea 10)."""
         testo = 'STATO = "/root/drip_facebook.json"\n'
+        self.assertEqual([], schedari_di_una_sorgente(testo))
+
+    def test_NON_pretende_git_su_un_file_nella_cartella_di_casa_o_temporanea(self):
+        """`collaudi/esame_campi_stripe.py` tiene la copia della descrizione di Stripe in
+        `~/strumenti_verifica/scaricati/...`: un file SCARICATO e fissato con l'impronta, fuori
+        dal repository. Il 18/12/2026 (PR #420) il criterio l'ha preso per `collaudi/spec3.json`
+        e ha fatto rosse le tre suite della CI: un falso allarme che si poteva spegnere solo
+        mettendo nel repository un file di Stripe (regola ferrea 10). Stessa radice per la
+        cartella temporanea: anche quella non e' del progetto."""
+        testo = ('import os\nCOPIA = os.path.join(os.path.expanduser("~"), "scaricati", '
+                 '"spec3.json")\n')
+        self.assertEqual([], schedari_di_una_sorgente(testo))
+        testo = ('import os, tempfile\n'
+                 'TRACCIA = os.path.join(tempfile.gettempdir(), "traccia.json")\n')
         self.assertEqual([], schedari_di_una_sorgente(testo))
 
     def test_NON_scambia_una_ESTENSIONE_per_un_file(self):
