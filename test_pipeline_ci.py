@@ -64,6 +64,7 @@ Le 23.436 righe e i 6.488 rami coincidono con i numeri dichiarati nel commento d
 
 import contextlib
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -963,6 +964,35 @@ class TestLaSentinellaEsterna(unittest.TestCase):
         self.assertNotIn("continue-on-error", io.open(self.PERCORSO, encoding="utf-8").read(),
                          "il lavoro e' dichiarato non-bloccante: griderebbe nel vuoto")
 
+    def test_se_il_sito_NON_RISPONDE_la_sentinella_finisce_ROSSA(self):
+        """19/12/2026 (obiezione girata dal fondatore): dal 19/12 la ZAP esterna non fa piu' rosso
+        se da GitHub il sito non si raggiunge (decide `zap-copia`). Il segnale «da qui il sito non
+        si raggiunge» resta ROSSO QUI, ogni 15 minuti, e il guardiano del VPS lo porta su
+        Telegram: puo' riguardare ospiti veri, non solo GitHub. `test_PUO_FALLIRE_davvero` si
+        accontenta di un `exit 1` qualunque (ce ne sono altri piu' sotto): qui si pretende che il
+        ramo «il sito non risponde» FINISCA con `exit 1`, ultima riga eseguibile prima del suo
+        `fi`, e che scriva l'allarme col suo nome."""
+        ramo = None
+        for job in (self._doc().get("jobs") or {}).values():
+            for passo in (job.get("steps") or []):
+                righe = (passo.get("run") or "").splitlines()
+                for n, riga in enumerate(righe):
+                    if riga.strip() == 'if [ "$CODE" != "200" ]; then':
+                        rientro = riga[:len(riga) - len(riga.lstrip())]
+                        fine = next((k for k in range(n + 1, len(righe))
+                                     if righe[k] == rientro + "fi"), None)
+                        self.assertIsNotNone(fine, "il ramo «il sito non risponde» non ha il suo `fi`")
+                        ramo = [r.strip() for r in righe[n + 1:fine]
+                                if r.strip() and not r.strip().startswith("#")]
+        self.assertTrue(ramo, "la sentinella non ha piu' il ramo «il sito non risponde» "
+                              "(`if [ \"$CODE\" != \"200\" ]; then`)")
+        self.assertEqual(ramo[-1], "exit 1",
+                         "il ramo «il sito non risponde» della sentinella non finisce piu' con "
+                         "`exit 1`: da GitHub il sito non si raggiunge e nessuno lo grida. "
+                         "Ultima riga eseguibile del ramo: %r" % (ramo[-1],))
+        self.assertTrue(any(r.startswith('echo "::error::IL SITO NON RISPONDE') for r in ramo),
+                        "il ramo «il sito non risponde» non scrive piu' l'allarme col suo nome")
+
     def test_UN_GUARDIANO_MUTO_fa_fallire_il_giro(self):
         """E' la ragione per cui questa sentinella esiste: vedere DA FUORI che la sentinella
         interna e' morta. Se `muto` non facesse fallire, guarderebbe solo che il sito
@@ -1187,6 +1217,10 @@ class TestLoZapPuoDiventareRossoDavvero(unittest.TestCase):
     Queste guardie pretendono le tre cose che rendono vero il rosso: il passo PASSA il file
     a ZAP, il file si legge COME LO LEGGE ZAP (`zap_common.load_config`: righe `#` saltate,
     `line.rstrip().split('\\t', 2)` sulle altre), e le regole di sicurezza sono FAIL.
+
+    Dal 19/12/2026 guardano `zap-copia`, la ZAP sulla copia del sito dentro la CI: e' lei che
+    decide. Il job `zap` (sito vero, da fuori) e' solo informazione per decisione del fondatore
+    (TestLaZapDiceDaDoveGuardaQuandoNonArriva); le stesse regole valgono per tutti e due.
     """
 
     # Le regole che non scendono MAI sotto FAIL: ognuna, se scatta sul sito vivo, e' un buco
@@ -1220,7 +1254,10 @@ class TestLoZapPuoDiventareRossoDavvero(unittest.TestCase):
     LIVELLI_AMMESSI = ("IGNORE", "INFO", "WARN", "FAIL")
 
     def setUp(self):
-        self.job = _doc_ci()["jobs"]["zap"]
+        jobs = _doc_ci()["jobs"]
+        self.assertTrue("zap-copia" in jobs, "PREMESSA MANCANTE, controllo NON ESEGUITO: manca il "
+                                             "job `zap-copia`")
+        self.job = jobs["zap-copia"]
 
     def _passo_che_lancia_zap(self):
         passi = self.job.get("steps", [])
@@ -1228,7 +1265,7 @@ class TestLoZapPuoDiventareRossoDavvero(unittest.TestCase):
         # PREMESSA (sbaglio S7): senza quel passo ogni controllo qui sotto non guarda niente.
         self.assertEqual(
             len(lancia), 1,
-            "PREMESSA MANCANTE, controllo NON ESEGUITO: nel job `zap` deve esserci UN passo "
+            "PREMESSA MANCANTE, controllo NON ESEGUITO: nel job `zap-copia` deve esserci UN passo "
             "che lancia zap-baseline.py; trovati %d" % len(lancia))
         return passi, lancia[0]
 
@@ -1369,21 +1406,52 @@ class TestLaZapDiceDaDoveGuardaQuandoNonArriva(unittest.TestCase):
         self.assertIn("create_connection", run,
                       "dal contenitore va aperto un collegamento vero alla porta del sito")
 
-    def test_se_non_arriva_MAI_e_rosso_col_suo_nome(self):
+    def test_se_non_arriva_MAI_lo_dice_col_suo_nome_e_NON_fa_rosso(self):
+        """Fino al 19/12/2026 qui si pretendeva il ROSSO. Misurato quel giorno: da una parte
+        delle macchine di GitHub i pacchetti non arrivano al server (dove si perdono non e'
+        misurato). Decisione del fondatore: la ZAP esterna e' solo informazione, decide
+        `zap-copia`. Il nome del guasto resta, e il rosso «il sito non si raggiunge» resta
+        nella Sentinella (TestLaSentinellaEsterna)."""
         run = str(self._passo_della_diagnosi().get("run", ""))
-        self.assertIn("::error title=Sito non raggiungibile da GitHub::", run)
-        self.assertRegex(run, r"\bexit 1\b",
-                         "se il sito non si raggiunge mai il passo deve uscire ROSSO: una ZAP "
-                         "che parte lo stesso non guarda niente")
+        self.assertIn("::warning title=Sito non raggiungibile da GitHub::", run)
+        # le righe che SCRIVONO un errore, non la parola dentro un commento (sbaglio S6)
+        self.assertNotRegex(run, r'echo "::error', "la ZAP esterna non fa piu' rosso: avvisi, "
+                                                   "non errori")
+        self.assertNotRegex(run, r"(?m)^\s*exit [1-9]", "nessuna uscita rossa nel passo della "
+                                                        "diagnosi: e' solo informazione")
+        self.assertIn('echo "arriva=no" >> "$GITHUB_OUTPUT"', run,
+                      "se non arriva, il passo deve dirlo alla ZAP che segue, che non parte")
 
-    def test_se_il_CONTENITORE_non_arriva_e_rosso_col_suo_nome(self):
+    def test_se_il_CONTENITORE_non_arriva_lo_dice_col_suo_nome(self):
         """/code-review del 14/12: la macchina arriva, il contenitore no (rete o DNS di Docker)
-        -> il passo restava verde e la ZAP cadeva col vecchio «Connect timed out» senza nome."""
+        -> il passo restava zitto e la ZAP cadeva col vecchio «Connect timed out» senza nome."""
         run = str(self._passo_della_diagnosi().get("run", ""))
-        self.assertIn("::error title=Il contenitore della ZAP non arriva al sito::", run)
-        self.assertGreaterEqual(
-            len(re.findall(r"\bexit 1\b", run)), 2,
-            "servono due uscite rosse: macchina che non arriva E contenitore che non arriva")
+        self.assertIn("::warning title=Il contenitore della ZAP non arriva al sito::", run)
+        self.assertEqual(run.count('echo "arriva=no" >> "$GITHUB_OUTPUT"'), 2,
+                         "due casi senza scansione: macchina che non arriva E contenitore che "
+                         "non arriva")
+        self.assertEqual(run.count('echo "arriva=si" >> "$GITHUB_OUTPUT"'), 1)
+
+    def test_la_ZAP_esterna_parte_SOLO_se_arriva_e_fa_rosso_SOLO_per_una_regola_FAIL(self):
+        """La rete fa avviso; una regola FAIL sul sito VERO (uscita 1) resta ROSSA: non e' la
+        rete, e' il server, e la copia non la vede (/code-review del 19/12: il guardiano su
+        Telegram e il controllo dopo il deploy in DEPLOY.md leggono l'esito del job)."""
+        passo = self._passo_della_diagnosi()
+        self.assertEqual(passo.get("id"), "dove", "il passo della diagnosi deve avere `id: dove`")
+        zap = self.passi[self.i_zap]
+        self.assertEqual(str(zap.get("if", "")).strip(), "steps.dove.outputs.arriva == 'si'",
+                         "la ZAP esterna deve partire solo se la diagnosi ha detto che arriva")
+        run = str(zap.get("run", ""))
+        self.assertRegex(run, r"(?m)^\s*if docker run [^\n]*ghcr\.io/zaproxy/zaproxy:stable",
+                         "l'esito della ZAP esterna va letto da un `if`")
+        self.assertRegex(run, r'if \[ "\$ESITO" = "1" \]; then\s+echo "::error title=ZAP esterna: '
+                              r'regola FAIL sul sito VERO::[^\n]*"\s+exit 1',
+                         "uscita 1 (una regola FAIL sul sito vero) deve restare ROSSA")
+        self.assertEqual(len(re.findall(r"(?m)^\s*exit [1-9]", run)), 1,
+                         "una sola uscita rossa: quella della regola FAIL")
+        self.assertIn("::warning title=ZAP esterna (solo informazione)::", run,
+                      "le altre uscite (3 = ZAP non ha guardato, anche per la rete) sono avvisi")
+        self.assertNotIn("|| true", run, "l'esito si legge, non si butta")
 
     def test_l_indirizzo_si_stampa_solo_se_e_un_indirizzo(self):
         """/code-review del 14/12: il corpo di api.ipify.org finiva nel registro e dentro la riga
@@ -1551,8 +1619,9 @@ class TestDoveSiPerdeIlCollegamentoDaGitHub(unittest.TestCase):
     def test_la_ZAP_traccia_PRIMA_di_decidere(self):
         run = self._run_zap()
         i, _ = self._blocco(run, "il passo «da dove guarda» della ZAP")
-        self.assertTrue(i < run.find("exit 1"), "nel passo della ZAP il tracciamento deve venire "
-                                                "prima delle uscite rosse, se no a guasto non gira")
+        # dal 19/12/2026 la decisione e' la riga `arriva=` (solo informazione), non piu' `exit 1`
+        self.assertTrue(i < run.find("arriva="), "nel passo della ZAP il tracciamento deve venire "
+                                                 "prima della decisione, se no a guasto non gira")
 
     def test_i_due_blocchi_sono_IDENTICI(self):
         """Due copie che divergono: una delle due mente. Si confrontano riga per riga."""
@@ -1663,6 +1732,221 @@ class TestDoveSiPerdeIlCollegamentoDaGitHub(unittest.TestCase):
                              "con un nome che non da' un indirizzo non si installa e non si traccia: %r" % reg)
             self.assertNotIn("::error::finto", p.stdout, "il valore letto e' finito nel registro")
             self.assertIn("NON fatto", p.stdout, "va detto che il tracciamento non e' stato fatto")
+
+
+class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
+    """19/12/2026, decisione del fondatore: «la ZAP non deve piu' dipendere dalla rete fra GitHub
+    e il sito: falla girare sul sito acceso dentro la CI, come il job immagine».
+
+    Misurato quel giorno: dal 15/12 la ZAP esterna e' uscita rossa «0 su 6» in 9 tentativi su
+    30, 7 dei quali da macchine Amazon (7 su 11 tentativi da Amazon). Alle 16:47Z una Sentinella
+    lanciata apposta da 3.42.157.21 (Amazon) ha tracciato la strada fino ad Arelion
+    (62.115.136.79), e la cattura sul VPS nello stesso minuto non ha visto nessun pacchetto da li',
+    mentre da altri indirizzi Amazon arrivavano: il blocco sta prima del server. DOVE, non e'
+    misurato: dopo Arelion non risponde piu' nessun passaggio; la rete di Hostinger e' solo
+    un'ipotesi.
+
+    Il giudice di sicurezza guarda allora una COPIA del sito accesa nella CI: la stessa immagine
+    dell'app (Dockerfile.casavip), lo STESSO nginx del compose (letto dal compose, mai ricopiato),
+    la STESSA configurazione (deploy/nginx.casavip.ssl.conf), gli stessi file TLS di certbot
+    (impronte uguali a quelle del server), con un certificato finto. La ZAP parla con la copia
+    dentro la rete di Docker: nessun pacchetto va verso il sito vero, e il verdetto non dipende
+    da quale macchina di GitHub capita."""
+
+    JOB = "zap-copia"
+    # misurate sul VPS il 19/12/2026 con `sha256sum /etc/letsencrypt/...`
+    IMPRONTA_OPZIONI_TLS = "5e21cc66989f26ec46116d979421e538131cf8ab33ffff3f682fbfe491b0ace8"
+    IMPRONTA_DH = "9ba6429597aeed2d8617a7705b56e96d044f64b07971659382e426675105654b"
+    CONF = "deploy/nginx.casavip.ssl.conf:/etc/nginx/conf.d/default.conf:ro"
+
+    def setUp(self):
+        self.doc = _doc_ci()
+        self.assertTrue(self.JOB in self.doc["jobs"],
+                        "PREMESSA MANCANTE, controllo NON ESEGUITO: in ci.yml non c'e' il job "
+                        "`zap-copia`, cioe' la ZAP sulla copia del sito accesa dentro la CI")
+        self.job = self.doc["jobs"][self.JOB]
+        self.passi = self.job.get("steps", [])
+        lancia = [i for i, p in enumerate(self.passi) if "zap-baseline.py" in str(p.get("run", ""))]
+        self.assertEqual(len(lancia), 1, "PREMESSA MANCANTE: nel job `zap-copia` serve UN passo "
+                                         "che lancia zap-baseline.py; trovati %d" % len(lancia))
+        self.i_zap = lancia[0]
+        self.run_zap = str(self.passi[self.i_zap].get("run", ""))
+        self.prima = "\n".join(str(p.get("run", "")) for p in self.passi[:self.i_zap])
+
+    def test_gira_a_OGNI_giro_e_DECIDE(self):
+        """Niente `if` (gira su push, PR, programmato e a mano), niente `continue-on-error`, e sta
+        nei `needs` del gate: e' la ZAP che ferma un'unione, non un'informazione."""
+        self.assertNotIn("if", self.job, "il job `zap-copia` non deve avere un `if`: la copia non "
+                                         "dipende dalla rete e deve guardare OGNI commit")
+        self.assertFalse(self.job.get("continue-on-error"))
+        self.assertIn(self.JOB, self.doc["jobs"][GATE]["needs"],
+                      "la ZAP sulla copia decide: deve stare nei needs del gate")
+        for p in self.passi:
+            if str(p.get("if", "")).startswith("always()"):
+                continue                       # solo diagnosi e pulizia, dichiarate
+            self.assertFalse(p.get("continue-on-error"), "passo %r: `continue-on-error` "
+                             "renderebbe verde un rosso" % p.get("name"))
+            self.assertNotIn("|| true", str(p.get("run", "")), "passo %r: `|| true` nasconde il "
+                             "fallimento" % p.get("name"))
+
+    def test_la_copia_usa_LO_STESSO_nginx_e_la_STESSA_configurazione_del_server(self):
+        with io.open(os.path.join(QUI, "docker-compose.casavip.yml"), encoding="utf-8") as f:
+            compose = f.read()
+        immagini = re.findall(r"nginx:[0-9.]+-alpine@sha256:[0-9a-f]{64}", compose)
+        self.assertEqual(len(immagini), 1, "PREMESSA MANCANTE: nel compose serve UNA immagine di "
+                                           "nginx con impronta; trovate %r" % immagini)
+        self.assertIn("./" + self.CONF, compose, "il server non monta piu' questa configurazione: "
+                      "la copia guarderebbe un nginx diverso da quello vero")
+        self.assertIn("docker-compose.casavip.yml", self.prima,
+                      "l'immagine di nginx della copia va LETTA dal compose, non ricopiata")
+        self.assertNotRegex(_testo_ci(), r"nginx:[0-9.]+-alpine@sha256",
+                            "un'immagine di nginx scritta in ci.yml invecchia da sola: si legge "
+                            "dal compose")
+        self.assertIn(self.CONF, self.prima, "la copia deve montare la configurazione del server")
+        self.assertIn("-f Dockerfile.casavip", self.prima,
+                      "la copia deve usare l'immagine di produzione dell'app")
+
+    def test_i_file_TLS_di_certbot_sono_QUELLI_del_server(self):
+        with open(os.path.join(QUI, ".zap", "copia", "options-ssl-nginx.conf"), "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), self.IMPRONTA_OPZIONI_TLS,
+                             ".zap/copia/options-ssl-nginx.conf non e' piu' quello del server")
+        self.assertIn(".zap/copia/options-ssl-nginx.conf", self.prima)
+        self.assertIn("group:ffdhe2048", self.prima, "il parametro DH si genera dal gruppo "
+                      "standard di certbot (RFC 7919), come quello del server")
+        self.assertRegex(self.prima, r"%s +[^\n]*ssl-dhparams\.pem[^\n]*\|[^\n]*sha256sum -c" % self.IMPRONTA_DH,
+                         "il parametro DH generato va controllato con l'impronta di quello del server")
+
+    def test_la_ZAP_parla_con_la_COPIA_dentro_la_rete_di_Docker_mai_col_sito_vero(self):
+        rete = re.findall(r"docker network create ([A-Za-z0-9_.-]+)", self.prima)
+        self.assertEqual(len(rete), 1, "PREMESSA MANCANTE: la copia deve avere la SUA rete di Docker")
+        rete = rete[0]
+        self.assertRegex(self.prima, r"--network %s[^\n]*--network-alias bookinvip\.com" % re.escape(rete),
+                         "nginx della copia deve rispondere al nome del sito dentro la rete %s" % rete)
+        riga = [r for r in self.run_zap.splitlines() if "docker run" in r]
+        self.assertTrue(riga and "--network %s " % rete in riga[0] + " ",
+                        "la ZAP deve girare DENTRO la rete della copia: %r" % riga)
+        # silent-failure-hunter, 19/12: se nginx della copia muore, il suo alias sparisce e il DNS
+        # di Docker gira il nome al DNS pubblico, cioe' al sito VERO. Col nome legato
+        # all'indirizzo interno di nginx la ZAP non puo' uscire: se nginx manca, non arriva (rosso).
+        for nome in ("bookinvip.com", "www.bookinvip.com"):
+            self.assertIn("--add-host %s:$IP_NGINX" % nome, riga[0],
+                          "la ZAP deve avere %s legato all'indirizzo interno di nginx" % nome)
+        self.assertRegex(self.run_zap, r"IP_NGINX=\"\$\(docker inspect [^\n]*copia_nginx\)\"",
+                         "l'indirizzo interno di nginx si legge da docker inspect")
+
+    def test_la_ZAP_della_copia_ha_versione_e_impronta_FISSATE(self):
+        """/code-review del 19/12: con l'etichetta mobile `:stable` una nuova ZAP cambierebbe il
+        verdetto del gate senza nessuna modifica nostra. Versione e impronta, come nginx."""
+        riga = [r for r in self.run_zap.splitlines() if "docker run" in r][0]
+        self.assertRegex(riga, r"ghcr\.io/zaproxy/zaproxy:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}( |$)",
+                         "la ZAP del gate va fissata a versione e impronta: %r" % riga)
+
+    def test_dopo_la_ZAP_si_conta_quante_pagine_ha_VISTO_nella_copia(self):
+        """silent-failure-hunter, 19/12: senza contare, una scansione che ha visto poche pagine
+        (o nessuna) passerebbe verde. Le risposte 200 nei registri di nginx della copia sono la
+        misura che la ZAP ha guardato la copia, e non altro."""
+        dopo = self.run_zap.split("zap-baseline.py", 1)[1]
+        self.assertIn("docker logs copia_nginx", dopo)
+        self.assertRegex(dopo, r"-lt [0-9]+", "serve una soglia minima di pagine viste")
+        self.assertRegex(dopo, r"(?m)^\s*exit 1\s*$", "sotto la soglia il job e' rosso")
+        self.assertIn("-t https://bookinvip.com ", self.run_zap + " ")
+        tutto = "\n".join(str(p.get("run", "")) for p in self.passi)
+        self.assertNotIn("api.ipify.org", tutto, "la copia non ha niente a che fare con la rete esterna")
+        for r in tutto.splitlines():
+            if "curl" in r and "bookinvip.com" in r:
+                self.assertIn("--resolve", r, "un curl verso il nome del sito senza --resolve andrebbe "
+                                              "al sito VERO: %r" % r.strip())
+
+    def test_la_ZAP_va_PIU_PIANO_del_limite_di_nginx_e_nessuna_richiesta_viene_fermata(self):
+        """Primo giro vero di `zap-copia` (19/12/2026, job 155921010787): verde, ma il limite di
+        nginx (`limit_req`, zona casavip) ha risposto 503 a 1639 richieste della ZAP e 200 solo a
+        171. Dentro la rete di Docker non c'e' la lentezza di internet, e la ZAP superava il
+        limite: /host.html, /app.js, /privacy.html, /termini.html e 128 pagine di citta' le ha
+        viste SOLO come pagina d'errore di nginx (la ZAP esterna del giro di #422 /app.js lo
+        vedeva con 200). Rimedio indicato da ZAP (zaproxy.org, «Target Scanning Issues»: «use Rate
+        Limiting as a workaround»): una regola di Rate Limit del suo add-on Network, chiavi
+        `network.ratelimit.rules.rule(N).*` lette nel suo codice (RateLimitOptions.java), sotto
+        la velocita' di nginx letta dal file vero. E dopo la scansione si contano le richieste
+        fermate dal limite nel registro d'errore di nginx: anche una sola = job ROSSO."""
+        with io.open(os.path.join(QUI, "deploy", "nginx.casavip.ssl.conf"), encoding="utf-8") as f:
+            velocita = re.findall(r"limit_req_zone [^;]*zone=casavip:[^;]*rate=([0-9]+)r/s;", f.read())
+        self.assertEqual(len(velocita), 1, "PREMESSA MANCANTE, controllo NON ESEGUITO: in "
+                         "deploy/nginx.casavip.ssl.conf serve UNA `limit_req_zone` casavip in r/s")
+        riga = [r for r in self.run_zap.splitlines() if "zap-baseline.py" in r][0]
+        chiave = r"network\.ratelimit\.rules\.rule\(0\)\."
+        self.assertRegex(riga, chiave + r"description=[A-Za-z0-9_-]+( |\")",
+                         "la regola di Rate Limit della ZAP vuole una descrizione (senza, ZAP la "
+                         "scarta: RateLimitOptions.parseImpl): %r" % riga)
+        self.assertRegex(riga, chiave + r"matchStr=bookinvip\.com( |\")")
+        self.assertRegex(riga, chiave + r"regex=false( |\")")
+        self.assertRegex(riga, chiave + r"groupBy=RULE( |\")",
+                         "RULE = un solo limite per tutti i nomi del sito, come fa nginx per indirizzo")
+        al_secondo = re.findall(chiave + r"reqsPerSec=([0-9]+)( |\")", riga)
+        self.assertEqual(len(al_secondo), 1, "serve UNA velocita' della ZAP: %r" % riga)
+        self.assertLess(int(al_secondo[0][0]), int(velocita[0]),
+                        "la ZAP deve andare PIU' PIANO del limite di nginx (%s al secondo), "
+                        "altrimenti vede le pagine d'errore al posto del sito" % velocita[0])
+        dopo = self.run_zap.split("zap-baseline.py", 1)[1]
+        self.assertRegex(dopo, r'FERMATE="\$\(docker logs copia_nginx 2>&1 \| grep -c [\'"]limiting requests[\'"]\)"',
+                         "dopo la ZAP si contano le richieste fermate dal limite nel registro "
+                         "d'ERRORE di nginx (va sull'uscita 2 del contenitore)")
+        self.assertRegex(dopo, r'if \[ "\$FERMATE" != "0" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
+                         "anche UNA richiesta della ZAP fermata dal limite = job rosso, col perche'")
+        # Prove in piccolo del 19/12 (WSL, stessa riga): rallentata, con 1 minuto di ragno (il
+        # valore di zap-baseline.py) 204 indirizzi, con 3 minuti 343 e 2813 risposte 200. Il
+        # pannello /host.html e' riservato: senza accesso il server rinvia (302) a /entra-host
+        # (`_PAGINE_GATED` in fase83_server.py), ma la ZAP NON segue quel rinvio e nessuna pagina
+        # pubblica porta a /entra-host (terza prova: 0 richieste): le pagine d'ingresso restano
+        # fuori dalla ZAP, difetto aperto in RIPRENDI_QUI.md (c'era gia' con la ZAP esterna).
+        # Con 3 minuti il ragno era TAGLIATO dal tempo mentre trovava ancora pagine nuove: 1455
+        # indirizzi visti su 2990 di `sitemap_inbound` (fase97), 13 citta' su 230 mai viste, e
+        # niente lo diceva. Ora il tempo e' largo e ogni pagina della mappa deve risultare vista.
+        # NON si giudica la durata della ZAP: comprende lo scaricamento delle regole, e una rete
+        # lenta darebbe un falso allarme (visto il 19/12 sul PC: 7 minuti solo per scaricare).
+        minuti = re.findall(r" -m ([0-9]+)( |$)", riga)
+        self.assertTrue(minuti and int(minuti[0][0]) >= 10, "rallentata, la ZAP ha bisogno di "
+                        "almeno 10 minuti di ragno (-m) per FINIRE da sola: %r" % riga)
+        self.assertRegex(dopo, r"curl [^\n]*/sitemap-host\.xml [^\n]*<loc>[^\n]*> mappa\.txt\n",
+                         "le pagine da pretendere si leggono dalla mappa del sito della copia")
+        self.assertRegex(dopo, r'docker logs copia_nginx [^\n]*" 200 [^\n]*> viste\.txt\n',
+                         "le pagine viste sono quelle servite con 200 da nginx")
+        self.assertRegex(dopo, r"if \[ ! -s mappa\.txt \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1",
+                         "una mappa vuota non e' «tutte viste»: e' misura non valida, rosso")
+        self.assertRegex(dopo, r'MANCANO="\$\(comm -23 mappa\.txt viste\.txt\)"')
+        self.assertRegex(dopo, r'if \[ -n "\$MANCANO" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
+                         "una pagina della mappa mai vista dalla ZAP = job rosso, col suo nome")
+        for pagina in ("/app.js", "/privacy.html", "/termini.html"):
+            self.assertRegex(dopo, r"for PAGINA in [^\n]*(^| )%s( |;)" % re.escape(pagina),
+                             "dopo la ZAP va controllato che %s le sia stata servita con 200" % pagina)
+        self.assertRegex(dopo, r'for PAGINA in [^\n]*\n[^\n]*grep -cE [^\n]*\$\{?PAGINA\}?[^\n]*" 200 ',
+                         "il controllo delle pagine guarda le risposte 200 di nginx")
+        self.assertRegex(dopo, r'if \[ "\$N" = "0" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
+                         "una pagina che conta non vista con 200 = job rosso, col perche'")
+
+    def test_prima_della_ZAP_la_copia_risponde_ATTRAVERSO_nginx(self):
+        """Senza questa prova la ZAP potrebbe guardare l'app da sola, senza le intestazioni che
+        mette nginx, o una copia spenta: due verdi o rossi finti."""
+        self.assertIn("/api/health", self.prima)
+        self.assertIn("Strict-Transport-Security", self.prima,
+                      "va provato che risponde nginx (le intestazioni di sicurezza le mette lui)")
+        self.assertIn('"status":"ok"', self.prima, "va provato che dietro nginx risponde l'app")
+        self.assertRegex(self.prima, r"(?m)^\s*exit 1\s*$", "se la copia non risponde il job e' rosso")
+        # silent-failure-hunter, 19/12: un rosso senza nome e' un osservabile debole (ferrea 9)
+        for r in self.prima.splitlines():
+            if "curl " in r and not r.lstrip().startswith("#"):
+                self.assertIn("--max-time", r, "curl senza tempo massimo: %r" % r.strip())
+        self.assertRegex(self.prima, r'if CODICE="\$\(curl ', "un curl che non si collega deve "
+                         "arrivare al messaggio d'errore, non chiudere il passo in silenzio")
+        self.assertRegex(self.prima, r'if IMG_NGINX="\$\(grep ', "un compose senza l'immagine deve "
+                         "arrivare al messaggio d'errore, non chiudere il passo in silenzio")
+
+    def test_la_ZAP_della_copia_puo_diventare_ROSSA(self):
+        riga = [r for r in self.run_zap.splitlines() if "zap-baseline.py" in r][0]
+        self.assertIn("-c regole.tsv", riga)
+        self.assertIn("cp .zap/regole.tsv", self.run_zap)
+        self.assertNotRegex(self.run_zap, r"(?m)^\s*if [^\n]*docker run",
+                            "dentro un `if` l'uscita della ZAP non farebbe piu' rosso")
+        self.assertNotIn("set +e", self.run_zap)
 
 
 def _giorni_del_cron(espressione):
@@ -1809,6 +2093,18 @@ class TestLaSuiteSuMasterGiraOGNIGIORNO(unittest.TestCase):
                       "DEPLOY.md non spiega come si avvia la ZAP dopo la messa online")
         self.assertIn("workflows/ci.yml/dispatches", deploy,
                       "DEPLOY.md non da' il comando che avvia il giro della ZAP")
+        # 19/12/2026: se la macchina di GitHub non arriva al sito il job `zap` e' VERDE con la
+        # scansione saltata. Leggere solo l'esito del job direbbe «pulito» senza aver guardato:
+        # DEPLOY.md deve far leggere anche il passo della scansione (silent-failure-hunter).
+        sezione = deploy.split("### Dopo il deploy: la ZAP", 1)[-1].split("\n## ", 1)[0]
+        nome_passo = [p.get("name", "") for p in self.doc["jobs"]["zap"]["steps"]
+                      if "zap-baseline.py" in str(p.get("run", ""))]
+        self.assertEqual(len(nome_passo), 1, "PREMESSA MANCANTE: il passo della ZAP esterna")
+        prefisso = nome_passo[0].split(" (")[0]
+        self.assertIn("'%s*'" % prefisso, sezione,
+                      "DEPLOY.md deve leggere il passo %r, non solo l'esito del job" % prefisso)
+        self.assertIn("`skipped`", sezione,
+                      "DEPLOY.md deve dire cosa vuol dire la scansione saltata (`skipped`)")
 
     def test_i_MINUTI_non_sono_nell_ora_di_punta_COME_GIA_PRETESO_dalla_sentinella(self):
         """⛔ LA STESSA REGOLA CHE IL PROGETTO APPLICAVA A UN FILE SU DUE.
@@ -1938,7 +2234,7 @@ class TestNeedsDelGateCompleto(unittest.TestCase):
         self.assertEqual(sorted(self.bloccanti),
                          ["accessibilita", "atheris", "browser", "caselle", "copertura",
                           "full-suite", "full-suite-311", "hypothesis-soldi", "immagine",
-                          "money-smoke", "mutazione", "qualita", "w3c"],
+                          "money-smoke", "mutazione", "qualita", "w3c", "zap-copia"],
                          "se hai aggiunto un job BLOCCANTE devi aggiornare questa "
                          "lista di proposito, dopo esserti accertato che sia anche "
                          "nei needs del gate: e' il punto in cui la decisione si "

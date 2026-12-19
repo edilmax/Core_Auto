@@ -329,6 +329,12 @@ Il VPS non ha e non deve avere una chiave di GitHub: si avvia **dal computer** i
 `BookinVIP CI` su master (`workflow_dispatch`), col gettone letto da `git credential fill` e
 **mai stampato**, poi si legge dall'API il job `zap` di quel giro (atteso: `success`; un
 `failure` vuol dire che una regola di `.zap/regole.tsv` è peggiorata sul sito vivo).
+⚠️ **Dal 19/12/2026 il solo esito del job non basta**: se la macchina di GitHub non arriva al
+sito (i pacchetti non arrivano al server, misurato il 19/12; dove si perdono no), il job resta `success` con la scansione
+**saltata**. Si legge quindi anche il passo della scansione (ultima riga qui sotto): `success`
+= la ZAP ha guardato il sito vero e nessuna regola è peggiorata; `skipped` = **non ha
+guardato** (l'avviso nel giro dice da quale indirizzo): si rilancia il giro, che parte da
+un'altra macchina, finché il passo non è `success` o `failure`.
 
 ```powershell
 # dal computer, PowerShell: avvia il giro e poi leggi il job `zap` del giro appena partito
@@ -339,6 +345,7 @@ $api = "https://api.github.com/repos/edilmax/Core_Auto/actions"
 Invoke-RestMethod -Method Post -Uri "$api/workflows/ci.yml/dispatches" -Headers $h -Body '{"ref":"master"}'
 $giro = (Invoke-RestMethod -Uri "$api/workflows/ci.yml/runs?event=workflow_dispatch&per_page=1" -Headers $h).workflow_runs[0]
 (Invoke-RestMethod -Uri "$api/runs/$($giro.id)/jobs" -Headers $h).jobs | Where-Object name -eq 'zap' | Select-Object status, conclusion
+((Invoke-RestMethod -Uri "$api/runs/$($giro.id)/jobs" -Headers $h).jobs | Where-Object name -eq 'zap').steps | Where-Object name -like 'OWASP ZAP Baseline sul sito live*' | Select-Object name, conclusion
 ```
 
 ## 5. Variabili d'ambiente nuove
