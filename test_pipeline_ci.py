@@ -1857,6 +1857,72 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
                 self.assertIn("--resolve", r, "un curl verso il nome del sito senza --resolve andrebbe "
                                               "al sito VERO: %r" % r.strip())
 
+    def test_la_ZAP_va_PIU_PIANO_del_limite_di_nginx_e_nessuna_richiesta_viene_fermata(self):
+        """Primo giro vero di `zap-copia` (19/12/2026, job 155921010787): verde, ma il limite di
+        nginx (`limit_req`, zona casavip) ha risposto 503 a 1639 richieste della ZAP e 200 solo a
+        171. Dentro la rete di Docker non c'e' la lentezza di internet, e la ZAP superava il
+        limite: /host.html, /app.js, /privacy.html, /termini.html e 128 pagine di citta' le ha
+        viste SOLO come pagina d'errore di nginx (la ZAP esterna del giro di #422 /app.js lo
+        vedeva con 200). Rimedio indicato da ZAP (zaproxy.org, «Target Scanning Issues»: «use Rate
+        Limiting as a workaround»): una regola di Rate Limit del suo add-on Network, chiavi
+        `network.ratelimit.rules.rule(N).*` lette nel suo codice (RateLimitOptions.java), sotto
+        la velocita' di nginx letta dal file vero. E dopo la scansione si contano le richieste
+        fermate dal limite nel registro d'errore di nginx: anche una sola = job ROSSO."""
+        with io.open(os.path.join(QUI, "deploy", "nginx.casavip.ssl.conf"), encoding="utf-8") as f:
+            velocita = re.findall(r"limit_req_zone [^;]*zone=casavip:[^;]*rate=([0-9]+)r/s;", f.read())
+        self.assertEqual(len(velocita), 1, "PREMESSA MANCANTE, controllo NON ESEGUITO: in "
+                         "deploy/nginx.casavip.ssl.conf serve UNA `limit_req_zone` casavip in r/s")
+        riga = [r for r in self.run_zap.splitlines() if "zap-baseline.py" in r][0]
+        chiave = r"network\.ratelimit\.rules\.rule\(0\)\."
+        self.assertRegex(riga, chiave + r"description=[A-Za-z0-9_-]+( |\")",
+                         "la regola di Rate Limit della ZAP vuole una descrizione (senza, ZAP la "
+                         "scarta: RateLimitOptions.parseImpl): %r" % riga)
+        self.assertRegex(riga, chiave + r"matchStr=bookinvip\.com( |\")")
+        self.assertRegex(riga, chiave + r"regex=false( |\")")
+        self.assertRegex(riga, chiave + r"groupBy=RULE( |\")",
+                         "RULE = un solo limite per tutti i nomi del sito, come fa nginx per indirizzo")
+        al_secondo = re.findall(chiave + r"reqsPerSec=([0-9]+)( |\")", riga)
+        self.assertEqual(len(al_secondo), 1, "serve UNA velocita' della ZAP: %r" % riga)
+        self.assertLess(int(al_secondo[0][0]), int(velocita[0]),
+                        "la ZAP deve andare PIU' PIANO del limite di nginx (%s al secondo), "
+                        "altrimenti vede le pagine d'errore al posto del sito" % velocita[0])
+        dopo = self.run_zap.split("zap-baseline.py", 1)[1]
+        self.assertRegex(dopo, r'FERMATE="\$\(docker logs copia_nginx 2>&1 \| grep -c [\'"]limiting requests[\'"]\)"',
+                         "dopo la ZAP si contano le richieste fermate dal limite nel registro "
+                         "d'ERRORE di nginx (va sull'uscita 2 del contenitore)")
+        self.assertRegex(dopo, r'if \[ "\$FERMATE" != "0" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
+                         "anche UNA richiesta della ZAP fermata dal limite = job rosso, col perche'")
+        # Prove in piccolo del 19/12 (WSL, stessa riga): rallentata, con 1 minuto di ragno (il
+        # valore di zap-baseline.py) 204 indirizzi, con 3 minuti 343 e 2813 risposte 200. Il
+        # pannello /host.html e' riservato: senza accesso il server rinvia (302) a /entra-host
+        # (`_PAGINE_GATED` in fase83_server.py), ma la ZAP NON segue quel rinvio e nessuna pagina
+        # pubblica porta a /entra-host (terza prova: 0 richieste): le pagine d'ingresso restano
+        # fuori dalla ZAP, difetto aperto in RIPRENDI_QUI.md (c'era gia' con la ZAP esterna).
+        # Con 3 minuti il ragno era TAGLIATO dal tempo mentre trovava ancora pagine nuove: 1455
+        # indirizzi visti su 2990 di `sitemap_inbound` (fase97), 13 citta' su 230 mai viste, e
+        # niente lo diceva. Ora il tempo e' largo e ogni pagina della mappa deve risultare vista.
+        # NON si giudica la durata della ZAP: comprende lo scaricamento delle regole, e una rete
+        # lenta darebbe un falso allarme (visto il 19/12 sul PC: 7 minuti solo per scaricare).
+        minuti = re.findall(r" -m ([0-9]+)( |$)", riga)
+        self.assertTrue(minuti and int(minuti[0][0]) >= 10, "rallentata, la ZAP ha bisogno di "
+                        "almeno 10 minuti di ragno (-m) per FINIRE da sola: %r" % riga)
+        self.assertRegex(dopo, r"curl [^\n]*/sitemap-host\.xml [^\n]*<loc>[^\n]*> mappa\.txt\n",
+                         "le pagine da pretendere si leggono dalla mappa del sito della copia")
+        self.assertRegex(dopo, r'docker logs copia_nginx [^\n]*" 200 [^\n]*> viste\.txt\n',
+                         "le pagine viste sono quelle servite con 200 da nginx")
+        self.assertRegex(dopo, r"if \[ ! -s mappa\.txt \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1",
+                         "una mappa vuota non e' «tutte viste»: e' misura non valida, rosso")
+        self.assertRegex(dopo, r'MANCANO="\$\(comm -23 mappa\.txt viste\.txt\)"')
+        self.assertRegex(dopo, r'if \[ -n "\$MANCANO" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
+                         "una pagina della mappa mai vista dalla ZAP = job rosso, col suo nome")
+        for pagina in ("/app.js", "/privacy.html", "/termini.html"):
+            self.assertRegex(dopo, r"for PAGINA in [^\n]*(^| )%s( |;)" % re.escape(pagina),
+                             "dopo la ZAP va controllato che %s le sia stata servita con 200" % pagina)
+        self.assertRegex(dopo, r'for PAGINA in [^\n]*\n[^\n]*grep -cE [^\n]*\$\{?PAGINA\}?[^\n]*" 200 ',
+                         "il controllo delle pagine guarda le risposte 200 di nginx")
+        self.assertRegex(dopo, r'if \[ "\$N" = "0" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
+                         "una pagina che conta non vista con 200 = job rosso, col perche'")
+
     def test_prima_della_ZAP_la_copia_risponde_ATTRAVERSO_nginx(self):
         """Senza questa prova la ZAP potrebbe guardare l'app da sola, senza le intestazioni che
         mette nginx, o una copia spenta: due verdi o rossi finti."""

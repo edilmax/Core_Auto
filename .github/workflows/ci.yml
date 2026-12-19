@@ -1476,6 +1476,12 @@ jobs:
       # I nomi del sito sono legati all'indirizzo INTERNO di nginx: se nginx morisse, l'alias di
       # Docker sparirebbe e il nome finirebbe al DNS pubblico, cioe' al sito vero
       # (silent-failure-hunter 19/12). Dopo, si contano le pagine che nginx della copia ha servito.
+      # La ZAP va PIU' PIANO del limite di nginx (`limit_req_zone ... rate=` in
+      # deploy/nginx.casavip.ssl.conf): nel primo giro vero (19/12, job 155921010787), senza la
+      # lentezza di internet, nginx ha fermato con 503 1639 richieste su 1810 e la ZAP ha visto
+      # host.html, app.js, privacy e termini solo come pagina d'errore. Regola di Rate Limit
+      # dell'add-on Network di ZAP (zaproxy.org, «Target Scanning Issues»), chiavi lette nel suo
+      # codice (RateLimitOptions.java); poi anche UNA richiesta fermata dal limite = rosso.
       - name: OWASP ZAP Baseline sulla copia (ROSSO se una regola di sicurezza peggiora)
         run: |
           IP_NGINX="$(docker inspect -f '{{(index .NetworkSettings.Networks "copia").IPAddress}}' copia_nginx)"
@@ -1489,12 +1495,42 @@ jobs:
           cp .zap/regole.tsv "$RUNNER_TEMP/zap/regole.tsv"
           chmod -R a+rwX "$RUNNER_TEMP/zap"
           docker run --rm -t --network copia --add-host bookinvip.com:$IP_NGINX --add-host www.bookinvip.com:$IP_NGINX -v "$RUNNER_TEMP/zap:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af \
-            zap-baseline.py -t https://bookinvip.com -c regole.tsv -I -a
+            zap-baseline.py -t https://bookinvip.com -c regole.tsv -I -a -m 10 -z "-config network.ratelimit.rules.rule(0).description=copia -config network.ratelimit.rules.rule(0).matchStr=bookinvip.com -config network.ratelimit.rules.rule(0).regex=false -config network.ratelimit.rules.rule(0).reqsPerSec=15 -config network.ratelimit.rules.rule(0).groupBy=RULE -config network.ratelimit.rules.rule(0).enabled=true"
           # grep -c esce 1 quando conta zero: il numero si legge lo stesso e si giudica qui sotto
+          if FERMATE="$(docker logs copia_nginx 2>&1 | grep -c 'limiting requests')"; then :; fi
+          echo "richieste della ZAP fermate dal limite di nginx: $FERMATE"
+          if [ "$FERMATE" != "0" ]; then
+            echo "::error title=Il limite di nginx ha fermato la ZAP::$FERMATE richieste fermate con 503 da limit_req: quelle pagine la ZAP non le ha viste (va piu' piano del limite? deploy/nginx.casavip.ssl.conf)"
+            exit 1
+          fi
           if VISTE="$(docker logs copia_nginx 2>/dev/null | grep -cE '" 200 [0-9]+ ')"; then :; fi
           echo "pagine servite con 200 da nginx della copia: $VISTE"
           if [ "${VISTE:-0}" -lt 20 ]; then
             echo "::error title=La ZAP non ha guardato la copia::nginx della copia ha servito solo ${VISTE:-0} pagine con 200: la scansione non ha guardato il sito."
+            exit 1
+          fi
+          # /host.html e' riservato (302 a /entra-host): la ZAP non segue il rinvio, e le pagine
+          # d'ingresso restano fuori (difetto aperto in RIPRENDI_QUI.md, voce del 19/12 notte)
+          for PAGINA in / /app.js /privacy.html /termini.html; do
+            if N="$(docker logs copia_nginx 2>/dev/null | grep -cE "\"GET ${PAGINA}(\?[^ ]*)? HTTP/[0-9.]+\" 200 ")"; then :; fi
+            echo "$PAGINA servita con 200 alla ZAP: $N volte"
+            if [ "$N" = "0" ]; then
+              echo "::error title=La ZAP non ha visto una pagina che conta::$PAGINA non e' mai stata servita con 200 alla ZAP: la scansione non l'ha esaminata (ragno troppo corto? -m)"
+              exit 1
+            fi
+          done
+          # -m e' il tempo massimo del ragno: con 3 minuti era tagliato a meta' e 13 citta' su 230
+          # restavano fuori senza che niente lo dicesse (19/12). Ogni pagina della mappa va vista.
+          curl -sk --max-time 30 --resolve bookinvip.com:18443:127.0.0.1 https://bookinvip.com:18443/sitemap-host.xml | grep -oE '<loc>[^<]+' | sed -E 's#^<loc>(https?://[^/]+)?##; s#[?].*##' | sort -u > mappa.txt
+          docker logs copia_nginx 2>/dev/null | grep -oE '"GET [^ ]+ HTTP/[0-9.]+" 200 ' | sed -E 's#^"GET ([^ ?]+).*#\1#' | sort -u > viste.txt
+          if [ ! -s mappa.txt ]; then
+            echo "::error title=Mappa del sito non letta::/sitemap-host.xml della copia e' vuota o non risponde: non si puo' dire se la ZAP ha visto tutte le pagine"
+            exit 1
+          fi
+          MANCANO="$(comm -23 mappa.txt viste.txt)"
+          echo "pagine della mappa del sito: $(wc -l < mappa.txt), mai viste dalla ZAP: $(printf '%s' "$MANCANO" | grep -c .)"
+          if [ -n "$MANCANO" ]; then
+            echo "::error title=La ZAP ha lasciato fuori delle pagine::mai servite con 200 alla ZAP: $(echo $MANCANO) (ragno tagliato dal tempo? -m)"
             exit 1
           fi
       - name: Registri della copia (sempre, sono la diagnosi quando qualcosa e' rosso)
