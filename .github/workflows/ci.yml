@@ -44,10 +44,14 @@ permissions:
 # ============================================================================
 #  BLOCCANTI (entrano nel job finale "gate"):
 #    money-smoke · full-suite · full-suite-311 · copertura · mutazione · caselle ·
-#    qualita · w3c · accessibilita · atheris · immagine · browser · hypothesis-soldi
+#    qualita · w3c · accessibilita · atheris · immagine · browser · hypothesis-soldi ·
+#    zap-copia
 #  NON BLOCCANTI (fuori dal "gate", di proposito):
 #    lint-severo  -> lint severo su codice gia' scritto: informativo, si legge il log
-#    zap          -> gira solo a schedule/manuale, non ad ogni commit
+#    zap          -> gira solo a schedule/manuale, non ad ogni commit; dal 19/12/2026 guarda
+#                    il sito vero da fuori: se la rete fra GitHub e il server non arriva
+#                    e' solo un avviso, rosso solo per una regola FAIL sul sito vero. La
+#                    ZAP che decide e' quella sulla copia del sito, fra i bloccanti
 #    avvisi       -> idem: legge ogni notte gli avvisi ufficiali delle falle delle immagini
 #
 #  `browser` E' ENTRATO NEL GATE IL 2026-09-29. Era stato aggiunto il 2026-08-18 FUORI dal
@@ -1367,14 +1371,154 @@ jobs:
         if: always()
         run: docker rm -f casavip_ci || true
 
+  # ZAP SULLA COPIA DEL SITO, DENTRO LA CI (19/12/2026). Decisione del fondatore: «la ZAP non deve
+  # piu' dipendere dalla rete fra GitHub e il sito: falla girare sul sito acceso dentro la CI, come
+  # il job immagine». Misurato quel giorno: da una parte delle macchine di GitHub (soprattutto
+  # Amazon) il sito non si raggiunge e i loro pacchetti non arrivano al server; DOVE si perdono non
+  # e' misurato (RIPRENDI_QUI.md, voce «19/12 sera»): la ZAP esterna diventava rossa a caso.
+  # Qui si accende una COPIA del sito su questa macchina: l'immagine di produzione dell'app, lo
+  # STESSO nginx del compose (immagine letta dal compose, mai ricopiata qui), la STESSA
+  # configurazione deploy/nginx.casavip.ssl.conf, gli stessi file TLS di certbot (.zap/copia e il
+  # gruppo DH standard, impronte uguali a quelle del server) e un certificato finto. La ZAP la
+  # guarda DENTRO la rete di Docker, col nome del sito: niente va verso il sito vero, e il verdetto
+  # non dipende da quale macchina capita. Regole: .zap/regole.tsv, le stesse della ZAP esterna.
+  # BLOCCANTE: sta nel gate. Non vede il certificato vero, la rete vera e la versione che gira
+  # davvero sul server: quelle restano alla ZAP esterna e alla Sentinella, che informano.
+  # Guardia: test_pipeline_ci, TestLaZapGuardaLaCopiaDelSitoDentroLaCI.
+  zap-copia:
+    name: zap-copia (ZAP sulla copia del sito - nginx vero e immagine di produzione - dentro la CI)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Costruisci l'immagine di produzione
+        run: docker build -f Dockerfile.casavip -t casavip-app:ci .
+      - name: Accendi la copia del sito (stessa app, stesso nginx, stessa configurazione)
+        run: |
+          # grep esce 1 se non trova: con `bash -e` il passo morirebbe senza dire perche'
+          if IMG_NGINX="$(grep -oE 'nginx:[0-9.]+-alpine@sha256:[0-9a-f]{64}' docker-compose.casavip.yml)"; then :; else IMG_NGINX=""; fi
+          if [ "$(printf '%s' "$IMG_NGINX" | grep -c .)" != "1" ]; then
+            echo "::error title=Copia del sito::nel compose serve UNA immagine di nginx con impronta; trovato: $IMG_NGINX"
+            exit 1
+          fi
+          echo "nginx della copia (dal compose): $IMG_NGINX"
+          LE="$RUNNER_TEMP/copia/letsencrypt"
+          mkdir -p "$LE/live/bookinvip.com" "$RUNNER_TEMP/copia/www" "$RUNNER_TEMP/copia/video"
+          cp .zap/copia/options-ssl-nginx.conf "$LE/options-ssl-nginx.conf"
+          openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out "$LE/ssl-dhparams.pem"
+          echo "9ba6429597aeed2d8617a7705b56e96d044f64b07971659382e426675105654b  $LE/ssl-dhparams.pem" | sha256sum -c -
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=bookinvip.com" \
+            -addext "subjectAltName=DNS:bookinvip.com,DNS:www.bookinvip.com" \
+            -keyout "$LE/live/bookinvip.com/privkey.pem" -out "$LE/live/bookinvip.com/fullchain.pem"
+          chmod -R a+rX "$RUNNER_TEMP/copia"
+          docker network create copia
+          docker run -d --name copia_app --network copia --network-alias app \
+            -e HOST=0.0.0.0 \
+            -e PORTA=8080 \
+            -e HOST_KEY=chiave-host-finta-solo-per-la-ci \
+            -e ADMIN_KEY=chiave-admin-finta-solo-per-la-ci \
+            -e CASAVIP_SEGRETO=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+            -e DATA_DIR=/data \
+            -e GEOCODING=false \
+            -e POI_OSM=false \
+            -e MARCA_TEMPORALE=0 \
+            casavip-app:ci
+          STATO=""
+          for i in $(seq 1 60); do
+            STATO="$(docker inspect -f '{{.State.Health.Status}}' copia_app)"
+            if [ "$STATO" = "healthy" ]; then break; fi
+            sleep 2
+          done
+          echo "app della copia: $STATO"
+          if [ "$STATO" != "healthy" ]; then
+            echo "::error title=Copia del sito::l'app della copia non e' mai diventata 'healthy' (ultimo stato: $STATO)"
+            exit 1
+          fi
+          docker run -d --name copia_nginx --network copia --network-alias bookinvip.com --network-alias www.bookinvip.com \
+            -p 127.0.0.1:18443:443 -p 127.0.0.1:18081:80 \
+            -v "$PWD/deploy/nginx.casavip.ssl.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "$LE:/etc/letsencrypt:ro" \
+            -v "$RUNNER_TEMP/copia/www:/var/www/certbot:ro" \
+            -v "$RUNNER_TEMP/copia/video:/var/www/video:ro" \
+            "$IMG_NGINX"
+      # Senza questa prova la ZAP potrebbe guardare una copia spenta, o l'app da sola senza le
+      # intestazioni che mette nginx: un rosso o un verde che non dicono niente.
+      - name: La copia risponde ATTRAVERSO nginx (TLS, intestazioni di nginx, app dietro)
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sk --max-time 5 --resolve bookinvip.com:18443:127.0.0.1 -o /dev/null https://bookinvip.com:18443/api/health; then break; fi
+            sleep 2
+          done
+          # curl esce non zero se non si collega: il passo deve arrivare al messaggio qui sotto
+          : > corpo.json
+          if CODICE="$(curl -sk --max-time 10 --resolve bookinvip.com:18443:127.0.0.1 -D intestazioni.txt -o corpo.json -w '%{http_code}' https://bookinvip.com:18443/api/health)"; then :; fi
+          touch intestazioni.txt
+          echo "HTTP $CODICE da https://bookinvip.com/api/health della copia"
+          CORPO="$(tr -d '[:space:]' < corpo.json)"
+          case "$CORPO" in
+            *'"status":"ok"'*)
+              echo "dietro nginx risponde l'app" ;;
+            *)
+              echo "::error title=Copia del sito muta::HTTP $CODICE, corpo: $CORPO"
+              exit 1 ;;
+          esac
+          if grep -qi '^Strict-Transport-Security:' intestazioni.txt; then
+            echo "risponde nginx: c'e' Strict-Transport-Security"
+          else
+            echo "::error title=Non risponde nginx::manca Strict-Transport-Security: la ZAP guarderebbe un sito senza le intestazioni di nginx"
+            exit 1
+          fi
+      # Uscita della ZAP letta com'e': 1 = una regola FAIL di .zap/regole.tsv peggiorata, 3 = ZAP non
+      # ha guardato. Tutte e due rosse: mai un verde finto. Il programma della ZAP e' fissato a
+      # versione e impronta (2.17.0, lo `stable` del 19/12/2026; /code-review 19/12): si aggiorna di
+      # proposito, come nginx. Le REGOLE invece si aggiornano a ogni giro, apposta (zap-baseline.py
+      # lancia `-addonupdate`): una libreria che diventa vulnerabile deve far diventare rosso il gate.
+      # I nomi del sito sono legati all'indirizzo INTERNO di nginx: se nginx morisse, l'alias di
+      # Docker sparirebbe e il nome finirebbe al DNS pubblico, cioe' al sito vero
+      # (silent-failure-hunter 19/12). Dopo, si contano le pagine che nginx della copia ha servito.
+      - name: OWASP ZAP Baseline sulla copia (ROSSO se una regola di sicurezza peggiora)
+        run: |
+          IP_NGINX="$(docker inspect -f '{{(index .NetworkSettings.Networks "copia").IPAddress}}' copia_nginx)"
+          case "$IP_NGINX" in
+            ""|*[!0-9.]*)
+              echo "::error title=Copia del sito::indirizzo interno di nginx non leggibile: '$IP_NGINX' (nginx spento?)"
+              exit 1 ;;
+          esac
+          echo "nginx della copia: $IP_NGINX sulla rete copia"
+          mkdir -p "$RUNNER_TEMP/zap"
+          cp .zap/regole.tsv "$RUNNER_TEMP/zap/regole.tsv"
+          chmod -R a+rwX "$RUNNER_TEMP/zap"
+          docker run --rm -t --network copia --add-host bookinvip.com:$IP_NGINX --add-host www.bookinvip.com:$IP_NGINX -v "$RUNNER_TEMP/zap:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af \
+            zap-baseline.py -t https://bookinvip.com -c regole.tsv -I -a
+          # grep -c esce 1 quando conta zero: il numero si legge lo stesso e si giudica qui sotto
+          if VISTE="$(docker logs copia_nginx 2>/dev/null | grep -cE '" 200 [0-9]+ ')"; then :; fi
+          echo "pagine servite con 200 da nginx della copia: $VISTE"
+          if [ "${VISTE:-0}" -lt 20 ]; then
+            echo "::error title=La ZAP non ha guardato la copia::nginx della copia ha servito solo ${VISTE:-0} pagine con 200: la scansione non ha guardato il sito."
+            exit 1
+          fi
+      - name: Registri della copia (sempre, sono la diagnosi quando qualcosa e' rosso)
+        if: always()
+        run: |
+          docker logs copia_nginx || true
+          docker logs copia_app || true
+      - name: Spegni la copia
+        if: always()
+        run: docker rm -f copia_nginx copia_app || true
+
   # OWASP ZAP: scansione DAST BASELINE (passiva, NON attacca) del sito live. Gira su OGNI
   # giro programmato (ogni giorno) e su avvio manuale (subito dopo ogni messa online) ->
   # niente crawl della produzione ad ogni commit.
-  # ROSSO quando il sito PEGGIORA su una regola di sicurezza: le regole stanno in
-  # `.zap/regole.tsv` (voce 261 di RIPRENDI). Il rosso arriva su Telegram dal guardiano del
-  # VPS (`deploy/watchdog.sh` legge ogni 10 minuti i controlli di master).
-  # FUORI dal "gate" di proposito: su push/PR questo job non gira proprio, e un job saltato
-  # non puo' essere una condizione per far passare o bocciare un commit.
+  # DAL 19/12/2026 SOLO INFORMAZIONE (decisione del fondatore): da una parte delle macchine di
+  # GitHub il sito non si raggiunge e i pacchetti non arrivano al server; dove si perdono non e'
+  # misurato (RIPRENDI_QUI.md voce «19/12 sera»). Ora: se non arriva lo DICE (avviso col suo
+  # nome) e la scansione non parte; se arriva e la ZAP trova una regola FAIL sul sito VERO, ROSSO
+  # (quello e' il server, non la rete). Il gate lo decide la ZAP sulla copia del sito,
+  # `zap-copia`, con le stesse regole `.zap/regole.tsv`. ⛔ Il segnale «da qui il sito non si
+  # raggiunge» NON si spegne: resta ROSSO nella Sentinella (sentinella.yml, ogni 15 minuti), che
+  # il guardiano del VPS (`deploy/watchdog.sh` legge i controlli di master) porta su Telegram.
+  # Deve gridare li', perche' puo' riguardare anche ospiti veri, non solo GitHub.
+  # FUORI dal "gate" di proposito: su push/PR questo job non gira proprio.
   zap:
     # gira ogni giorno sul sito vivo: piu' lungo degli altri, ma non infinito
     timeout-minutes: 40
@@ -1394,6 +1538,7 @@ jobs:
       # MAI il job e' rosso col nome giusto, «non raggiungibile», invece di una scansione che non
       # guarda niente. Guardia: test_pipeline_ci, TestLaZapDiceDaDoveGuardaQuandoNonArriva.
       - name: Il sito si raggiunge da questa macchina di GitHub? (indirizzo e collegamento)
+        id: dove
         env:
           SITO: bookinvip.com
         run: |
@@ -1464,16 +1609,19 @@ jobs:
           if DOPO="$(curl -sS -o /dev/null --connect-timeout 10 --max-time 20 -w 'HTTP %{http_code}, collegamento in %{time_connect}s' "https://$SITO/api/health" 2>&1)"; then :; fi
           echo "il sito riprovato alle $(date -u +%H:%M:%S) UTC: $DOPO"
           # ── fine percorso ─────────────────────────────────────────────────────────────
+          # SOLO INFORMAZIONE (19/12/2026): chi non arriva lo dice col suo nome, la scansione non
+          # parte, e il job NON diventa rosso; la ZAP che decide e' `zap-copia`.
           if [ "$RIUSCITI" -eq 0 ]; then
-            echo "::error title=Sito non raggiungibile da GitHub::da $IP nessuno dei 6 collegamenti a $SITO e' riuscito: la ZAP non puo' guardare niente. Non e' un esito di sicurezza: e' la rete fra GitHub e il server (RIPRENDI_QUI.md, voce della ZAP che non arriva)."
-            exit 1
-          fi
-          if [ "$CONTENITORE" != "arriva" ]; then
-            echo "::error title=Il contenitore della ZAP non arriva al sito::la macchina $IP arriva a $SITO ($RIUSCITI su 6), il contenitore della ZAP no: la scansione cadrebbe col solito «Connect timed out». E' la rete di Docker sulla macchina di GitHub, non il server (RIPRENDI_QUI.md, voce della ZAP che non arriva)."
-            exit 1
-          fi
-          if [ "$RIUSCITI" -lt 6 ]; then
-            echo "::warning title=Collegamento a singhiozzo::da $IP solo $RIUSCITI collegamenti su 6 a $SITO sono riusciti."
+            echo "::warning title=Sito non raggiungibile da GitHub::da $IP nessuno dei 6 collegamenti a $SITO e' riuscito: la ZAP esterna oggi non guarda. Non e' un esito di sicurezza: e' la rete fra GitHub e il server (RIPRENDI_QUI.md, voce «19/12 sera»). Il giudice e' zap-copia."
+            echo "arriva=no" >> "$GITHUB_OUTPUT"
+          elif [ "$CONTENITORE" != "arriva" ]; then
+            echo "::warning title=Il contenitore della ZAP non arriva al sito::la macchina $IP arriva a $SITO ($RIUSCITI su 6), il contenitore della ZAP no: la scansione cadrebbe col solito «Connect timed out». E' la rete di Docker sulla macchina di GitHub, non il server."
+            echo "arriva=no" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$RIUSCITI" -lt 6 ]; then
+              echo "::warning title=Collegamento a singhiozzo::da $IP solo $RIUSCITI collegamenti su 6 a $SITO sono riusciti."
+            fi
+            echo "arriva=si" >> "$GITHUB_OUTPUT"
           fi
       # FINO AL 5/11/2026 QUESTO JOB NON POTEVA DIVENTARE ROSSO PER UN BUCO. Senza file di
       # regole ZAP tratta ogni avviso come WARN ("By default all alerts found by ZAP will be
@@ -1483,13 +1631,28 @@ jobs:
       # WARN col motivo sulle altre. Il file va in una cartella SCRIVIBILE montata su /zap/wrk,
       # perche' zap-baseline.py ci copia il suo zap.yaml; senza file, o con un file rotto, ZAP
       # esce 3: rosso, mai un verde finto. Il rapporto resta nel log del job.
-      - name: OWASP ZAP Baseline sul sito live (ROSSO se una regola di sicurezza peggiora)
+      # Dal 19/12/2026: uscita 1 = una regola FAIL di .zap/regole.tsv sul sito VERO -> ROSSO, come
+      # prima: non e' la rete, e' il server (la copia non vede una configurazione diversa sul VPS), e
+      # il guardiano su Telegram e il controllo dopo il deploy (DEPLOY.md) leggono l'esito del job
+      # (/code-review 19/12). Ogni altra uscita (3 = ZAP non ha guardato, anche per la rete caduta a
+      # meta') e' un AVVISO: la rete fra GitHub e il server non e' nostra.
+      - name: OWASP ZAP Baseline sul sito live (ROSSO solo se una regola peggiora sul sito vero)
+        if: steps.dove.outputs.arriva == 'si'
         run: |
           mkdir -p "$RUNNER_TEMP/zap"
           cp .zap/regole.tsv "$RUNNER_TEMP/zap/regole.tsv"
           chmod -R a+rwX "$RUNNER_TEMP/zap"
-          docker run --rm -t -v "$RUNNER_TEMP/zap:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t https://bookinvip.com -c regole.tsv -I -a
+          if docker run --rm -t -v "$RUNNER_TEMP/zap:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t https://bookinvip.com -c regole.tsv -I -a; then
+            echo "ZAP esterna: nessuna regola FAIL sul sito vero"
+          else
+            ESITO=$?
+            if [ "$ESITO" = "1" ]; then
+              echo "::error title=ZAP esterna: regola FAIL sul sito VERO::una regola di sicurezza di .zap/regole.tsv e' peggiorata sul sito vivo (rapporto qui sopra). Non e' la rete: e' il server."
+              exit 1
+            fi
+            echo "::warning title=ZAP esterna (solo informazione)::uscita $ESITO sul sito VERO (3 = ZAP non ha guardato, anche per la rete): il rapporto e' qui sopra. Il giudice del gate e' zap-copia."
+          fi
 
   # AVVISI UFFICIALI DELLE FALLE nelle immagini prese da fuori che il server esegue (blocco 3,
   # 24/11/2026). Ogni notte legge nginx.org, l'archivio della PSF (via OSV.dev, per commit) e
@@ -1554,6 +1717,7 @@ jobs:
       - immagine
       - browser
       - hypothesis-soldi
+      - zap-copia
     steps:
       # Nota: i nomi dei job con il trattino si leggono con le parentesi quadre
       # (needs['full-suite']) — e' la forma sicura documentata da GitHub.
@@ -1572,6 +1736,7 @@ jobs:
           echo "immagine .......... ${{ needs.immagine.result }}"
           echo "browser ........... ${{ needs.browser.result }}"
           echo "hypothesis-soldi .. ${{ needs['hypothesis-soldi'].result }}"
+          echo "zap-copia ......... ${{ needs['zap-copia'].result }}"
           {
             echo "## Esito della CI"
             echo ""
@@ -1590,6 +1755,7 @@ jobs:
             echo "| immagine | ${{ needs.immagine.result }} |"
             echo "| browser | ${{ needs.browser.result }} |"
             echo "| hypothesis-soldi | ${{ needs['hypothesis-soldi'].result }} |"
+            echo "| zap-copia | ${{ needs['zap-copia'].result }} |"
             echo ""
             echo "I job \`lint-severo\` e \`zap\` sono informativi e non contano qui."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1632,7 +1798,7 @@ jobs:
           ${{ contains(needs.*.result, 'failure')
           || contains(needs.*.result, 'cancelled')
           || contains(needs.*.result, 'skipped')
-          || join(needs.*.result, ' ') != 'success success success success success success success success success success success success success' }}
+          || join(needs.*.result, ' ') != 'success success success success success success success success success success success success success success' }}
         run: |
           echo "::error title=CI ROSSA::Almeno un job bloccante non e' verde, OPPURE non ha consegnato nessun esito. Guarda la tabella qui sopra: se un job ha esito diverso da 'success' e' quello da aprire; se una riga e' VUOTA quel job non e' mai partito (guasto di GitHub o runner mai assegnato) e il suo controllo NON e' stato fatto."
           exit 1
