@@ -1415,6 +1415,256 @@ class TestLaZapDiceDaDoveGuardaQuandoNonArriva(unittest.TestCase):
                       "la diagnosi prova %r ma la ZAP scansiona altro: %r" % (sito, riga_zap))
 
 
+class TestDoveSiPerdeIlCollegamentoDaGitHub(unittest.TestCase):
+    """19/12/2026: DOVE si perde il collegamento fra una macchina di GitHub e il sito.
+
+    La Sentinella del 19/12 alle 02:44Z (giro 50433458478) e' uscita rossa con tre
+    `curl: (28) Connection timed out` dalla macchina 3.42.157.47; la cattura sul VPS (tcpdump su
+    eth0, che legge i pacchetti PRIMA del firewall del server) non ha visto NESSUN pacchetto da
+    quell'indirizzo, mentre ad altri rispondeva. Il collegamento si perde prima del server, ma
+    DOVE non e' misurato: la macchina di GitHub o la sua uscita, un punto della strada, o un
+    filtro di rete davanti al VPS. Scrivere a qualcuno senza quella misura vorrebbe dire
+    nominare un colpevole a caso.
+
+    L'attrezzo: nel minuto del guasto, dalla STESSA macchina, (1) un collegamento a un altro sito
+    (se fallisce anche quello, il guasto e' dalla parte di GitHub), (2) un tracciamento TCP del
+    percorso verso la porta 443 dell'indirizzo a cui porta il nome IN QUEL MOMENTO (`mtr --tcp`,
+    pochi pacchetti: dove si ferma, li' si perde), (3) il sito riprovato subito dopo (se risponde
+    di nuovo, il tracciamento e' stato fatto a guasto finito e non accusa nessuno). Le righe stanno
+    UGUALI nella Sentinella (solo sul ramo «il sito non risponde») e nel passo «da dove guarda» della
+    ZAP, che gira ogni giorno anche a sito sano: e' la prova quotidiana che l'attrezzo vede
+    qualcosa dalle macchine di GitHub (D18 punto 1).
+
+    Fonti lette il 19/12 (D25): docs.github.com, «GitHub-hosted runners» (2026): le macchine Linux
+    girano su Amazon o su Azure, e su Azure «Inbound ICMP packets are blocked ... ping or
+    traceroute commands might not work»; actions/runner-images, Ubuntu 24.04 (immagine
+    20261129.29.1): `mtr` e `traceroute` NON ci sono, `sudo` senza password si'; mtr(8) di Ubuntu
+    noble (mtr 0.95): `--tcp`, `-P`, `-c` (un ciclo al secondo), `-r`, `-n`. Prova in piccolo sul
+    PC (contenitore ubuntu:24.04): verso un indirizzo che non risponde `mtr` si ferma con `???` ed
+    ESCE CON 0, quindi l'esito si legge dal rapporto, mai dal codice d'uscita.
+
+    ⚠️ COSA NON GUARDA (D18 punto 3): sulle macchine di Azure i passaggi intermedi possono uscire
+    tutti `???` (ICMP in arrivo bloccato): per questo si stampa il kernel (`-aws` o `-azure`); il
+    tracciamento parte dopo i tentativi falliti e l'installazione di mtr, non nello stesso
+    secondo; mtr si installa dagli archivi di Ubuntu proprio quando la rete zoppica, e se non si
+    installa lo dice; il proprietario degli indirizzi dei passaggi non lo scrive (si cerca dopo).
+    """
+
+    INIZIO, FINE = "# ── percorso", "# ── fine percorso"
+    SENTINELLA = os.path.join(QUI, ".github", "workflows", "sentinella.yml")
+    SANO = "76.13.44.167    STREAM bookinvip.com\n76.13.44.167    DGRAM  "
+    # il formato del rapporto di `mtr -r -n` (mtr 0.95, visto nel contenitore ubuntu:24.04)
+    MTR_SANO = ("HOST: fv-az1  Loss%   Snt   Last\n  1.|-- 10.1.0.1  0.0%  10  0.4\n"
+                "  9.|-- 76.13.44.167  0.0%  10  80.1")
+    # il nome della macchina puo' cominciare con una cifra (nel contenitore era «7214e7810547»):
+    # la riga HOST non e' un passaggio
+    MTR_SENZA_RISPOSTE = ("HOST: 7214e7810547  Loss%   Snt   Last\n  1.|-- ???  100.0  10  0.0\n"
+                          "  2.|-- ???  100.0  10  0.0")
+    # /code-review del 19/12: su Azure puo' rispondere solo il primo passaggio, quello della rete
+    # INTERNA della macchina; tutto il resto `???`. Non e' una misura della strada.
+    MTR_SOLO_INTERNA = "HOST: fv-az1  Loss%%   Snt\n  1.|-- %s  0.0%%  10  0.4\n  2.|-- ???  100.0  10  0.0"
+
+    def _run_sentinella(self):
+        with io.open(self.SENTINELLA, encoding="utf-8") as f:
+            doc = yaml.safe_load(f)
+        runs = [str(p.get("run") or "") for job in (doc.get("jobs") or {}).values()
+                for p in (job.get("steps") or []) if "/api/health" in str(p.get("run") or "")
+                or "/api/health" in str((p.get("env") or {}).get("URL", ""))]
+        self.assertEqual(len(runs), 1, "PREMESSA MANCANTE, controllo NON ESEGUITO: nella "
+                                       "Sentinella serve UN passo che interroga la salute")
+        return runs[0]
+
+    def _run_zap(self):
+        cand = [str(p.get("run", "")) for p in _doc_ci()["jobs"]["zap"].get("steps", [])
+                if "Sito non raggiungibile da GitHub" in str(p.get("run", ""))]
+        self.assertEqual(len(cand), 1, "PREMESSA MANCANTE, controllo NON ESEGUITO: nel job `zap` "
+                                       "serve UN passo «da dove guarda»")
+        return cand[0]
+
+    def _blocco(self, run, dove):
+        """Le righe fra i due segni: ESTRATTE dal workflow, non ricopiate. Torna (posizione, testo)."""
+        i, j = run.find(self.INIZIO), run.find(self.FINE)
+        self.assertTrue(i >= 0 and j > i,
+                        "in %s manca il blocco `%s` ... `%s`: quando il collegamento si perde, "
+                        "nessuno misura DOVE, e il rosso resta senza colpevole" % (dove, self.INIZIO, self.FINE))
+        self.assertEqual(run.count(self.INIZIO), 1, "in %s il blocco del percorso c'e' piu' volte" % dove)
+        # righe spogliate e senza le vuote: nella Sentinella il blocco sta dentro un `if`, quindi
+        # e' rientrato di piu' e prima del segno di fine resta una riga di soli spazi
+        return i, "\n".join(r.strip() for r in run[i:j].splitlines() if r.strip())
+
+    def _esegui(self, blocco, getent=SANO, apt_rc=0, mtr_rc=0, curl_rc=0, mtr_out=MTR_SANO, agg_rc=0):
+        """Esegue le righe VERE con `curl`, `getent`, `sudo`, `timeout` e `uname` finti, sotto
+        `set -eu` come il `bash -e` di GitHub. Torna (processo, registro delle chiamate).
+        `curl_rc` diverso da 0: ogni `curl` fallisce come il 19/12 (codice 28, «HTTP 000»).
+        `mtr_out`: il rapporto che stampa il `mtr` finto. `apt_rc` e' l'esito di `apt-get install`,
+        `agg_rc` quello di `apt-get update`."""
+        sh = TestLaSentinellaEsterna._shell_posix(self)
+        self.assertIsNotNone(sh, "nessuna shell POSIX trovata, nemmeno quella di Git: e' un guasto "
+                                 "dell'ambiente da riparare, non un collaudo da saltare")
+        d = tempfile.mkdtemp()
+        try:
+            log = os.path.join(d, "registro").replace("\\", "/")
+            io.open(log, "w", encoding="utf-8", newline="\n").close()
+            programma = ("set -eu\nSITO=bookinvip.com\nLOG='%s'\nGETENT_OUT='%s'\nAPT_RC=%d\nFINTO_MTR_RC=%d\n"
+                         "CURL_RC=%d\nMTR_OUT='%s'\nAGG_RC=%d\n" % (log, getent, apt_rc, mtr_rc, curl_rc,
+                                                                    mtr_out, agg_rc)
+                         + "timeout(){ shift; \"$@\"; }\n"
+                         "sudo(){ echo \"sudo $*\" >> \"$LOG\"; case \"$1\" in apt-get) echo '  ::error::apt finto'; "
+                         "if [ \"$2\" = update ]; then return \"$AGG_RC\"; fi; return \"$APT_RC\";; "
+                         "mtr) [ -z \"$MTR_OUT\" ] || printf '%s\\n' \"$MTR_OUT\"; return \"$FINTO_MTR_RC\";; "
+                         "esac; return 99; }\n"
+                         "getent(){ echo \"getent $*\" >> \"$LOG\"; [ -n \"$GETENT_OUT\" ] || return 2; "
+                         "printf '%s\\n' \"$GETENT_OUT\"; }\n"
+                         "curl(){ echo \"curl $*\" >> \"$LOG\"; if [ \"$CURL_RC\" != 0 ]; then "
+                         "echo 'curl: (28) Connection timed out after 20002 milliseconds' >&2; "
+                         "printf 'HTTP 000, collegamento in 0.000000s'; return \"$CURL_RC\"; fi; "
+                         "printf 'HTTP 200, collegamento in 0.01s'; }\n"
+                         "uname(){ printf '7.0.0-1018-aws\\n'; }\n"
+                         + blocco + "\necho FINE_BLOCCO\n")
+            p = subprocess.run([sh, "-s"], input=programma, capture_output=True, text=True,  # nosec B603 - righe ESTRATTE dal nostro workflow, comandi esterni tutti finti  # noqa: S603
+                               encoding="utf-8", errors="replace")
+            with io.open(log, encoding="utf-8") as f:
+                registro = f.read().splitlines()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        self.assertEqual(p.returncode, 0, "il blocco del percorso ha fatto uscire il passo (sotto "
+                                          "`set -e`): %s %s" % (p.stdout, p.stderr))
+        self.assertIn("FINE_BLOCCO", p.stdout, "il blocco del percorso non arriva in fondo: %r" % p.stdout)
+        return p, registro
+
+    def test_la_SENTINELLA_traccia_SOLO_quando_il_sito_non_risponde_DOPO_l_allarme(self):
+        run = self._run_sentinella()
+        i, _ = self._blocco(run, "sentinella.yml")
+        ramo = run.find('if [ "$CODE" != "200" ]')
+        self.assertTrue(0 <= ramo < i, "il tracciamento deve stare DENTRO il ramo «il sito non "
+                                       "risponde»: a sito sano non si manda niente in piu'")
+        # silent-failure-hunter del 19/12: l'allarme si scrive SUBITO, prima dei minuti del
+        # tracciamento; se il giro morisse dentro apt o mtr, l'allarme resterebbe scritto
+        allarme = run.find("::error::IL SITO NON RISPONDE", ramo)
+        self.assertTrue(ramo < allarme < i, "la riga `::error::IL SITO NON RISPONDE` va scritta "
+                                            "PRIMA del tracciamento, non minuti dopo")
+        # la RIGA `exit 1`, non la parola dentro un commento (sbaglio S6)
+        uscita = next((m.start() for m in re.finditer(r"(?m)^\s*exit 1\s*$", run) if m.start() > ramo), -1)
+        self.assertTrue(i < uscita, "il tracciamento deve venire PRIMA dell'`exit 1` del ramo, se "
+                                    "no non gira mai")
+
+    def test_la_ZAP_traccia_PRIMA_di_decidere(self):
+        run = self._run_zap()
+        i, _ = self._blocco(run, "il passo «da dove guarda» della ZAP")
+        self.assertTrue(i < run.find("exit 1"), "nel passo della ZAP il tracciamento deve venire "
+                                                "prima delle uscite rosse, se no a guasto non gira")
+
+    def test_i_due_blocchi_sono_IDENTICI(self):
+        """Due copie che divergono: una delle due mente. Si confrontano riga per riga."""
+        self.assertEqual(self._blocco(self._run_sentinella(), "sentinella.yml")[1],
+                         self._blocco(self._run_zap(), "il passo della ZAP")[1],
+                         "il blocco del percorso della Sentinella e quello della ZAP sono diversi")
+
+    def test_traccia_in_TCP_sulla_443_l_indirizzo_del_NOME_con_pochi_pacchetti(self):
+        _, blocco = self._blocco(self._run_sentinella(), "sentinella.yml")
+        self.assertNotIn("76.13.44.167", blocco,
+                         "l'indirizzo non si scrive a mano: si legge dal nome nel minuto del guasto "
+                         "(se il nome portasse altrove, sarebbe quello il guasto)")
+        p, reg = self._esegui(blocco)
+        self.assertIn("getent ahostsv4 bookinvip.com", reg, "l'indirizzo va letto dal nome: %r" % reg)
+        mtr = [r for r in reg if r.startswith("sudo mtr ")]
+        self.assertEqual(len(mtr), 1, "atteso UN tracciamento, trovati: %r" % reg)
+        a = mtr[0].split()
+        for opzione in ("--tcp", "-r", "-n"):
+            self.assertIn(opzione, a, "manca %s nel tracciamento: %r" % (opzione, mtr[0]))
+        self.assertEqual(a[a.index("-P") + 1] if "-P" in a else None, "443",
+                         "il tracciamento deve andare alla porta 443, quella che si perde")
+        cicli = int(a[a.index("-c") + 1]) if "-c" in a else 0
+        self.assertTrue(3 <= cicli <= 20, "cicli %d: ne servono pochi (nessun carico), ma almeno 3" % cicli)
+        self.assertEqual(a[-1], "76.13.44.167", "il tracciamento va all'indirizzo letto dal nome")
+        i_mtr = reg.index(mtr[0])
+        controllo = [k for k, r in enumerate(reg) if r.startswith("curl ") and "https://" in r
+                     and "bookinvip.com" not in r]
+        self.assertTrue(controllo and controllo[0] < i_mtr,
+                        "prima del tracciamento serve il controllo su un ALTRO sito: %r" % reg)
+        dopo = [k for k, r in enumerate(reg) if r.startswith("curl ") and "https://bookinvip.com/" in r]
+        self.assertTrue(dopo and dopo[-1] > i_mtr,
+                        "dopo il tracciamento il sito va riprovato: se risponde, il tracciamento "
+                        "e' stato fatto a guasto finito: %r" % reg)
+        self.assertIn("7.0.0-1018-aws", p.stdout,
+                      "va stampato il kernel: su Azure i passaggi escono `???` per l'ICMP bloccato")
+        self.assertIn("9.|-- 76.13.44.167", p.stdout, "il rapporto di mtr va nel registro del giro")
+
+    def test_un_attrezzo_che_si_ROMPE_non_spegne_il_passo_e_lo_DICE(self):
+        _, blocco = self._blocco(self._run_sentinella(), "sentinella.yml")
+        # silent-failure-hunter del 19/12: con la `curl` finta che riusciva sempre, togliere il
+        # guscio `if CONTROLLO=...` lasciava la guardia verde, e sul giro vero `bash -e` avrebbe
+        # chiuso il passo al primo timeout, prima dell'allarme
+        p, reg = self._esegui(blocco, curl_rc=28)
+        self.assertIn("HTTP 000", p.stdout, "un controllo fallito va stampato col suo esito: %r" % p.stdout)
+        self.assertIn("curl: (28)", p.stdout, "e col messaggio di curl, non zittito: %r" % p.stdout)
+        p, reg = self._esegui(blocco, mtr_rc=3)
+        self.assertRegex(p.stdout, r"codice 3\b", "mtr fallito: il suo codice va stampato: %r" % p.stdout)
+        p, reg = self._esegui(blocco, apt_rc=100)
+        self.assertFalse([r for r in reg if r.startswith("sudo mtr")],
+                         "senza mtr installato non si traccia: %r" % reg)
+        self.assertRegex(p.stdout, r"NON fatto[^\n]*\b100\b",
+                         "installazione fallita: va detto, col suo codice: %r" % p.stdout)
+        # /code-review del 19/12: le righe di apt arrivano da fuori (anche dalla risposta di un
+        # archivio). GitHub esegue come comando una riga che, tolti gli spazi in testa, comincia
+        # con `::` (actions/runner, ActionCommand.TryParseV2): vanno stampate dietro un prefisso.
+        self.assertIn("apt finto", p.stdout, "le ultime righe di apt vanno mostrate: %r" % p.stdout)
+        self.assertFalse([r for r in p.stdout.splitlines() if r.lstrip().startswith("::")],
+                         "una riga di apt e' finita nel registro come comando di GitHub: %r" % p.stdout)
+        # /code-review del 19/12: `apt-get update` rinfresca TUTTI gli archivi della macchina (anche
+        # quelli di terzi) ed esce con 100 se uno solo non risponde, proprio quando la rete zoppica.
+        # L'installazione va tentata lo stesso, e giudicata da sola.
+        p, reg = self._esegui(blocco, agg_rc=100)
+        self.assertTrue([r for r in reg if r.startswith("sudo apt-get install")],
+                        "con l'aggiornamento della lista fallito l'installazione va tentata lo stesso: %r" % reg)
+        self.assertEqual(len([r for r in reg if r.startswith("sudo mtr ")]), 1,
+                         "installazione riuscita: il tracciamento va fatto: %r" % reg)
+        self.assertNotIn("NON fatto", p.stdout, "installazione riuscita, niente «NON fatto»: %r" % p.stdout)
+
+    def test_una_strada_SENZA_RISPOSTE_dice_NON_HO_POTUTO_MISURARE(self):
+        """Il fondatore, 19/12 (consiglio girato da un'altra IA, prima dell'unione): il tracciamento
+        non deve poter far diventare rosso il passo da solo, e quando non misura deve dirlo, lasciando
+        il verdetto al controllo di raggiungibilita'. mtr non installato e sudo rifiutato passano gia'
+        da «NON fatto» (prova sopra). Una strada tutta `???` (su Azure l'ICMP in arrivo e' bloccato) o
+        un mtr fermato dal `timeout` NON e' una misura: letta male sembrerebbe «si perde al primo
+        passaggio», e accuserebbe la parte di GitHub senza prova."""
+        _, blocco = self._blocco(self._run_sentinella(), "sentinella.yml")
+        frase = "NON HO POTUTO MISURARE"
+        # indirizzi della rete interna (RFC 1918, 100.64/10, 169.254/16, 127/8), ai due bordi di ogni gruppo
+        interni = ("10.1.0.1", "127.0.0.1", "172.16.0.1", "172.31.255.1", "192.168.0.1",
+                   "100.64.0.1", "100.127.255.1", "169.254.169.254")
+        casi = [(self.MTR_SENZA_RISPOSTE, 0), ("", 124)] + [(self.MTR_SOLO_INTERNA % ip, 0) for ip in interni]
+        for uscita, rc in casi:
+            p, _ = self._esegui(blocco, mtr_out=uscita, mtr_rc=rc)
+            self.assertIn(frase, p.stdout, "strada senza passaggi PUBBLICI che rispondono (mtr uscito "
+                                           "con %d, rapporto %r): va detto che non e' una misura: %r"
+                                           % (rc, uscita, p.stdout))
+            self.assertRegex(p.stdout, r"codice %d\b" % rc, "e col codice di mtr: %r" % p.stdout)
+        # l'altra direzione (regola ferrea 10): un passaggio pubblico che risponde e' una misura,
+        # anche subito fuori dai bordi dei gruppi interni
+        pubblici = ("11.0.0.1", "172.15.255.1", "172.32.0.1", "192.169.0.1", "100.63.255.1",
+                    "100.128.0.1", "169.255.0.1", "52.4.1.1")
+        for ip in pubblici:
+            p, _ = self._esegui(blocco, mtr_out=self.MTR_SOLO_INTERNA % ip)
+            self.assertNotIn(frase, p.stdout, "%s e' pubblico: la strada fin li' e' misurata: %r" % (ip, p.stdout))
+        p, _ = self._esegui(blocco)
+        self.assertNotIn(frase, p.stdout, "con passaggi che rispondono e' una misura: %r" % p.stdout)
+        self.assertNotIn("codice 0", p.stdout, "mtr riuscito: nessun codice da segnalare: %r" % p.stdout)
+        self.assertIn("    mtr:   9.|-- 76.13.44.167", p.stdout,
+                      "il rapporto di mtr va stampato riga per riga dietro un prefisso: %r" % p.stdout)
+
+    def test_un_nome_che_non_porta_a_un_indirizzo_NON_finisce_nel_registro(self):
+        """Una riga `::comando::` la eseguirebbe GitHub: l'indirizzo passa solo se e' fatto di
+        cifre e punti, come quello di api.ipify.org."""
+        _, blocco = self._blocco(self._run_sentinella(), "sentinella.yml")
+        for getent in ("::error::finto STREAM x", ""):
+            p, reg = self._esegui(blocco, getent=getent)
+            self.assertFalse([r for r in reg if r.startswith("sudo ")],
+                             "con un nome che non da' un indirizzo non si installa e non si traccia: %r" % reg)
+            self.assertNotIn("::error::finto", p.stdout, "il valore letto e' finito nel registro")
+            self.assertIn("NON fatto", p.stdout, "va detto che il tracciamento non e' stato fatto")
+
+
 def _giorni_del_cron(espressione):
     """I giorni della settimana coperti da un'espressione cron, come insieme 0-6.
 

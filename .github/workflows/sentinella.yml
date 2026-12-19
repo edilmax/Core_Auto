@@ -51,11 +51,14 @@ concurrency:
 jobs:
   il-sito-risponde-e-la-sentinella-e-viva:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 10 e non 5 (19/12/2026): a sito che non risponde, dopo i tre tentativi (circa 100 s) si
+    # installa mtr e si traccia il percorso (fino a circa 4 minuti, ogni pezzo col suo `timeout`)
+    timeout-minutes: 10
     steps:
       - name: Interroga la salute dal di fuori
         env:
           URL: https://bookinvip.com/api/health
+          SITO: bookinvip.com
         run: |
           set -u
           # NIENTE `|| true` (regola ferrea 12: nasconde i fallimenti). L'esito si legge
@@ -97,8 +100,57 @@ jobs:
             # eseguirebbe GitHub). Guardia: TestLaSentinellaEsterna.
             if IP="$(curl -sS --fail --max-time 15 https://api.ipify.org 2>/dev/null)" && printf '%s' "$IP" | grep -Eqx '[0-9a-fA-F:.]{3,45}'; then :; else IP="non letto"; fi
             echo "indirizzo pubblico di questa macchina di GitHub: $IP"
+            # l'allarme SUBITO, prima dei minuti del tracciamento: se il giro morisse dentro apt
+            # o mtr resterebbe scritto (silent-failure-hunter, 19/12); l'`exit 1` resta in fondo
             echo "::error::IL SITO NON RISPONDE (HTTP $CODE). Questa e' la testa ESTERNA:"
             echo "::error::se il VPS fosse morto, il watchdog che gira SUL VPS non lo direbbe."
+            # ── percorso: DOVE si perde il collegamento (19/12/2026) ──────────────────────
+            # Il 19/12 alle 02:44Z la cattura sul VPS non ha visto NESSUN pacchetto da questa
+            # macchina: il collegamento si perde prima del server, ma dove non e' misurato. Qui,
+            # nel minuto del guasto e dalla stessa macchina: un altro sito (se cade anche lui, e'
+            # un indizio, non una prova, che il guasto sia dalla parte di GitHub), il percorso TCP
+            # verso la 443 del PRIMO indirizzo IPv4 a cui porta il nome ADESSO (il 19/12 uno solo,
+            # nessun IPv6; dove si ferma, li' si perde), e il sito riprovato subito dopo (se risponde,
+            # il tracciamento e' arrivato a guasto finito e non accusa nessuno). mtr esce con 0
+            # anche quando non arriva: l'esito si legge dal rapporto. Su Azure i passaggi possono
+            # uscire `???` (ICMP in arrivo bloccato, docs.github.com): per questo il kernel.
+            # Righe UGUALI in sentinella.yml (solo a sito che non risponde) e nel passo «da dove
+            # guarda» della ZAP in ci.yml (ogni giorno, anche a sito sano: e' la prova che da
+            # queste macchine l'attrezzo vede qualcosa). Guardia: test_pipeline_ci,
+            # TestDoveSiPerdeIlCollegamentoDaGitHub (le esegue con comandi finti).
+            echo "macchina di GitHub: kernel $(uname -r) (-aws = Amazon, -azure = Azure), ore $(date -u +%H:%M:%S) UTC"
+            if CONTROLLO="$(curl -sS -o /dev/null --connect-timeout 10 --max-time 20 -w 'HTTP %{http_code}, collegamento in %{time_connect}s' https://1.1.1.1/ 2>&1)"; then :; fi
+            echo "controllo su un altro sito, https://1.1.1.1/: $CONTROLLO"
+            if DEST="$(timeout 15 getent ahostsv4 "$SITO" 2>&1)"; then DEST="${DEST%% *}"; else DEST=""; fi
+            case "$DEST" in
+              ""|*[!0-9.]*)
+                echo "tracciamento NON fatto: il nome $SITO non porta a un indirizzo IPv4 leggibile" ;;
+              *)
+                echo "il nome $SITO porta a: $DEST"
+                # `apt-get update` esce con 100 se UNO solo degli archivi della macchina (anche di terzi)
+                # non risponde: non decide niente, si tenta l'installazione e si giudica quella (/code-review 19/12)
+                if AGG="$(timeout 90 sudo apt-get update -qq 2>&1)"; then :; fi
+                if APT="$(timeout 60 sudo apt-get install -y -qq mtr-tiny 2>&1)"; then
+                  echo "tracciamento TCP verso $DEST porta 443, dalle $(date -u +%H:%M:%S) UTC:"
+                  if MTR="$(timeout 60 sudo mtr --tcp -P 443 -c 10 -r -n "$DEST" 2>&1)"; then MTR_RC=0; else MTR_RC=$?; fi
+                  echo "$MTR" | while IFS= read -r RIGA; do echo "    mtr: $RIGA"; done
+                  # nessun passaggio PUBBLICO che risponde (tutti `???`, solo la rete interna della macchina
+                  # come il 10.x di Azure, o mtr fermato dal `timeout`) non e' una misura e non accusa
+                  # nessuno: si dice, e il verdetto resta al controllo di raggiungibilita' (/code-review 19/12)
+                  if PUBBLICI="$(echo "$MTR" | awk '$1 ~ /[|]--$/ && $2 ~ /^[0-9]/ && $2 !~ /^(10|127)[.]/ && $2 !~ /^192[.]168[.]/ && $2 !~ /^172[.](1[6-9]|2[0-9]|3[01])[.]/ && $2 !~ /^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.]/ && $2 !~ /^169[.]254[.]/ { n++ } END { print n+0 }')"; then :; else PUBBLICI=0; fi
+                  if [ "$PUBBLICI" -gt 0 ]; then
+                    if [ "$MTR_RC" != 0 ]; then echo "tracciamento: mtr uscito con codice $MTR_RC"; fi
+                  else
+                    echo "tracciamento: NON HO POTUTO MISURARE (nessun passaggio con un indirizzo pubblico ha risposto, mtr uscito con codice $MTR_RC): questo non dice dove si perde il collegamento"
+                  fi
+                else
+                  echo "tracciamento NON fatto: installazione di mtr fallita, uscita $?; ultime righe:"
+                  { echo "$AGG"; echo "$APT"; } | tail -n 3 | while IFS= read -r RIGA; do echo "    apt: $RIGA"; done
+                fi ;;
+            esac
+            if DOPO="$(curl -sS -o /dev/null --connect-timeout 10 --max-time 20 -w 'HTTP %{http_code}, collegamento in %{time_connect}s' "https://$SITO/api/health" 2>&1)"; then :; fi
+            echo "il sito riprovato alle $(date -u +%H:%M:%S) UTC: $DOPO"
+            # ── fine percorso ─────────────────────────────────────────────────────────────
             exit 1
           fi
 
