@@ -57,7 +57,13 @@
 <body>
 <div class="container">
   <header>
-    <div class="logo">Bookin VIP · Admin</div>
+    <div>
+      <div class="logo">Bookin VIP · Admin</div>
+      <div style="font-size:.8rem;line-height:1.1;font-weight:600">
+        <a href="/guida-operativa.html" data-i18n="l_guida" style="color:var(--brand);padding:.4rem 0;margin-right:.8rem">📘 Guida</a>
+        <a href="/kit-marketing.html" data-i18n="l_kit" style="color:var(--brand);padding:.4rem 0">📣 Kit marketing</a>
+      </div>
+    </div>
     <div class="key">
       <select id="lang" aria-label="Lingua" style="width:auto">
         <option value="it">🇮🇹 IT</option><option value="en">🇬🇧 EN</option><option value="es">🇪🇸 ES</option><option value="fr">🇫🇷 FR</option>
@@ -65,8 +71,6 @@
       </select>
       <input type="password" id="adminkey" placeholder="X-Admin-Key" style="width:220px" aria-label="Chiave amministratore">
       <button id="btnCarica" data-i18n="b_agg">🔄 Aggiorna</button>
-      <a href="/guida-operativa.html" data-i18n="l_guida" style="color:var(--brand);font-weight:600">📘 Guida</a>
-      <a href="/kit-marketing.html" data-i18n="l_kit" style="color:var(--brand);font-weight:600">📣 Kit marketing</a>
       <button id="btnLogout" data-i18n="b_logout" style="background:#b02a37">Esci</button>
       <span id="autostat" style="font-size:.78rem;color:var(--testo-tenue)"></span>
     </div>
