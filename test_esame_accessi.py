@@ -15,9 +15,11 @@ rosso (manca `/api/bunker/marca.tsr`).
 import contextlib
 import io
 import os
+import re
 import shutil
 import sys
 import unittest
+from unittest import mock
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(QUI, "collaudi"))
@@ -105,6 +107,23 @@ class TestLEsameDegliAccessiNonPuoBARARE(unittest.TestCase):
         self.assertGreater(len(p3), 10)
         fuori = [p for p in p3 if p not in percorsi]
         self.assertEqual(fuori, [], "verifica_produzione.p3 nomina rotte che il router non ha")
+
+    def test_verifica_produzione_grida_per_OGNI_pagina_riservata_aperta(self):
+        """20/12/2026: `p1_pagine` ha il suo elenco a mano, e due pagine appena riservate non le
+        guardava nessuno dopo la messa online. Le riservate si leggono dal prodotto; la rete e' finta."""
+        import verifica_produzione as vp
+        with io.open(os.path.join(QUI, "fase83_server.py"), encoding="utf-8") as f:
+            riservate = re.findall(r"_PAGINE_GATED = \{([^}]*)\}", f.read())
+        self.assertEqual(len(riservate), 1, "PREMESSA MANCANTE: serve UN `_PAGINE_GATED`")
+        riservate = sorted(re.findall(r'"([^"]+\.html)"', riservate[0]))
+        for stato, attese in ((200, riservate), (302, [])):
+            with mock.patch.object(vp, "VIOL", []) as viol, mock.patch.object(vp, "CONTA", {"n": 0}), \
+                    mock.patch.object(vp, "chiedi", lambda p, stato=stato: (
+                        stato if p[1:] in riservate else 200, {}, b"x" * 2000)):
+                vp.p1_pagine()
+            self.assertEqual(sorted(re.findall(r"pagina-riservata-protetta-/(\S+)", " ".join(viol))),
+                             attese, "stato %d" % stato)
+            self.assertEqual(len(viol), len(attese), viol)
 
     # ── il router VERO, senza credenziali (pochi secondi, nessuna rete) ─────────────
     def test_sul_router_vero_nessuna_rotta_riservata_si_apre_senza_credenziali(self):
