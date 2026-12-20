@@ -127,6 +127,26 @@ class TestGuidaOperativa(unittest.TestCase):
             self.assertNotIn(spia, self.testo, "segreto nella pagina: %s" % spia)
 
 
+class TestDalPannelloAdminSiArrivaAlleDuePagineInterne(unittest.TestCase):
+    """Chiesto dal fondatore il 20/12/2026: la guida riportava al pannello, ma dal pannello
+    niente portava alla guida. I collegamenti stanno nella testata, nelle 8 lingue."""
+
+    PAGINE = {"/guida-operativa.html": "l_guida", "/kit-marketing.html": "l_kit"}
+
+    def test_la_testata_ha_i_due_collegamenti_e_ogni_lingua_il_suo_testo(self):
+        admin = _leggi(os.path.join(QUI, "deploy", "admin.html"))
+        testata = admin.split("<header>", 1)[1].split("</header>", 1)[0]
+        lingue = re.findall(r'<option value="([a-z]{2})">', testata)
+        self.assertEqual(len(lingue), 8, "PREMESSA MANCANTE: lingue della testata %r" % lingue)
+        for pagina, chiave in self.PAGINE.items():
+            self.assertTrue(os.path.exists(os.path.join(QUI, "deploy", pagina[1:])), pagina)
+            self.assertRegex(testata, r'<a href="%s"[^>]* data-i18n="%s"[^>]*>[^<]+</a>'
+                             % (re.escape(pagina), chiave))
+            for lingua in lingue:
+                with self.subTest(pagina=pagina, lingua=lingua):
+                    self.assertRegex(admin, r'(?m)^ %s:\{.*\b%s:"[^"]+"' % (lingua, chiave))
+
+
 class TestOgniPaginaPubblicaEsorvegliata(unittest.TestCase):
     """Che non ricapiti: ogni `deploy/*.html` dev'essere nominata da almeno un test."""
 

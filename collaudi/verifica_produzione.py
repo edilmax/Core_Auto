@@ -94,7 +94,8 @@ def p1_pagine():
             check("P1", "pagina-non-vuota-%s" % p, len(corpo) > 1500,
                   "%d byte" % len(corpo))
     # le pagine riservate devono RIMANDARE al login, non aprirsi
-    for p in ["/host.html", "/admin.html", "/bunker.html"]:
+    for p in ["/host.html", "/admin.html", "/bunker.html", "/guida-operativa.html",
+              "/kit-marketing.html"]:
         st, testate, _ = chiedi(p)
         check("P1", "pagina-riservata-protetta-%s" % p, st in (302, 303, 401, 403),
               "stato %d (200 = APERTA A CHIUNQUE!)" % st)
