@@ -1918,7 +1918,6 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
         self.assertIn("docker logs copia_nginx", self.dopo)
         self.assertRegex(self.dopo, r"-lt [0-9]+", "serve una soglia minima di pagine viste")
         self.assertRegex(self.dopo, r"(?m)^\s*exit 1\s*$", "sotto la soglia il job e' rosso")
-        self.assertIn("-t https://bookinvip.com ", self.riga_zap)
         tutto = "\n".join(_run_dei_passi(self.job))
         self.assertNotIn("api.ipify.org", tutto, "la copia non ha niente a che fare con la rete esterna")
         for r in tutto.splitlines():
@@ -1961,11 +1960,7 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
         self.assertRegex(dopo, r'if \[ "\$FERMATE" != "0" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
                          "anche UNA richiesta della ZAP fermata dal limite = job rosso, col perche'")
         # Prove in piccolo del 19/12 (WSL, stessa riga): rallentata, con 1 minuto di ragno (il
-        # valore di zap-baseline.py) 204 indirizzi, con 3 minuti 343 e 2813 risposte 200. Il
-        # pannello /host.html e' riservato: senza accesso il server rinvia (302) a /entra-host
-        # (`_PAGINE_GATED` in fase83_server.py), ma la ZAP NON segue quel rinvio e nessuna pagina
-        # pubblica porta a /entra-host (terza prova: 0 richieste): le pagine d'ingresso restano
-        # fuori dalla ZAP, difetto aperto in RIPRENDI_QUI.md (c'era gia' con la ZAP esterna).
+        # valore di zap-baseline.py) 204 indirizzi, con 3 minuti 343 e 2813 risposte 200.
         # Con 3 minuti il ragno era TAGLIATO dal tempo mentre trovava ancora pagine nuove: 1455
         # indirizzi visti su 2990 di `sitemap_inbound` (fase97), 13 citta' su 230 mai viste, e
         # niente lo diceva. Ora il tempo e' largo e ogni pagina della mappa deve risultare vista.
@@ -1974,15 +1969,8 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
         minuti = re.findall(r" -m ([0-9]+)( |$)", riga)
         self.assertTrue(minuti and int(minuti[0][0]) >= 10, "rallentata, la ZAP ha bisogno di "
                         "almeno 10 minuti di ragno (-m) per FINIRE da sola: %r" % riga)
-        self.assertRegex(dopo, r"curl [^\n]*/sitemap-host\.xml [^\n]*<loc>[^\n]*> mappa\.txt\n",
-                         "le pagine da pretendere si leggono dalla mappa del sito della copia")
-        self.assertRegex(dopo, r'docker logs copia_nginx [^\n]*" 200 [^\n]*> viste\.txt\n',
-                         "le pagine viste sono quelle servite con 200 da nginx")
-        self.assertRegex(dopo, r"if \[ ! -s mappa\.txt \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1",
-                         "una mappa vuota non e' «tutte viste»: e' misura non valida, rosso")
-        self.assertRegex(dopo, r'MANCANO="\$\(comm -23 mappa\.txt viste\.txt\)"')
-        self.assertRegex(dopo, r'if \[ -n "\$MANCANO" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
-                         "una pagina della mappa mai vista dalla ZAP = job rosso, col suo nome")
+        # Che ogni pagina della mappa sia stata vista lo prova, eseguendo le righe vere,
+        # test_dopo_la_ZAP_OGNI_pagina_degli_elenchi_deve_risultare_VISTA.
         for pagina in ("/app.js", "/privacy.html", "/termini.html"):
             self.assertRegex(dopo, r"for PAGINA in [^\n]*(^| )%s( |;)" % re.escape(pagina),
                              "dopo la ZAP va controllato che %s le sia stata servita con 200" % pagina)
@@ -1990,6 +1978,104 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
                          "il controllo delle pagine guarda le risposte 200 di nginx")
         self.assertRegex(dopo, r'if \[ "\$N" = "0" \]; then\s*\n[^\n]*::error[^\n]*\n\s*exit 1',
                          "una pagina che conta non vista con 200 = job rosso, col perche'")
+
+    # Rotte di do_GET che la ZAP non riceve, col perche'. Una rotta nuova che non sta ne' qui ne'
+    # fra le pagine di partenza fa diventare rossa la guardia: si decide, non si dimentica.
+    ROTTE_FUORI = {"/rss": "la stessa risposta di /feed.xml", "/rss.xml": "la stessa risposta di /feed.xml",
+                   "/host/azione": "senza il biglietto della mail risponde 400, non una pagina"}
+
+    def _pagine_pubbliche(self):
+        """Cio' che il server serve a chi non e' entrato, LETTO DAL PRODOTTO: i .html di deploy/ meno
+        quelli riservati (`_PAGINE_GATED`, che rinviano all'ingresso) e le rotte scritte per intero
+        in `do_GET`. Torna (nomi dei .html di deploy/, percorsi pubblici)."""
+        with io.open(os.path.join(QUI, "fase83_server.py"), encoding="utf-8") as f:
+            server = f.read()
+        riservate = re.findall(r"_PAGINE_GATED = \{([^}]*)\}", server)
+        self.assertEqual(len(riservate), 1, "PREMESSA MANCANTE: serve UN `_PAGINE_GATED` in fase83_server.py")
+        riservate = set(re.findall(r'"([^"]+\.html)"', riservate[0]))
+        html = sorted(n for n in os.listdir(os.path.join(QUI, "deploy")) if n.endswith(".html"))
+        self.assertTrue(riservate and riservate < set(html), "PREMESSA MANCANTE: pagine riservate %r, "
+                        "pagine di deploy/ %r" % (riservate, html))
+        corpo = server.split("def do_GET(self):", 1)[1].split("def do_POST(self):", 1)[0]
+        rotte = set(re.findall(r'u\.path == "(/[^"]+)"', corpo))
+        for gruppo in re.findall(r"u\.path in \(([^)]*)\)", corpo):
+            rotte |= set(re.findall(r'"(/[^"]+)"', gruppo))
+        rotte = {r for r in rotte if not r.startswith("/api/")}
+        self.assertIn("/entra-admin", rotte, "PREMESSA MANCANTE: rotte di do_GET non lette: %r" % rotte)
+        self.assertLessEqual(set(self.ROTTE_FUORI), rotte, "un'esclusione nomina una rotta che non c'e' piu'")
+        return html, sorted({"/" + n for n in html if n not in riservate} | (rotte - set(self.ROTTE_FUORI)))
+
+    def test_le_pagine_SENZA_COLLEGAMENTI_sono_date_alla_ZAP_come_partenze(self):
+        """20/12/2026: nel giro vero 50561436328 la ZAP ha avuto 5996 risposte 200 e NON ha mai
+        visto /entra-admin, /entra-bunker, /blog, partner.html e altre pagine pubbliche: nessuna
+        pagina ci porta, e il ragno segue solo i collegamenti. Si danno in un file di testo servito
+        da nginx della copia. ⛔ Non con `--hook`: passa al modo API, che scarta gli avvisi
+        informativi (una nostra regola FAIL diventava PASS).
+
+        Il file si legge come lo legge la ZAP: SpiderTextParser.java di zap-extensions vuole un
+        carattere NON di parola prima di `http`, quindi un indirizzo in testa al file e' perso
+        (visto il 20/12: /entra-host, il primo dei dieci, mai richiesto)."""
+        m = re.search(r'(?ms)^\{[^\n]*\n.*?^\} > "\$RUNNER_TEMP/copia/video/partenze\.txt"$', self.prima)
+        self.assertTrue(m, "nel job `zap-copia` nessuno prepara le pagine di partenza della ZAP "
+                           "($RUNNER_TEMP/copia/video/partenze.txt): le pagine senza collegamenti "
+                           "restano fuori dalla scansione")
+        html, pubbliche = self._pagine_pubbliche()
+        finti = "RUNNER_TEMP=.\nmkdir -p deploy copia/video\ntouch %s\n" % " ".join("deploy/" + n for n in html)
+        p, _ = self._esegui(m.group(0) + "\ncat copia/video/partenze.txt", finti)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lette = re.findall(r"\W(https?://[^\x00-\x1f\"'\s<>#()\[\]{}]+)", p.stdout, re.I | re.A)
+        self.assertEqual(sorted(lette), ["https://bookinvip.com" + r for r in pubbliche],
+                         "la ZAP deve leggere dal file OGNI pagina pubblica, una volta:\n%s" % p.stdout)
+        self.assertIn("-t https://bookinvip.com/video/partenze.txt ", self.riga_zap,
+                      "la ZAP deve partire da quel file (poi riparte da sola dalla radice del sito)")
+        self.assertNotIn("--hook", self.run_zap)
+        self.assertIn('"$RUNNER_TEMP/copia/video:/var/www/video:ro"', self.prima)
+        with io.open(os.path.join(QUI, "deploy", "nginx.casavip.ssl.conf"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"location /video/ \{\s*alias /var/www/video/;",
+                             "PREMESSA MANCANTE: nginx non serve piu' /video/ da /var/www/video/")
+
+    def _conta_le_pagine(self, viste, partenze=("/entra-admin", "/stop"), citta=("/affitta/roma",),
+                         blog=("/blog/guida", "/sitemap-blog.xml")):
+        """Le righe VERE che dopo la ZAP contano le pagine viste. `docker logs` e' un registro finto
+        con le risposte `viste` (percorso, codice); ogni `curl` del workflow ci scrive la SUA riga,
+        come farebbe nginx: una pagina chiesta da noi non e' una pagina vista dalla ZAP."""
+        m = re.search(r"(?ms)^docker logs copia_nginx [^\n]*> viste\.txt$.*", self.dopo)
+        self.assertTrue(m, "PREMESSA MANCANTE, controllo NON ESEGUITO: dopo la ZAP non trovo l'elenco "
+                           "delle pagine viste (> viste.txt)")
+        self.assertNotRegex(self.dopo[:m.start()], r"(?m)^[^#\n]*\bcurl ", "le pagine viste si "
+                            "leggono PRIMA delle nostre curl, o conteremmo come viste dalla ZAP "
+                            "quelle chieste da noi")
+
+        def mappa(percorsi):
+            return "".join("<url><loc>https://bookinvip.com%s?lang=it</loc></url>" % x for x in percorsi)
+        riga = "172.18.0.4 - - [20/Dec/2026:00:55:50 +0000] \"GET %s HTTP/1.1\" %d 69 \"-\" \"\" \"-\"\\n"
+        finti = ("RUNNER_TEMP=.\nmkdir -p copia/video\n"
+                 "printf 'partenze\\n%s' > copia/video/partenze.txt\n"
+                 "printf '%s' > registro\n"
+                 "docker(){ cat registro; }\n"
+                 "curl(){ for u; do :; done; printf '\"GET /%%s HTTP/1.1\" 200 69 \\n' \"${u##*/}\" >> registro; "
+                 "case \"$u\" in */sitemap-host.xml) printf '%%s' '%s';; */sitemap-blog.xml) printf '%%s' '%s';; "
+                 "*) return 9;; esac; }\n"
+                 % ("".join("https://bookinvip.com%s\\n" % x for x in partenze),
+                    "".join(riga % v for v in viste), mappa(citta), mappa(blog)))
+        return self._esegui(m.group(0), finti)[0]
+
+    def test_dopo_la_ZAP_OGNI_pagina_degli_elenchi_deve_risultare_VISTA(self):
+        """Una pagina della mappa del sito, del blog o delle partenze mai servita con 200 alla ZAP =
+        job rosso col suo nome. Un elenco vuoto non e' «tutte viste»: e' misura non valida, rosso."""
+        tutte = ["/affitta/roma", "/blog/guida", "/sitemap-blog.xml", "/entra-admin", "/stop"]
+        p = self._conta_le_pagine([(x, 200) for x in tutte])
+        self.assertEqual(p.returncode, 0, "tutte viste = verde: %s %s" % (p.stdout, p.stderr))
+        for fuori in tutte:
+            for codice in (None, 302, 503):
+                viste = [(x, 200) for x in tutte if x != fuori] + ([(fuori, codice)] if codice else [])
+                p = self._conta_le_pagine(viste)
+                self.assertEqual(p.returncode, 1, "%s (%s) non vista = rosso: %s" % (fuori, codice, p.stdout))
+                self.assertRegex(p.stdout, r"(?m)^::error [^\n]*%s( |$)" % re.escape(fuori))
+        for vuoto in ("partenze", "citta", "blog"):
+            p = self._conta_le_pagine([(x, 200) for x in tutte], **{vuoto: ()})
+            self.assertEqual(p.returncode, 1, "elenco %s vuoto = rosso: %s" % (vuoto, p.stdout))
+            self.assertRegex(p.stdout, r"(?m)^::error ")
 
     def test_prima_della_ZAP_la_copia_risponde_ATTRAVERSO_nginx(self):
         """Senza questa prova la ZAP potrebbe guardare l'app da sola, senza le intestazioni che

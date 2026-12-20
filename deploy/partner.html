@@ -48,7 +48,7 @@ footer a{color:var(--brand);margin:0 .5rem;text-decoration:none}
   <section class="card">
     <h2 data-i18n="pro_h">Sei un professionista?</h2>
     <p data-i18n="pro_p">Gestisci più proprietà, hai un pubblico di viaggiatori o rappresenti un'agenzia? Raccontacelo: definiamo insieme condizioni su misura, senza vincoli e senza esclusive.</p>
-    <form id="f" novalidate>
+    <form id="f" method="post" novalidate>
       <label for="nome" data-i18n="f_nome">Nome e cognome (o azienda)</label>
       <input id="nome" name="nome" maxlength="80" required>
       <label for="email" data-i18n="f_email">Email</label>
@@ -104,7 +104,7 @@ sel.onchange=()=>{LNG=sel.value;localStorage.setItem("bv_lang",LNG);applica(LNG)
 document.getElementById("f").onsubmit=async e=>{
   e.preventDefault();
   const d=TR[LNG]||TR.it,es=document.getElementById("esito");
-  es.className="";es.style.display="none";
+  es.className="";
   if(!document.getElementById("consenso").checked){es.textContent=d.err_consenso;es.className="err";return;}
   const corpo={nome:document.getElementById("nome").value.trim(),
                email:document.getElementById("email").value.trim(),

@@ -1410,6 +1410,21 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=bookinvip.com" \
             -addext "subjectAltName=DNS:bookinvip.com,DNS:www.bookinvip.com" \
             -keyout "$LE/live/bookinvip.com/privkey.pem" -out "$LE/live/bookinvip.com/fullchain.pem"
+          # Le partenze della ZAP: il ragno segue solo i collegamenti, e a /entra-admin, al blog, a
+          # partner.html e ad altre pagine pubbliche nessuna pagina porta. nginx serve l'elenco su
+          # /video/. La prima riga NON e' un indirizzo: il lettore di testi della ZAP
+          # (SpiderTextParser.java) vuole un carattere prima di http, e il primo andrebbe perso.
+          { echo "pagine di partenza della ZAP"
+            for F in deploy/*.html; do
+              case "$F" in
+                deploy/admin.html|deploy/bunker.html|deploy/host.html) ;;  # riservate: rinviano a /entra-*
+                *) echo "https://bookinvip.com/${F#deploy/}" ;;
+              esac
+            done
+            for P in /entra-admin /entra-bunker /entra-host /blog /grazie /annullato /stop /sitemap.xml /sitemap-index.xml /sitemap-host.xml /sitemap-blog.xml /feed.xml /robots.txt /llms.txt /openapi.json /.well-known/ai-plugin.json; do
+              echo "https://bookinvip.com$P"
+            done
+          } > "$RUNNER_TEMP/copia/video/partenze.txt"
           chmod -R a+rX "$RUNNER_TEMP/copia"
           docker network create copia
           docker run -d --name copia_app --network copia --network-alias app \
@@ -1495,7 +1510,7 @@ jobs:
           cp .zap/regole.tsv "$RUNNER_TEMP/zap/regole.tsv"
           chmod -R a+rwX "$RUNNER_TEMP/zap"
           docker run --rm -t --network copia --add-host bookinvip.com:$IP_NGINX --add-host www.bookinvip.com:$IP_NGINX -v "$RUNNER_TEMP/zap:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af \
-            zap-baseline.py -t https://bookinvip.com -c regole.tsv -I -a -m 10 -z "-config network.ratelimit.rules.rule(0).description=copia -config network.ratelimit.rules.rule(0).matchStr=bookinvip.com -config network.ratelimit.rules.rule(0).regex=false -config network.ratelimit.rules.rule(0).reqsPerSec=15 -config network.ratelimit.rules.rule(0).groupBy=RULE -config network.ratelimit.rules.rule(0).enabled=true"
+            zap-baseline.py -t https://bookinvip.com/video/partenze.txt -c regole.tsv -I -a -m 10 -z "-config network.ratelimit.rules.rule(0).description=copia -config network.ratelimit.rules.rule(0).matchStr=bookinvip.com -config network.ratelimit.rules.rule(0).regex=false -config network.ratelimit.rules.rule(0).reqsPerSec=15 -config network.ratelimit.rules.rule(0).groupBy=RULE -config network.ratelimit.rules.rule(0).enabled=true"
           # grep -c esce 1 quando conta zero: il numero si legge lo stesso e si giudica qui sotto
           if FERMATE="$(docker logs copia_nginx 2>&1 | grep -c 'limiting requests')"; then :; fi
           echo "richieste della ZAP fermate dal limite di nginx: $FERMATE"
@@ -1509,8 +1524,6 @@ jobs:
             echo "::error title=La ZAP non ha guardato la copia::nginx della copia ha servito solo $VISTE pagine con 200: la scansione non ha guardato il sito."
             exit 1
           fi
-          # /host.html e' riservato (302 a /entra-host): la ZAP non segue il rinvio, e le pagine
-          # d'ingresso restano fuori (difetto aperto in RIPRENDI_QUI.md, voce del 19/12 notte)
           for PAGINA in / /app.js /privacy.html /termini.html; do
             if N="$(docker logs copia_nginx 2>/dev/null | grep -cE "\"GET ${PAGINA}(\?[^ ]*)? HTTP/[0-9.]+\" 200 ")"; then :; fi
             echo "$PAGINA servita con 200 alla ZAP: $N volte"
@@ -1520,19 +1533,26 @@ jobs:
             fi
           done
           # -m e' il tempo massimo del ragno: con 3 minuti era tagliato a meta' e 13 citta' su 230
-          # restavano fuori senza che niente lo dicesse (19/12). Ogni pagina della mappa va vista.
-          curl -sk --max-time 30 --resolve bookinvip.com:18443:127.0.0.1 https://bookinvip.com:18443/sitemap-host.xml | grep -oE '<loc>[^<]+' | sed -E 's#^<loc>(https?://[^/]+)?##; s#[?].*##' | sort -u > mappa.txt
+          # restavano fuori senza che niente lo dicesse (19/12). Ogni pagina della mappa, del blog e
+          # delle partenze va vista. Le viste si leggono PRIMA delle curl qui sotto, che finiscono
+          # nello stesso registro.
           docker logs copia_nginx 2>/dev/null | grep -oE '"GET [^ ]+ HTTP/[0-9.]+" 200 ' | sed -E 's#^"GET ([^ ?]+).*#\1#' | sort -u > viste.txt
-          if [ ! -s mappa.txt ]; then
-            echo "::error title=Mappa del sito non letta::/sitemap-host.xml della copia e' vuota o non risponde: non si puo' dire se la ZAP ha visto tutte le pagine"
-            exit 1
-          fi
-          MANCANO="$(comm -23 mappa.txt viste.txt)"
-          echo "pagine della mappa del sito: $(wc -l < mappa.txt), mai viste dalla ZAP: $(printf '%s' "$MANCANO" | grep -c .)"
-          if [ -n "$MANCANO" ]; then
-            echo "::error title=La ZAP ha lasciato fuori delle pagine::mai servite con 200 alla ZAP: $(echo $MANCANO) (ragno tagliato dal tempo? -m)"
-            exit 1
-          fi
+          for MAPPA in sitemap-host.xml sitemap-blog.xml; do
+            curl -sk --max-time 30 --resolve bookinvip.com:18443:127.0.0.1 "https://bookinvip.com:18443/$MAPPA" | grep -oE '<loc>[^<]+' | sed -E 's#^<loc>(https?://[^/]+)?##; s#[?].*##' | sort -u > "$MAPPA"
+          done
+          sed -nE 's#^https://[^/]+##p' "$RUNNER_TEMP/copia/video/partenze.txt" | sort -u > partenze.txt
+          for ELENCO in sitemap-host.xml sitemap-blog.xml partenze.txt; do
+            if [ ! -s "$ELENCO" ]; then
+              echo "::error title=Elenco delle pagine non letto::$ELENCO della copia e' vuoto o non risponde: non si puo' dire se la ZAP ha visto tutte le pagine"
+              exit 1
+            fi
+            MANCANO="$(comm -23 "$ELENCO" viste.txt)"
+            echo "pagine di $ELENCO: $(wc -l < "$ELENCO"), mai viste dalla ZAP: $(printf '%s' "$MANCANO" | grep -c .)"
+            if [ -n "$MANCANO" ]; then
+              echo "::error title=La ZAP ha lasciato fuori delle pagine::mai servite con 200 alla ZAP: $(echo $MANCANO) (ragno tagliato dal tempo? -m)"
+              exit 1
+            fi
+          done
       - name: Registri della copia (sempre, sono la diagnosi quando qualcosa e' rosso)
         if: always()
         run: |
