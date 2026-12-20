@@ -7,9 +7,10 @@ import re
 import shutil
 import tempfile
 import unittest
+from html.parser import HTMLParser
 
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
-from fase83_server import crea_router
+from fase83_server import crea_router, pagina_login_gate
 from fase201_partner import MAX_CANDIDATURE_ORA, crea_gestore_partner
 
 
@@ -151,6 +152,69 @@ class TestPaginaPartner(unittest.TestCase):
         # il submit senza spunta mostra err_consenso e NON chiama la rete
         js = self.pag[self.pag.index("onsubmit"):]
         self.assertLess(js.index("err_consenso"), js.index("fetch("))
+
+    def test_l_esito_dell_invio_SI_VEDE(self):
+        """20/12/2026, visto in un browser vero: dopo l'invio il riquadro `#esito` aveva il testo
+        giusto e la classe giusta, ma restava invisibile. Lo accende la classe (nel CSS), e il
+        codice lo aveva spento con `style.display`, che sul CSS vince sempre: chi si candidava non
+        vedeva ne' «ricevuta» ne' l'errore."""
+        for classe in ("ok", "err"):
+            self.assertRegex(self.pag, r"#esito\.%s\{[^}]*display:block" % classe,
+                             "PREMESSA MANCANTE: il riquadro non lo accende piu' la classe")
+        js = self.pag[self.pag.index("onsubmit"):]
+        self.assertNotRegex(js, r"\.style\.display\b", "uno stile scritto sull'elemento vince sulla "
+                            "classe: il messaggio resterebbe nascosto")
+
+
+class _Moduli(HTMLParser):
+    """I <form> di una pagina: il metodo e i campi CON `name`, gli unici che il browser spedisce."""
+
+    def __init__(self):
+        super().__init__()
+        self.moduli = []
+        self._dentro = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form":
+            self._dentro = True
+            self.moduli.append(((a.get("method") or "get").lower(), []))
+        elif self._dentro and tag in ("input", "select", "textarea", "button") and a.get("name"):
+            self.moduli[-1][1].append(a["name"])
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._dentro = False
+
+
+class TestNessunModuloMetteIDatiNellIndirizzo(unittest.TestCase):
+    """20/12/2026, trovato dalla ZAP sulla copia del sito (regola 10024, «Sensitive Information in
+    URL»): il modulo di partner.html non aveva `method`. Se il JavaScript della pagina non parte, il
+    browser manda il modulo com'e' scritto: con GET nome ed email finiscono nell'indirizzo, quindi
+    nei registri di nginx e nella cronologia. Un modulo o non spedisce campi (nessun `name`, come
+    l'ingresso e la ricerca) o li spedisce con POST. Guarda le pagine di deploy/ e i tre ingressi;
+    NON guarda le altre pagine scritte dal server ne' `formmethod=` sui pulsanti."""
+
+    def test_un_modulo_che_spedisce_campi_li_spedisce_con_POST(self):
+        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy")
+        pagine = {}
+        for nome in sorted(os.listdir(base)):
+            if nome.endswith(".html"):
+                with open(os.path.join(base, nome), encoding="utf-8") as f:
+                    pagine[nome] = f.read()
+        for livello in ("admin", "host", "bunker"):
+            pagine["/entra-" + livello] = pagina_login_gate(livello)
+        con_moduli = {}
+        for nome, html in pagine.items():
+            lettore = _Moduli()
+            lettore.feed(html)
+            if lettore.moduli:
+                con_moduli[nome] = lettore.moduli
+        self.assertLessEqual({"index.html", "partner.html", "/entra-admin", "/entra-host", "/entra-bunker"},
+                             set(con_moduli), "PREMESSA MANCANTE: moduli non trovati")
+        nell_indirizzo = {nome: campi for nome, moduli in con_moduli.items()
+                          for metodo, campi in moduli if campi and metodo != "post"}
+        self.assertEqual(nell_indirizzo, {}, "senza JavaScript questi campi finirebbero nell'indirizzo")
 
 
 if __name__ == "__main__":
