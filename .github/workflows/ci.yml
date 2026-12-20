@@ -1396,7 +1396,7 @@ jobs:
       - name: Accendi la copia del sito (stessa app, stesso nginx, stessa configurazione)
         run: |
           # grep esce 1 se non trova: con `bash -e` il passo morirebbe senza dire perche'
-          if IMG_NGINX="$(grep -oE 'nginx:[0-9.]+-alpine@sha256:[0-9a-f]{64}' docker-compose.casavip.yml)"; then :; else IMG_NGINX=""; fi
+          if IMG_NGINX="$(grep -oE 'nginx:[0-9.]+-alpine@sha256:[0-9a-f]{64}' docker-compose.casavip.yml)"; then :; fi
           if [ "$(printf '%s' "$IMG_NGINX" | grep -c .)" != "1" ]; then
             echo "::error title=Copia del sito::nel compose serve UNA immagine di nginx con impronta; trovato: $IMG_NGINX"
             exit 1
@@ -1425,13 +1425,13 @@ jobs:
             casavip-app:ci
           STATO=""
           for i in $(seq 1 60); do
-            STATO="$(docker inspect -f '{{.State.Health.Status}}' copia_app)"
-            if [ "$STATO" = "healthy" ]; then break; fi
+            STATO="$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' copia_app)"
+            if [ "$STATO" != "running starting" ]; then break; fi
             sleep 2
           done
           echo "app della copia: $STATO"
-          if [ "$STATO" != "healthy" ]; then
-            echo "::error title=Copia del sito::l'app della copia non e' mai diventata 'healthy' (ultimo stato: $STATO)"
+          if [ "$STATO" != "running healthy" ]; then
+            echo "::error title=Copia del sito::l'app della copia non e' partita, stato: $STATO (i suoi registri sono nel passo «Registri della copia»)"
             exit 1
           fi
           docker run -d --name copia_nginx --network copia --network-alias bookinvip.com --network-alias www.bookinvip.com \
@@ -1445,14 +1445,14 @@ jobs:
       # intestazioni che mette nginx: un rosso o un verde che non dicono niente.
       - name: La copia risponde ATTRAVERSO nginx (TLS, intestazioni di nginx, app dietro)
         run: |
+          # La risposta che si aspetta e' quella che si giudica. curl esce non zero se non si
+          # collega: il passo deve arrivare comunque ai messaggi qui sotto.
+          : > corpo.json
+          : > intestazioni.txt
           for i in $(seq 1 30); do
-            if curl -sk --max-time 5 --resolve bookinvip.com:18443:127.0.0.1 -o /dev/null https://bookinvip.com:18443/api/health; then break; fi
+            if CODICE="$(curl -sk --max-time 10 --resolve bookinvip.com:18443:127.0.0.1 -D intestazioni.txt -o corpo.json -w '%{http_code}' https://bookinvip.com:18443/api/health)"; then break; fi
             sleep 2
           done
-          # curl esce non zero se non si collega: il passo deve arrivare al messaggio qui sotto
-          : > corpo.json
-          if CODICE="$(curl -sk --max-time 10 --resolve bookinvip.com:18443:127.0.0.1 -D intestazioni.txt -o corpo.json -w '%{http_code}' https://bookinvip.com:18443/api/health)"; then :; fi
-          touch intestazioni.txt
           echo "HTTP $CODICE da https://bookinvip.com/api/health della copia"
           CORPO="$(tr -d '[:space:]' < corpo.json)"
           case "$CORPO" in
@@ -1505,8 +1505,8 @@ jobs:
           fi
           if VISTE="$(docker logs copia_nginx 2>/dev/null | grep -cE '" 200 [0-9]+ ')"; then :; fi
           echo "pagine servite con 200 da nginx della copia: $VISTE"
-          if [ "${VISTE:-0}" -lt 20 ]; then
-            echo "::error title=La ZAP non ha guardato la copia::nginx della copia ha servito solo ${VISTE:-0} pagine con 200: la scansione non ha guardato il sito."
+          if [ "$VISTE" -lt 20 ]; then
+            echo "::error title=La ZAP non ha guardato la copia::nginx della copia ha servito solo $VISTE pagine con 200: la scansione non ha guardato il sito."
             exit 1
           fi
           # /host.html e' riservato (302 a /entra-host): la ZAP non segue il rinvio, e le pagine

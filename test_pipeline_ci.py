@@ -1322,10 +1322,8 @@ class TestLoZapPuoDiventareRossoDavvero(unittest.TestCase):
             run, r'-v\s+"?\$RUNNER_TEMP/zap:/zap/wrk/?:rw"?',
             "la cartella delle regole va montata su /zap/wrk in SCRITTURA: zap-baseline.py ci "
             "copia il suo zap.yaml e, se non puo', il giro si rompe")
-        self.assertNotIn("|| true", run,
-                         "`|| true` sul passo dello zap lo renderebbe verde anche su un FAIL")
-        self.assertFalse(passi[i].get("continue-on-error") or self.job.get("continue-on-error"),
-                         "`continue-on-error` sullo zap nasconderebbe il rosso")
+        # `|| true` e `continue-on-error` li guarda, su TUTTI i passi del job,
+        # TestLaZapGuardaLaCopiaDelSitoDentroLaCI.test_gira_a_OGNI_giro_e_DECIDE
         checkout = [k for k, p in enumerate(passi)
                     if str(p.get("uses", "")).startswith("actions/checkout@")]
         self.assertTrue(checkout and checkout[0] < i,
@@ -1765,13 +1763,86 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
                         "PREMESSA MANCANTE, controllo NON ESEGUITO: in ci.yml non c'e' il job "
                         "`zap-copia`, cioe' la ZAP sulla copia del sito accesa dentro la CI")
         self.job = self.doc["jobs"][self.JOB]
-        self.passi = self.job.get("steps", [])
+        self.passi = _passi(self.job)
         lancia = [i for i, p in enumerate(self.passi) if "zap-baseline.py" in str(p.get("run", ""))]
         self.assertEqual(len(lancia), 1, "PREMESSA MANCANTE: nel job `zap-copia` serve UN passo "
                                          "che lancia zap-baseline.py; trovati %d" % len(lancia))
         self.i_zap = lancia[0]
         self.run_zap = str(self.passi[self.i_zap].get("run", ""))
-        self.prima = "\n".join(str(p.get("run", "")) for p in self.passi[:self.i_zap])
+        self.prima = "\n".join(_run_dei_passi({"steps": self.passi[:self.i_zap]}))
+        self.riga_docker = self._una_riga("docker run")
+        self.riga_zap = self._una_riga("zap-baseline.py")
+        self.dopo = self.run_zap.split("zap-baseline.py", 1)[1]
+
+    def _una_riga(self, pezzo):
+        """L'UNICA riga del passo della ZAP che contiene `pezzo`."""
+        righe = [r for r in self.run_zap.splitlines() if pezzo in r]
+        self.assertEqual(len(righe), 1, "PREMESSA MANCANTE: nel passo della ZAP serve UNA riga con "
+                                        "%r; trovate %d" % (pezzo, len(righe)))
+        return righe[0]
+
+    def _esegui(self, righe, finti):
+        """Esegue le righe VERE del workflow coi comandi esterni finti, sotto `set -eu` come il
+        `bash -e` di GitHub. Ogni comando finto scrive il suo nome in `chiamate`. Torna
+        (processo, elenco delle chiamate)."""
+        sh = TestLaSentinellaEsterna._shell_posix(self)
+        self.assertIsNotNone(sh, "nessuna shell POSIX trovata, nemmeno quella di Git: e' un guasto "
+                                 "dell'ambiente da riparare, non un collaudo da saltare")
+        d = tempfile.mkdtemp()
+        try:
+            programma = "set -eu\n: > chiamate\nsleep(){ echo sleep >> chiamate; }\n" + finti + righe + "\n"
+            p = subprocess.run([sh, "-s"], input=programma, cwd=d, capture_output=True, text=True,  # nosec B603 - righe ESTRATTE dal nostro workflow, comandi esterni finti  # noqa: S603
+                               encoding="utf-8", errors="replace")
+            with io.open(os.path.join(d, "chiamate"), encoding="utf-8") as f:
+                chiamate = f.read().split()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        return p, chiamate
+
+    def _aspetta_l_app(self, stato, salute):
+        """L'attesa VERA dell'app della copia, con un `docker inspect` finto che risponde come quello
+        vero a quello che gli si chiede: `salute` a chi legge solo la salute, `stato salute` a chi
+        legge tutti e due. Dal terzo sguardo in poi la risposta e' `stato`/`salute`; prima l'app
+        sta partendo. Torna (processo, quante pause)."""
+        m = re.search(r'(?ms)^STATO=""\n.*?^if \[ "\$STATO" != .*?^fi$', self.prima)
+        self.assertTrue(m, "PREMESSA MANCANTE, controllo NON ESEGUITO: non trovo l'attesa dell'app "
+                           "della copia (da `STATO=\"\"` al suo `if`)")
+        finti = ("docker(){ echo docker >> chiamate; s=running; h=starting; "
+                 "if [ \"$(grep -c docker chiamate)\" -gt 2 ]; then s=%s; h=%s; fi; "
+                 "case \"$*\" in *'{{.State.Status}} {{.State.Health.Status}}'*) echo \"$s $h\";; "
+                 "*'{{.State.Health.Status}}'*) echo \"$h\";; *) return 9;; esac; }\n" % (stato, salute))
+        p, chiamate = self._esegui(m.group(0), finti)
+        return p, chiamate.count("sleep")
+
+    def test_se_l_app_della_copia_MUORE_il_job_lo_dice_SUBITO(self):
+        """/simplify del 19/12: con l'app spenta o malata si aspettavano comunque 60 giri (due
+        minuti), perche' si leggeva solo la salute e si usciva solo su `healthy`. Il job `immagine`
+        esce subito: qui lo stesso, eseguendo le righe vere."""
+        p, pause = self._aspetta_l_app("running", "healthy")
+        self.assertEqual((p.returncode, pause), (0, 2), "app sana: %s %s" % (p.stdout, p.stderr))
+        for stato, salute in (("exited", "unhealthy"), ("exited", "starting"), ("running", "unhealthy")):
+            p, pause = self._aspetta_l_app(stato, salute)
+            self.assertEqual((p.returncode, pause), (1, 2), "app %s/%s: il job deve essere rosso "
+                             "SUBITO, non dopo tutta l'attesa: %s" % (stato, salute, p.stdout))
+            self.assertRegex(p.stdout, r"(?m)^::error [^\n]*%s %s" % (stato, salute),
+                             "il rosso deve dire in che stato era l'app")
+        p, pause = self._aspetta_l_app("running", "starting")
+        self.assertEqual((p.returncode, pause), (1, 60), "un'app che non diventa mai sana e' un rosso")
+
+    def test_l_app_della_copia_parte_con_LE_STESSE_variabili_del_job_immagine(self):
+        """/simplify del 19/12: le variabili `-e` sono copiate a mano in due job. Se uno cambia e
+        l'altro no, la ZAP guarda un'app diversa da quella provata dal job `immagine`."""
+        def variabili(nome_job):
+            comandi = [r for run in _run_dei_passi(self.doc["jobs"][nome_job])
+                       for r in re.sub(r"\\\n\s*", " ", run).splitlines()
+                       if "docker run " in r and "casavip-app:ci" in r]
+            self.assertEqual(len(comandi), 1, "PREMESSA MANCANTE: nel job `%s` serve UN `docker run` "
+                             "di casavip-app:ci; trovati %d" % (nome_job, len(comandi)))
+            trovate = sorted(re.findall(r" -e +(\S+)", comandi[0]))
+            self.assertTrue(trovate, "PREMESSA MANCANTE: nessuna variabile `-e` nel job `%s`" % nome_job)
+            return trovate
+        self.assertEqual(variabili(self.JOB), variabili("immagine"),
+                         "l'app della copia e quella del job `immagine` partono con variabili diverse")
 
     def test_gira_a_OGNI_giro_e_DECIDE(self):
         """Niente `if` (gira su push, PR, programmato e a mano), niente `continue-on-error`, e sta
@@ -1781,9 +1852,9 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
         self.assertFalse(self.job.get("continue-on-error"))
         self.assertIn(self.JOB, self.doc["jobs"][GATE]["needs"],
                       "la ZAP sulla copia decide: deve stare nei needs del gate")
-        for p in self.passi:
-            if str(p.get("if", "")).startswith("always()"):
-                continue                       # solo diagnosi e pulizia, dichiarate
+        for i, p in enumerate(self.passi):
+            if i > self.i_zap and str(p.get("if", "")).startswith("always()"):
+                continue                       # solo diagnosi e pulizia, dichiarate, DOPO la ZAP
             self.assertFalse(p.get("continue-on-error"), "passo %r: `continue-on-error` "
                              "renderebbe verde un rosso" % p.get("name"))
             self.assertNotIn("|| true", str(p.get("run", "")), "passo %r: `|| true` nasconde il "
@@ -1822,14 +1893,13 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
         rete = rete[0]
         self.assertRegex(self.prima, r"--network %s[^\n]*--network-alias bookinvip\.com" % re.escape(rete),
                          "nginx della copia deve rispondere al nome del sito dentro la rete %s" % rete)
-        riga = [r for r in self.run_zap.splitlines() if "docker run" in r]
-        self.assertTrue(riga and "--network %s " % rete in riga[0] + " ",
-                        "la ZAP deve girare DENTRO la rete della copia: %r" % riga)
+        self.assertIn("--network %s " % rete, self.riga_docker + " ",
+                      "la ZAP deve girare DENTRO la rete della copia")
         # silent-failure-hunter, 19/12: se nginx della copia muore, il suo alias sparisce e il DNS
         # di Docker gira il nome al DNS pubblico, cioe' al sito VERO. Col nome legato
         # all'indirizzo interno di nginx la ZAP non puo' uscire: se nginx manca, non arriva (rosso).
         for nome in ("bookinvip.com", "www.bookinvip.com"):
-            self.assertIn("--add-host %s:$IP_NGINX" % nome, riga[0],
+            self.assertIn("--add-host %s:$IP_NGINX" % nome, self.riga_docker,
                           "la ZAP deve avere %s legato all'indirizzo interno di nginx" % nome)
         self.assertRegex(self.run_zap, r"IP_NGINX=\"\$\(docker inspect [^\n]*copia_nginx\)\"",
                          "l'indirizzo interno di nginx si legge da docker inspect")
@@ -1837,20 +1907,19 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
     def test_la_ZAP_della_copia_ha_versione_e_impronta_FISSATE(self):
         """/code-review del 19/12: con l'etichetta mobile `:stable` una nuova ZAP cambierebbe il
         verdetto del gate senza nessuna modifica nostra. Versione e impronta, come nginx."""
-        riga = [r for r in self.run_zap.splitlines() if "docker run" in r][0]
-        self.assertRegex(riga, r"ghcr\.io/zaproxy/zaproxy:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}( |$)",
-                         "la ZAP del gate va fissata a versione e impronta: %r" % riga)
+        self.assertRegex(self.riga_docker,
+                         r"ghcr\.io/zaproxy/zaproxy:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}( |$)",
+                         "la ZAP del gate va fissata a versione e impronta")
 
     def test_dopo_la_ZAP_si_conta_quante_pagine_ha_VISTO_nella_copia(self):
         """silent-failure-hunter, 19/12: senza contare, una scansione che ha visto poche pagine
         (o nessuna) passerebbe verde. Le risposte 200 nei registri di nginx della copia sono la
         misura che la ZAP ha guardato la copia, e non altro."""
-        dopo = self.run_zap.split("zap-baseline.py", 1)[1]
-        self.assertIn("docker logs copia_nginx", dopo)
-        self.assertRegex(dopo, r"-lt [0-9]+", "serve una soglia minima di pagine viste")
-        self.assertRegex(dopo, r"(?m)^\s*exit 1\s*$", "sotto la soglia il job e' rosso")
-        self.assertIn("-t https://bookinvip.com ", self.run_zap + " ")
-        tutto = "\n".join(str(p.get("run", "")) for p in self.passi)
+        self.assertIn("docker logs copia_nginx", self.dopo)
+        self.assertRegex(self.dopo, r"-lt [0-9]+", "serve una soglia minima di pagine viste")
+        self.assertRegex(self.dopo, r"(?m)^\s*exit 1\s*$", "sotto la soglia il job e' rosso")
+        self.assertIn("-t https://bookinvip.com ", self.riga_zap)
+        tutto = "\n".join(_run_dei_passi(self.job))
         self.assertNotIn("api.ipify.org", tutto, "la copia non ha niente a che fare con la rete esterna")
         for r in tutto.splitlines():
             if "curl" in r and "bookinvip.com" in r:
@@ -1872,7 +1941,7 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
             velocita = re.findall(r"limit_req_zone [^;]*zone=casavip:[^;]*rate=([0-9]+)r/s;", f.read())
         self.assertEqual(len(velocita), 1, "PREMESSA MANCANTE, controllo NON ESEGUITO: in "
                          "deploy/nginx.casavip.ssl.conf serve UNA `limit_req_zone` casavip in r/s")
-        riga = [r for r in self.run_zap.splitlines() if "zap-baseline.py" in r][0]
+        riga, dopo = self.riga_zap, self.dopo
         chiave = r"network\.ratelimit\.rules\.rule\(0\)\."
         self.assertRegex(riga, chiave + r"description=[A-Za-z0-9_-]+( |\")",
                          "la regola di Rate Limit della ZAP vuole una descrizione (senza, ZAP la "
@@ -1886,7 +1955,6 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
         self.assertLess(int(al_secondo[0][0]), int(velocita[0]),
                         "la ZAP deve andare PIU' PIANO del limite di nginx (%s al secondo), "
                         "altrimenti vede le pagine d'errore al posto del sito" % velocita[0])
-        dopo = self.run_zap.split("zap-baseline.py", 1)[1]
         self.assertRegex(dopo, r'FERMATE="\$\(docker logs copia_nginx 2>&1 \| grep -c [\'"]limiting requests[\'"]\)"',
                          "dopo la ZAP si contano le richieste fermate dal limite nel registro "
                          "d'ERRORE di nginx (va sull'uscita 2 del contenitore)")
@@ -1940,10 +2008,46 @@ class TestLaZapGuardaLaCopiaDelSitoDentroLaCI(unittest.TestCase):
         self.assertRegex(self.prima, r'if IMG_NGINX="\$\(grep ', "un compose senza l'immagine deve "
                          "arrivare al messaggio d'errore, non chiudere il passo in silenzio")
 
+    def _bussa_alla_copia(self, rete, codice="200", corpo='{"status": "ok"}',
+                          intestazioni="Strict-Transport-Security: max-age=1"):
+        """Il passo VERO «La copia risponde ATTRAVERSO nginx» con una `curl` finta, che scrive i file
+        dove le dicono `-D` e `-o`. `rete`: a quale tentativo si collega (0 = mai, come curl 7).
+        Torna (processo, quante curl)."""
+        passi = [r for r in _run_dei_passi(self.job) if "Strict-Transport-Security" in r]
+        self.assertEqual(len(passi), 1, "PREMESSA MANCANTE, controllo NON ESEGUITO: serve UN passo "
+                                        "che prova la copia attraverso nginx; trovati %d" % len(passi))
+        finti = ("curl(){ echo curl >> chiamate; n=\"$(grep -c curl chiamate)\"; "
+                 "if [ %d = 0 ] || [ \"$n\" -lt %d ]; then printf 000; return 7; fi; "
+                 "while [ $# -gt 0 ]; do case \"$1\" in "
+                 "-D) printf '%%s\\n' '%s' > \"$2\"; shift;; "
+                 "-o) if [ \"$2\" != /dev/null ]; then printf '%%s' '%s' > \"$2\"; fi; shift;; "
+                 "esac; shift; done; printf '%%s' %s; }\n" % (rete, rete, intestazioni, corpo, codice))
+        p, chiamate = self._esegui(passi[0], finti)
+        return p, chiamate.count("curl")
+
+    def test_la_prova_della_copia_giudica_LA_RISPOSTA_che_ha_aspettato(self):
+        """/simplify del 19/12: un ciclo di `curl` aspettava la copia buttando la risposta, e una
+        SECONDA richiesta la giudicava: due richieste, e il giudizio su un'altra risposta. Una
+        sola: quella che arriva e' quella che si giudica. Eseguite le righe vere."""
+        p, n = self._bussa_alla_copia(rete=1)
+        self.assertEqual((p.returncode, n), (0, 1), "copia sana: una richiesta sola. %s %s"
+                         % (p.stdout, p.stderr))
+        p, n = self._bussa_alla_copia(rete=3)
+        self.assertEqual((p.returncode, n), (0, 3), "copia lenta a partire: si aspetta e si giudica")
+        p, n = self._bussa_alla_copia(rete=0)
+        self.assertEqual((p.returncode, n), (1, 30), "copia mai raggiunta = rosso")
+        self.assertRegex(p.stdout, r"(?m)^::error title=Copia del sito muta::HTTP 000",
+                         "il rosso deve dire che nessuno ha risposto")
+        p, _ = self._bussa_alla_copia(rete=1, codice="502", corpo="<h1>502 Bad Gateway</h1>")
+        self.assertEqual(p.returncode, 1, "nginx acceso con l'app spenta = rosso")
+        self.assertIn("HTTP 502", p.stdout)
+        p, _ = self._bussa_alla_copia(rete=1, intestazioni="Server: altro")
+        self.assertEqual(p.returncode, 1, "senza le intestazioni di nginx = rosso")
+        self.assertIn("::error title=Non risponde nginx::", p.stdout)
+
     def test_la_ZAP_della_copia_puo_diventare_ROSSA(self):
-        riga = [r for r in self.run_zap.splitlines() if "zap-baseline.py" in r][0]
-        self.assertIn("-c regole.tsv", riga)
-        self.assertIn("cp .zap/regole.tsv", self.run_zap)
+        """Che le regole arrivino alla ZAP lo guarda TestLoZapPuoDiventareRossoDavvero; `|| true` e
+        `continue-on-error` li guarda, su tutti i passi, test_gira_a_OGNI_giro_e_DECIDE."""
         self.assertNotRegex(self.run_zap, r"(?m)^\s*if [^\n]*docker run",
                             "dentro un `if` l'uscita della ZAP non farebbe piu' rosso")
         self.assertNotIn("set +e", self.run_zap)
