@@ -1417,7 +1417,8 @@ jobs:
           { echo "pagine di partenza della ZAP"
             for F in deploy/*.html; do
               case "$F" in
-                deploy/admin.html|deploy/bunker.html|deploy/host.html) ;;  # riservate: rinviano a /entra-*
+                # riservate (`_PAGINE_GATED` in fase83_server.py): rinviano a /entra-*
+                deploy/admin.html|deploy/bunker.html|deploy/host.html|deploy/guida-operativa.html|deploy/kit-marketing.html) ;;
                 *) echo "https://bookinvip.com/${F#deploy/}" ;;
               esac
             done

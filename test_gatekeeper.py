@@ -1,7 +1,8 @@
 """Collaudo GATEKEEPER server-side (zero information leakage).
 
 Invariante centrale: NESSUN byte della struttura di una pagina riservata
-(/admin.html, /bunker.html, /host.html) viene spedito a chi non ha una sessione valida.
+(/admin.html, /bunker.html, /host.html e le due interne, /guida-operativa.html e
+/kit-marketing.html) viene spedito a chi non ha una sessione valida.
 Chi non è autenticato riceve 302 verso il login del ruolo (form soltanto, zero dashboard).
 Con sessione valida la pagina è servita ma marcata no-store (dopo il logout non riappare).
 L'auth dell'API (header token) resta invariata; il cookie è HttpOnly + Secure + SameSite=Lax.
@@ -94,6 +95,47 @@ class TestGatekeeper(unittest.TestCase):
             # nessun frammento di dashboard nel corpo del redirect
             self.assertNotIn("adminkey", body)
             self.assertNotIn("/api/admin/rimborso", body)
+
+    # ── 1b) le due pagine INTERNE stanno dietro l'ingresso admin (20/12) ───────
+    # Le apriva chiunque ne conoscesse l'indirizzo. Aggiungerle a `_PAGINE_GATED` non bastava:
+    # `do_GET` teneva un SECONDO elenco scritto a mano, e chi non c'era usciva da `_statico`.
+    # Accanto a ogni pagina, un testo che sta SOLO dentro: la prova 1c ne verifica la presenza.
+    INTERNE = (("/guida-operativa.html", "controvers"), ("/kit-marketing.html", "Kit marketing"))
+
+    def _biglietto(self, strada, nome, testa=None, corpo=None):
+        _st, _hd, _body, cookies = self.req("POST", strada, testa, corpo)
+        sc = next((c for c in cookies if c.startswith(nome + "=")), "")
+        self.assertTrue(sc, "PREMESSA MANCANTE: %s non ha dato il biglietto %s" % (strada, nome))
+        return sc.split(";", 1)[0]
+
+    def test_pagine_interne_senza_ingresso_rinviano_e_non_spediscono_niente(self):
+        for pagina, _testo in self.INTERNE:
+            for metodo, path in (("GET", pagina), ("HEAD", pagina), ("GET", pagina + "?lang=en"),
+                                 ("GET", "/x" + pagina),
+                                 ("GET", pagina.upper().replace(".HTML", ".html"))):
+                with self.subTest(metodo=metodo, path=path):
+                    st, hd, body, _ = self.req(metodo, path)
+                    self.assertEqual((st, hd.get("location"), body), (302, "/entra-admin", ""))
+                    self.assertIn("no-store", hd.get("cache-control", ""))
+
+    # ── 1c) con l'ingresso admin si aprono, e non restano in memoria ───────────
+    def test_pagine_interne_con_ingresso_admin_si_aprono(self):
+        biglietto = self._biglietto("/api/admin/login", "bv_admin", {"X-Admin-Key": "ak"})
+        for pagina, testo in self.INTERNE:
+            with self.subTest(pagina=pagina):
+                st, hd, body, _ = self.req("GET", pagina, {"Cookie": biglietto})
+                self.assertEqual(st, 200)
+                self.assertIn(testo, body)
+                self.assertIn("no-store", hd.get("cache-control", ""))
+
+    # ── 1d) il biglietto dell'host non apre le pagine dell'admin ───────────────
+    def test_pagine_interne_il_biglietto_dell_host_non_basta(self):
+        biglietto = self._biglietto("/api/host/login", "bv_host", None,
+                                    '{"email":"gate@x.it","password":"password12"}')
+        for pagina, _testo in self.INTERNE:
+            with self.subTest(pagina=pagina):
+                st, hd, body, _ = self.req("GET", pagina, {"Cookie": biglietto})
+                self.assertEqual((st, hd.get("location"), body), (302, "/entra-admin", ""))
 
     # ── 2) la pagina di login è pubblica ma contiene SOLO il form ──────────────
     def test_pagina_login_pubblica_senza_dashboard(self):
@@ -353,7 +395,8 @@ class TestIlSitoServeSoloIlSito(unittest.TestCase):
             self.assertEqual(self._get(percorso)[0], 404, percorso)
 
     def test_LE_PAGINE_E_I_FILE_CHE_CHIAMANO_ESCONO_ANCORA(self):
-        riservate = {"admin.html", "bunker.html", "host.html"}
+        riservate = {"admin.html", "bunker.html", "host.html",
+                     "guida-operativa.html", "kit-marketing.html"}
         sito = sorted(n for n in os.listdir(self.sito)
                       if os.path.splitext(n)[1].lower() in self.WEB)
         chiamati = set()

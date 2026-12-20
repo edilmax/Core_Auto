@@ -17249,7 +17249,8 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
                 self.wfile.write(dati)
 
         # basename -> livello richiesto per le pagine RISERVATE (gatekeeper server-side)
-        _PAGINE_GATED = {"admin.html": "admin", "bunker.html": "bunker", "host.html": "host"}
+        _PAGINE_GATED = {"admin.html": "admin", "bunker.html": "bunker", "host.html": "host",
+                         "guida-operativa.html": "admin", "kit-marketing.html": "admin"}
 
         def _servi_gated(self, path):
             """GATEKEEPER: serve una pagina riservata SOLO con cookie di sessione valido.
@@ -17620,7 +17621,7 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
                 # PAGINE POST-PAGAMENTO Stripe (STRIPE_SUCCESS_URL/CANCEL_URL): senza estensione,
                 # servono i .html. Erano un 404 -> l'ospite DOPO il pagamento vedeva pagina morta.
                 self._statico(u.path + ".html")
-            elif os.path.basename(u.path).lower() in ("admin.html", "bunker.html", "host.html"):
+            elif os.path.basename(u.path).lower() in self._PAGINE_GATED:
                 self._servi_gated(u.path)            # GATEKEEPER server-side (cookie o 302 login)
             else:
                 self._statico(u.path)

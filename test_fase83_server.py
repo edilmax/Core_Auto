@@ -2009,6 +2009,19 @@ class TestAprireIlLinkNonDecideNiente(unittest.TestCase):
                                    msg="la pagina dice %s%s, il link vale %.0f ore"
                                        % (n, unita, vita_ore))
 
+    def test_LE_PAGINE_RISERVATE_RINVIANO_E_LE_PUBBLICHE_SI_APRONO(self):
+        """20/12/2026. Il cancello di `do_GET` sulle pagine (`in self._PAGINE_GATED`), nelle due
+        direzioni. Le prove intere stanno in `test_gatekeeper`; questa sta QUI, sul server gia'
+        acceso, perche' il Giudice della mutazione accende questo file: nel giro 50634835210 il
+        cancello rovesciato era sopravvissuto."""
+        for pagina in ("admin", "bunker", "host", "guida-operativa", "kit-marketing"):
+            with self.subTest(pagina=pagina):
+                s, _, corpo = self._http("GET", "/%s.html" % pagina)
+                self.assertEqual((302, ""), (s, corpo))
+        for pagina in ("privacy", "partner"):
+            with self.subTest(pagina=pagina):
+                self.assertEqual(200, self._http("GET", "/%s.html" % pagina)[0])
+
 
 class TestLImportDelleFotoNonPortaIlServerDentroCasa(unittest.TestCase):
     """🏠 Trovato per strada (a) della sessione B: LO STESSO DNS REBINDING DI V3, NELL'IMPORT
