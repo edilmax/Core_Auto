@@ -756,18 +756,44 @@ document.getElementById('btnCampagna').onclick = pubblicaCampagna;
 document.getElementById('btnCarica').onclick = carica;
 document.getElementById('btnBunker').onclick = sbloccaBunker;
 document.getElementById('btnLogout').onclick = async function(){
-  // logout: revoca la sessione Bunker sul server (se attiva) e azzera tutto in locale.
+  // logout: revoca la sessione Bunker sul server (se attiva), cancella il cookie di pagina e, per l'OPERATORE,
+  // annulla il suo biglietto (16/12). Le richieste partono insieme e con keepalive: arrivano anche a scheda chiusa.
   // fetchTempo = wrapper unico (timeout+esito); mai fetch nuda.
-  try{ if(bunkerAttivo()) await fetchTempo(API+'/api/bunker/logout',{method:'POST',headers:bunkerHdr({'X-Admin-Key':key()})}); }catch(_){ console.warn('bookinvip-admin',_); }
-  // cancella il cookie di pagina e, per l'OPERATORE, annulla il suo biglietto sul server (16/12).
-  // Se il server non conferma l'annullo, il biglietto NON si butta: resterebbe valido sul server
-  // e l'operatore non potrebbe piu' riprovare. Si avvisa e si resta qui.
-  let esitoEsci = 0;
-  try{ const r = await fetchTempo(API+'/api/gate/logout',{method:'POST',headers:opTok()?{'X-Admin-Op':opTok()}:{}}); esitoEsci = r.status; }catch(_){ console.warn('bookinvip-admin',_); }
-  if(opTok() && esitoEsci!==200){ document.getElementById('msg').textContent = T('esci_non_annullato'); return; }
-  try{ localStorage.removeItem('bookinvip_admin_key'); localStorage.removeItem(OPK); }catch(_){ console.warn('bookinvip-admin',_); }
-  bunkerPulisci(); document.getElementById('adminkey').value=''; location.reload();
+  const op=opTok(), sess=bunkerAttivo() && [bunkerSess(), bunkerExp()], campo=document.getElementById('adminkey').value;
+  const chiudi=(u,h,ok)=>fetchTempo(API+u,{method:'POST',headers:h,keepalive:true}).then(ok).catch(e=>{ console.warn('bookinvip-admin',e); return false; });
+  const uscite=[chiudi('/api/gate/logout', op?{'X-Admin-Op':op}:{}, r=>r.status===200)];
+  // la sessione del bunker e' chiusa solo se il server dice «revocata», come nel bunker
+  if(sess) uscite.push(chiudi('/api/bunker/logout', bunkerHdr({'X-Admin-Key':key()}), async r=>r.ok && (await r.json()).revocata===true));
+  // prima si chiude qui: col server lento pannello e chiave restavano in vista
+  document.body.style.display='none'; dimenticaChiavi();
+  const [esciOk, bunkerOk=true]=await Promise.all(uscite);
+  // Se il server non conferma l'annullo, biglietto e sessione del bunker NON si buttano: resterebbero validi sul
+  // server e non si potrebbe piu' riprovare. Si avvisa e si resta qui, con la chiave: senza, il pannello non va.
+  if((op && !esciOk) || !bunkerOk){
+    try{
+      if(campo) localStorage.setItem(LS, campo);
+      if(!bunkerOk){ sessionStorage.setItem('bv_bunker_sess', sess[0]); sessionStorage.setItem('bv_bunker_exp', sess[1]); }
+    }catch(_){ console.warn('bookinvip-admin',_); }
+    document.getElementById('adminkey').value = campo;
+    document.body.style.display=''; document.getElementById('msg').textContent = T('esci_non_annullato'); return;
+  }
+  try{ localStorage.removeItem(OPK); }catch(_){ console.warn('bookinvip-admin',_); }
+  // il bunker aperto in questo browser esce anche lui, ma solo a uscita riuscita: uscendo toglie la chiave dalla
+  // memoria del browser, e se lo facesse dopo che qui e' stata rimessa per riprovare, questa scheda la perderebbe
+  if(CANALE_ESCI) CANALE_ESCI.postMessage('esci');
+  location.reload();
 };
+function chiudiQui(){ bunkerPulisci(); ['adminkey','bunkerpw'].forEach(id=>BV.svuotaChiave(document.getElementById(id))); }
+function dimenticaChiavi(){
+  try{ localStorage.removeItem(LS); }catch(_){ console.warn('bookinvip-admin',_); }
+  chiudiQui();
+}
+// «Esci» premuto in un'altra scheda (bunker o admin), o un ingresso nuovo: questa scheda richiude cio' che ha in
+// pagina e si ricarica. Solo se la chiave e' TOLTA (un campo svuotato per riscriverla vale ''), e senza togliere
+// niente dalla memoria del browser: l'ha gia' fatto chi e' uscito, e chi e' appena entrato ci ha scritto la sua
+window.addEventListener('storage', e=>{ if((e.key===LS || e.key===OPK) && e.newValue===null){ chiudiQui(); location.reload(); } });
+// «Esci» da qui lo dice anche alle schede del bunker (canale fra schede, MDN Broadcast Channel API)
+const CANALE_ESCI = ('BroadcastChannel' in window) ? new BroadcastChannel('bookinvip_admin_esci') : null;
 if(window.BV&&BV.occhielli) BV.occhielli();   // 👁 su ogni input password
 async function cancellaHost(){
   const hid = document.getElementById('del_host').value.trim();

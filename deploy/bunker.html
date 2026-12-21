@@ -49,6 +49,7 @@ button.ghost{background:#222c40;color:var(--txt)}
       <input type="password" id="pw" placeholder="Password super-admin" data-i18n-ph="ph_pw" style="width:240px" aria-label="Password super-admin">
       <button id="btnEntra" data-i18n="btn_entra">🔓 Entra</button>
       <span id="loginStat" class="hint"></span>
+      <button class="ghost nascosto" id="btnRiprovaEsci" data-i18n="btn_esci">Esci</button>
     </div>
   </div>
 
@@ -257,6 +258,9 @@ function hdr(){ return {'X-Admin-Key':$('ak').value,'X-Bunker-Session':SESS}; }
 async function jget(u){ const r=await fetch(u,{headers:hdr()}); let d=null; try{d=await r.json();}catch(_){console.warn("bunker",_);}; return {status:r.status,d}; }
 
 async function entra(){
+  // un «Esci» rimasto a meta': prima si chiude sul server la sessione vecchia, poi si rientra. Rientrando e basta, il
+  // prossimo «Esci» riscriverebbe USCITA e la vecchia resterebbe valida fino alla scadenza
+  if(USCITA && !await riprovaUscita(true)) return;
   const st=$('loginStat');
   if(!$('ak').value||!$('pw').value){ st.textContent=T.js_inserisci; return; }
   st.textContent='…';
@@ -274,7 +278,7 @@ async function entra(){
     else { st.textContent=T.js_errata; }
   }catch(e){ st.textContent=T.err_rete_full; }
 }
-function esci(){ SESS=''; EXP=0; try{sessionStorage.removeItem('bv_bunker_sess');sessionStorage.removeItem('bv_bunker_exp');}catch(_){console.warn('bunker',_);} $('sala').classList.add('nascosto'); $('loginCard').classList.remove('nascosto'); }
+function esci(){ const dentro=!!SESS; SESS=''; EXP=0; try{sessionStorage.removeItem('bv_bunker_sess');sessionStorage.removeItem('bv_bunker_exp');}catch(_){console.warn('bunker',_);} $('sala').classList.add('nascosto'); $('loginCard').classList.remove('nascosto'); if(dentro) ['ak','pw','aaPw'].forEach(id=>BV.svuotaChiave($(id))); }   // gia' fuori (un 403 in ritardo): non si tocca cio' che si riscrive
 function avviaTimer(){ setInterval(()=>{ if(SESS && !attivo()){ esci(); $('loginStat').textContent=T.js_scaduta; } },10000); }
 
 function pill(stato,testo){ return '<span class="pill '+stato+'">'+esc(testo)+'</span>'; }
@@ -317,10 +321,38 @@ async function aggiorna(){
   $('loglist').scrollTop=$('loglist').scrollHeight;
 }
 async function logout(){
-  // LOGOUT SERVER-SIDE: revoca la sessione sul server (non solo lato browser)
-  try{ if(SESS) await fetch('/api/bunker/logout',{method:'POST',headers:hdr()}); }catch(_){console.warn("bunker",_);}
-  try{ await fetch('/api/gate/logout',{method:'POST'}); }catch(_){console.warn("bunker",_);}   // cancella il cookie di pagina
-  esci(); $('loginStat').textContent=T.js_uscito;
+  // LOGOUT SERVER-SIDE: revoca la sessione sul server e cancella i cookie di pagina. Le due richieste partono
+  // insieme e con keepalive: arrivano anche se si chiude subito la scheda
+  // L'ingresso admin salva qui la chiave o il biglietto di un operatore: si chiude anche quello. Il biglietto si
+  // butta solo quando il server l'ha annullato, come fa il pannello admin
+  let op='';
+  try{ op=localStorage.getItem('bookinvip_admin_op')||''; localStorage.removeItem('bookinvip_admin_key'); }catch(_){console.warn("bunker",_);}
+  USCITA={h:Object.assign(hdr(),{'X-Admin-Op':op}), op};
+  if(CANALE_ESCI) CANALE_ESCI.postMessage('esci');   // le altre schede del bunker escono anche loro
+  esci();   // prima si chiude qui: col server lento sala e chiave restavano in vista
+  await riprovaUscita();
+}
+// «Esci» da un'altra scheda del bunker o dal pannello admin (canale fra schede, MDN Broadcast Channel API): anche
+// questa esce, se e' dentro, e annulla sul server la SUA sessione
+const CANALE_ESCI = ('BroadcastChannel' in window) ? new BroadcastChannel('bookinvip_admin_esci') : null;
+if(CANALE_ESCI) CANALE_ESCI.onmessage = ()=>{ if(SESS) logout(); };
+// Se il server non conferma, la sala e' gia' chiusa e il suo «Esci» non si vede piu': si riprova dalla schermata
+// d'ingresso, con le STESSE richieste, finche' la sessione e il biglietto non sono annullati davvero
+let USCITA=null;
+async function riprovaUscita(rientra){   // true da entra(): a uscita riuscita si entra (il clic passa l'evento, non true)
+  const {h,op}=USCITA, st=$('loginStat'), chiudi=u=>BV.fetchTempo(u,{method:'POST',headers:h,keepalive:true});
+  let err;
+  $('loginCard').inert=true; $('btnRiprovaEsci').classList.add('nascosto'); st.textContent='…';   // a uscita in corso non si rientra: le risposte toglierebbero il permesso nuovo
+  try{
+    const [r,g]=await Promise.all([chiudi('/api/bunker/logout'),chiudi('/api/gate/logout')]);
+    if(op && g.ok) localStorage.removeItem('bookinvip_admin_op');
+    if(r.ok && g.ok && (await r.json()).revocata){
+      if(rientra===true){ USCITA=null; $('loginCard').inert=false; return true; }
+      st.textContent=T.js_uscito; location.replace('/entra-bunker'); return; }   // pagina nuova: i dati caricati non restano nascosti qui
+    err=r.ok&&g.ok ? 'risposta_non_valida' : 'errore_server_'+(r.ok?g:r).status;
+  }catch(e){ console.warn('bunker',e); err=BV.codRete(e); }
+  $('loginCard').inert=false; $('btnRiprovaEsci').classList.remove('nascosto'); st.textContent='❌ '+BV.fraseErrore(err,LANG);
+  return false;
 }
 async function scaricaEstratto(){
   const st=$('estrStat'); if(!attivo()){ esci(); return; } st.textContent=T.js_scarico_stream;
@@ -704,7 +736,7 @@ async function aaPost(body){
   }catch(e){ st.textContent='❌ '+BV.fraseErrore(BV.codRete(e), LANG); }
   aaLista();
 }
-async function aaCrea(){ await aaPost({azione:'crea',email:$('aaEmail').value,password:$('aaPw').value,ruolo:$('aaRuolo').value}); $('aaPw').value=''; }
+async function aaCrea(){ await aaPost({azione:'crea',email:$('aaEmail').value,password:$('aaPw').value,ruolo:$('aaRuolo').value}); BV.svuotaChiave($('aaPw')); }
 async function aaAzione(azione,email){ await aaPost({azione,email}); }
 $('btnAaCrea').onclick=aaCrea;
 $('btnAaLista').onclick=aaLista;
@@ -723,6 +755,7 @@ $('btnEstratto').onclick=scaricaEstratto;
 $('btnConf').onclick=conformita;
 $('btnDac7').onclick=scaricaDac7;
 $('btnEsci').onclick=logout;
+$('btnRiprovaEsci').onclick=riprovaUscita;
 if(!$('dacAnno').value) $('dacAnno').value=(new Date().getFullYear()-1);
 $('pw').addEventListener('keydown',e=>{ if(e.key==='Enter') entra(); });
 BV.occhielli();   // 👁 mostra/nascondi su ogni input password

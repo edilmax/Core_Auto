@@ -169,7 +169,7 @@ class TestLaSessioneBlindata(unittest.TestCase):
     def test_il_logout_revoca_subito_e_solo_quella_sessione(self):
         b, oro = _bunker()
         t1 = b.crea_sessione("1.2.3.4")
-        oro.avanza(1)                            # nonce diverso: dipende da ip|ora
+        oro.avanza(1)                            # un secondo dopo; nello stesso secondo: test qui sotto
         t2 = b.crea_sessione("1.2.3.4")
         self.assertNotEqual(t1, t2)
         self.assertTrue(b.revoca(t1))
@@ -179,6 +179,18 @@ class TestLaSessioneBlindata(unittest.TestCase):
         self.assertFalse(b.revoca(None))
         self.assertFalse(b.revoca(FirmaQuote(b"S" * 32).codifica({"k": "bunker", "exp": 1})),
                          "senza nonce non c'e' niente da revocare")
+
+    def test_due_ingressi_nello_stesso_secondo_sono_due_sessioni(self):
+        """Il codice della sessione era indirizzo + secondo (visto il 21/12): due dispositivi sulla
+        stessa rete che entrano nello stesso secondo ricevevano la STESSA sessione, e l'«Esci» di
+        uno chiudeva l'altro (la sua sala si richiudeva senza un perche'). OWASP Session
+        Management Cheat Sheet: ogni sessione unica, da un generatore casuale sicuro."""
+        b, oro = _bunker()
+        t1 = b.crea_sessione("1.2.3.4")
+        t2 = b.crea_sessione("1.2.3.4")              # stesso indirizzo, stesso secondo
+        self.assertNotEqual(t1, t2, "due ingressi hanno ricevuto la stessa sessione")
+        self.assertTrue(b.revoca(t1))
+        self.assertTrue(b.valida_sessione(t2, "1.2.3.4")["ok"], "l'«Esci» di uno chiude anche l'altro")
 
     def test_la_denylist_si_pulisce_dei_revocati_scaduti(self):
         b, oro = _bunker()
