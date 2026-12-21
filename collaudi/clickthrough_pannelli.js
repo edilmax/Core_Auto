@@ -145,12 +145,286 @@ async function provaMessaggiDeiPulsanti(browser) {
   return difetti;
 }
 
+// L'OCCHIETTO SI VEDE (20/12, trovato in foto). 👁 e' un segno che prende il colore del testo, e nei
+// bottoni il testo e' bianco (scuro nel bunker): sullo sfondo della pagina spariva. Si misura il
+// contrasto del segno con lo sfondo che ha DIETRO, coperto e scoperto: 3 a 1 e' il minimo per un
+// comando (WCAG 2.2, 1.4.11). Il conto e' sui colori calcolati dal browser, non sul nome dello stile.
+async function provaOcchietti(browser) {
+  const difetti = [];
+  for (const ruolo of RUOLI) {
+    const ctx = await browser.newContext({ viewport: VIEWPORTS.PC });
+    const page = await ctx.newPage();
+    await page.goto(BASE + ruolo.entra, { waitUntil: 'networkidle', timeout: 20000 });
+    for (const [sel, val] of Object.entries(ruolo.fill)) await page.fill(sel, val);
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle', timeout: 20000 }).catch(() => {}), page.click('#go')]);
+    await page.waitForTimeout(800);
+    difetti.push(...(await page.evaluate(() => {
+      const rgba = s => { const n = (s.match(/[\d.]+/g) || []).map(Number); return [n[0], n[1], n[2], n.length > 3 ? n[3] : 1]; };
+      const sopra = (c, f, a) => [0, 1, 2].map(i => c[i] * a + f[i] * (1 - a));
+      const luce = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const contrasto = b => {
+        const catena = []; for (let e = b; e; e = e.parentElement) catena.unshift(e);
+        let fondo = [255, 255, 255], opaco = 1;
+        for (const e of catena) { const s = getComputedStyle(e), c = rgba(s.backgroundColor); if (s.backgroundImage !== 'none') return -1; opaco *= Number(s.opacity); fondo = sopra(c, fondo, c[3] * opaco); }
+        const t = rgba(getComputedStyle(b).color), l = [luce(sopra(t, fondo, t[3] * opaco)), luce(fondo)].sort((x, y) => y - x);
+        return (l[0] + 0.05) / (l[1] + 0.05);
+      };
+      const campi = [...document.querySelectorAll('input[type="password"]')], rotti = [];
+      if (!campi.length) return ['nessun campo chiave trovato (NON ESEGUITA)'];
+      for (const c of campi) {
+        const b = c.nextElementSibling;
+        if (!b || b.tagName !== 'BUTTON' || !c.dataset.occhio) { rotti.push(`#${c.id}: senza occhietto`); continue; }
+        for (const atteso of ['password', 'text']) {
+          const k = contrasto(b);
+          if (c.type !== atteso) rotti.push(`#${c.id}: il campo e' «${c.type}», atteso «${atteso}»`);
+          if (k < 3) rotti.push(`#${c.id}: occhietto ${b.textContent} poco visibile col campo «${atteso}», contrasto ${k.toFixed(2)} (minimo 3)`);
+          b.click();
+        }
+        if (c.type !== 'password') rotti.push(`#${c.id}: il secondo clic non copre di nuovo la chiave`);
+      }
+      return rotti;
+    })).map(d => `${ruolo.nome} ${d}`));
+    await ctx.close();
+  }
+  return difetti;
+}
+
+// LA CHIAVE NON RESTA SCRITTA (20/12, trovata dalla revisione dell'occhietto). Usciti dal pannello, il modulo
+// d'ingresso tornava con la chiave ancora dentro: chi si sedeva dopo la leggeva con un clic. Si entra dal modulo
+// DELLA PAGINA con la chiave scoperta, si esce col pulsante, e ogni campo dev'essere vuoto e coperto. E l'occhietto
+// sta ACCANTO al campo: nell'host era una striscia sotto, larga quanto lui, e un clic nel vuoto scopriva la chiave.
+async function provaChiaveDopoEsci(browser) {
+  const difetti = [];
+  const ferma = async (p, rotta, poi = r => r.continue()) => { let via; const attesa = new Promise(r => { via = r; }); await p.route(rotta, async r => { await attesa; await poi(r); }); return via; };
+  const risponde = (status, corpo) => r => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(corpo) });
+  const giri = {
+    async HOST(p, scopri, pulito) {
+      const entra = async (email, pw) => { await p.fill('#au_email', email); if (pw) await p.fill('#au_pw', pw); await p.click('#btnLogin'); await p.waitForSelector('#btnLogout', { state: 'visible', timeout: 8000 }); };
+      const iban = async (atteso, altrimenti) => { await p.waitForFunction(v => document.getElementById('fx_iban').value === v, atteso, { timeout: 4000 }).catch(() => { throw new Error(altrimenti); }); };
+      const scade = async () => { await p.route('**/api/host/alloggi', risponde(401, { errore: 'token_scaduto' })); await p.evaluate(() => verificaSessione()); await p.waitForSelector('#au_pw', { state: 'visible', timeout: 8000 }); await p.unroute('**/api/host/alloggi'); };
+      let fiscali = { iban: 'DEL-PRIMO' };
+      await p.route('**/api/host/dac7_stato', r => risponde(200, { ok: true, dati: fiscali })(r));
+      await scopri('au_pw', 'password1'); await scopri('hostkey', 'ChiaveProva1'); await entra('host@visivo.it');
+      for (const id of ['au_pw', 'hostkey']) await pulito(id, 'appena entrati');   // vale anche per la sessione scaduta
+      await iban('DEL-PRIMO', 'PREMESSA MANCANTE: il primo host non vede i suoi dati fiscali');
+      // il server toglie ai bordi solo gli spazi che toglie Python: con un segno invisibile in testa (BOM) l'indirizzo e'
+      // un ALTRO conto, e la pagina non deve prenderlo per lo stesso host (terrebbe i dati del primo)
+      if (await p.evaluate(() => stessoHost('\ufeffhost@visivo.it', 'host@visivo.it'))) difetti.push('HOST un indirizzo che per il server e\' un altro conto (segno invisibile in testa) viene preso per lo stesso host');
+      // sessione scaduta: lo STESSO host rientra e ritrova quello che scriveva, un ALTRO non vede i dati del primo
+      await p.evaluate(() => { document.getElementById('p_titolo').value = 'bozza'; });
+      // l'email scritta con altre maiuscole e' lo STESSO conto: il server la porta in minuscolo (fase88; quarta revisione)
+      await scade(); await entra('Host@Visivo.it', 'password1'); await p.waitForTimeout(800);
+      if (await p.inputValue('#p_titolo') !== 'bozza') difetti.push('HOST la sessione scade e lo stesso host, rientrando, perde quello che scriveva');
+      // un host DAVVERO diverso (prima era lo stesso conto in maiuscolo, e la prova passava solo grazie al difetto)
+      await scade(); fiscali = {}; await entra('riaccetta@visivo.it', 'password1'); await p.waitForTimeout(1500);
+      if (await p.inputValue('#fx_iban') || await p.inputValue('#p_titolo')) difetti.push('HOST a sessione scaduta chi entra dopo vede i dati dell\'host di prima');
+      await scade(); await entra('host@visivo.it', 'password1'); await p.waitForTimeout(1500);   // torna il primo host
+      // un'altra scheda aperta sullo stesso pannello: dopo «Esci» non resta coi dati di prima (seconda revisione del
+      // 20/12: chi entra dopo li salverebbe come suoi, perche' la scheda legge il biglietto nuovo dalla memoria del browser)
+      const b = await p.context().newPage();
+      await b.route('**/api/host/dac7_stato', risponde(200, { ok: true, dati: { iban: 'DELLA-SCHEDA' } }));
+      await b.goto(p.url(), { waitUntil: 'networkidle', timeout: 20000 });
+      await b.waitForFunction(() => document.getElementById('fx_iban').value === 'DELLA-SCHEDA', null, { timeout: 4000 }).catch(() => { throw new Error('PREMESSA MANCANTE: la seconda scheda non vede i dati fiscali'); });
+      await p.bringToFront();
+      // la sessione scade nell'altra scheda e lo stesso host rientra: qui ritrova quello che scriveva (terza revisione)
+      await b.evaluate(() => { document.getElementById('p_titolo').value = 'bozza-b'; });
+      await scade(); await entra('Host@Visivo.it', 'password1'); await b.waitForTimeout(800);
+      if (await b.inputValue('#p_titolo').catch(() => '') !== 'bozza-b') difetti.push('HOST la sessione scade in un\'altra scheda e lo stesso host, rientrando, perde quello che scriveva');
+      // «Esci» col server lento: pannello e biglietto spariscono subito, non si rientra a meta', e la pagina si ricarica
+      await p.evaluate(() => { document.getElementById('fx_iban').value = 'DEL-PRIMO'; });
+      const viaUscita = await ferma(p, '**/api/gate/logout');
+      await p.click('#btnLogout');
+      await p.waitForSelector('#au_pw', { state: 'visible', timeout: 2000 }).catch(() => difetti.push('HOST «Esci» aspetta il server: il pannello resta aperto'));
+      if (await p.evaluate(() => !!localStorage.getItem('bookinvip_host_token'))) difetti.push('HOST «Esci» aspetta il server: il biglietto resta nel browser');
+      await b.waitForFunction(() => !document.getElementById('fx_iban').value, null, { timeout: 4000 }).catch(() => difetti.push('HOST dopo «Esci» un\'altra scheda aperta resta coi dati fiscali di prima'));
+      for (const id of ['au_pw', 'hostkey']) await pulito(id, 'dopo «Esci»');
+      const c = await p.locator('#au_pw').boundingBox();
+      if (c) { await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await p.keyboard.type('x'); }
+      if (await p.inputValue('#au_pw')) difetti.push('HOST si puo\' rientrare mentre «Esci» non ha finito: il permesso nuovo viene tolto');
+      viaUscita(); await p.waitForURL('**/entra-host', { timeout: 8000 }).catch(() => difetti.push('HOST dopo «Esci» i dati fiscali restano nella pagina per chi entra dopo'));
+    },
+    async ADMIN(p) {
+      await p.fill('#adminkey', 'ak'); await p.waitForTimeout(600);
+      const salvata = () => p.evaluate(() => Object.values(localStorage).includes('ak'));
+      if (!await salvata()) throw new Error('PREMESSA MANCANTE: il pannello admin non salva la chiave, questa prova non guarda niente');
+      // altre schede admin nello stesso browser (seconda revisione del 20/12): chi svuota il campo per riscrivere la
+      // chiave non fa uscire le altre, e chi entra con la chiave principale non se la vede cancellare dalla scheda
+      // di un operatore rimasta aperta
+      const q = await p.context().newPage(); await q.goto(p.url(), { waitUntil: 'networkidle', timeout: 20000 });
+      await q.evaluate(() => { window.__resta = 1; });
+      await p.fill('#adminkey', ''); await p.waitForTimeout(800);
+      if (!await q.evaluate(() => window.__resta).catch(() => 0)) difetti.push('ADMIN chi svuota il campo chiave per riscriverla fa uscire le altre schede admin');
+      await p.fill('#adminkey', 'ak'); await p.waitForTimeout(600);
+      await q.evaluate(() => localStorage.setItem('bookinvip_admin_op', 'op-finto'));
+      const e = await p.context().newPage(); await e.goto(BASE + '/entra-admin', { waitUntil: 'networkidle', timeout: 20000 });
+      await e.fill('#k', 'ak'); await Promise.all([e.waitForURL('**/admin.html', { timeout: 20000 }), e.click('#go')]);
+      await e.waitForTimeout(1000);
+      if (!await salvata()) difetti.push('ADMIN entrando con la chiave principale, la scheda di un operatore gia\' aperta la cancella');
+      await e.close(); await q.close(); await p.bringToFront(); await p.waitForLoadState('networkidle');
+      const viaUscita = await ferma(p, '**/api/gate/logout');
+      await p.click('#btnLogout');
+      await p.waitForSelector('#adminkey', { state: 'hidden', timeout: 2000 }).catch(() => difetti.push('ADMIN «Esci» aspetta il server: il pannello resta aperto'));
+      if (await salvata() || await p.inputValue('#adminkey')) difetti.push('ADMIN «Esci» aspetta il server: la chiave resta nel browser');
+      viaUscita(); await p.waitForURL('**/entra-admin', { timeout: 8000 }).catch(() => difetti.push('ADMIN dopo «Esci» la pagina riservata resta aperta'));
+      // il server non chiude la sessione del bunker aperta dal pannello: si avvisa e si puo' riprovare, come per il
+      // biglietto dell'operatore (una sessione che il server non conosce gli fa rispondere «revocata: false»)
+      await p.fill('#k', 'ak'); await Promise.all([p.waitForURL('**/admin.html', { timeout: 20000 }), p.click('#go')]);
+      await p.evaluate(() => { sessionStorage.setItem('bv_bunker_sess', 'non-valida'); sessionStorage.setItem('bv_bunker_exp', String(Date.now() + 600000)); });
+      await p.click('#btnLogout');
+      await p.waitForFunction(() => { const m = document.getElementById('msg'); return !!m && m.textContent.startsWith('⚠️'); }, null, { timeout: 4000 }).catch(() => difetti.push('ADMIN il server non ha chiuso la sessione del bunker e «Esci» non lo dice'));
+      if (await p.evaluate(() => sessionStorage.getItem('bv_bunker_sess')).catch(() => null) !== 'non-valida') difetti.push('ADMIN «Esci» non riuscito sul bunker: la sessione si butta e non si puo\' riprovare');
+      if (await p.inputValue('#adminkey').catch(() => '') !== 'ak' || !await salvata().catch(() => false)) difetti.push('ADMIN «Esci» non riuscito: il pannello torna senza la chiave e non funziona piu\'');
+    },
+    async 'SUPER-ADMIN'(p, scopri, pulito) {
+      // l'ingresso admin salva la chiave nella memoria del browser: anche da li' deve sparire con «Esci» dal bunker,
+      // e dalla scheda admin rimasta aperta
+      const salvata = () => p.evaluate(() => Object.values(localStorage).includes('ak'));
+      const a = await p.context().newPage();
+      const apriAdmin = async () => { await a.goto(BASE + '/entra-admin', { waitUntil: 'networkidle', timeout: 20000 }); await a.fill('#k', 'ak'); await Promise.all([a.waitForURL('**/admin.html', { timeout: 20000 }), a.click('#go')]); await p.bringToFront(); };
+      // se la sala non si apre, si dice QUALE ingresso, cosa mostra la pagina e la storia delle sessioni del bunker
+      // (ora d'ingresso/codice di ogni sessione nata e di ogni uscita mandata): un rosso senza nome non si insegue
+      const dec = t => { try { const j = JSON.parse(Buffer.from(String(t).split('.')[0], 'base64url').toString()); return `${j.iat}/${j.nonce}`; } catch (_) { return '?'; } };
+      const storia = [];
+      p.context().on('response', async r => { if (r.url().endsWith('/api/bunker/login')) { const s = (await r.json().catch(() => ({}))).sessione; if (s) storia.push('nata ' + dec(s)); } });
+      p.context().on('request', r => { if (r.url().endsWith('/api/bunker/logout')) storia.push('uscita ' + dec(r.headers()['x-bunker-session'])); });
+      const inSala = (dove) => p.waitForSelector('#sala', { state: 'visible', timeout: 8000 }).catch(async e => { throw new Error(`${dove}: la sala non si apre [${await p.evaluate(() => [location.pathname, document.getElementById('loginStat').textContent, SESS ? 'dentro' : 'fuori'].join(' | ')).catch(x => String(x).slice(0, 80))}] storia: ${storia.slice(-4).join(', ')}`); });
+      await apriAdmin();
+      if (!await salvata()) throw new Error('PREMESSA MANCANTE: l\'ingresso admin non salva la chiave, questa prova non guarda niente');
+      await scopri('ak', 'ak'); await scopri('pw', 'SuperPw@1');
+      await p.click('#btnEntra'); await inSala('primo ingresso');
+      await p.fill('#aaEmail', 'secondo@visivo.it'); await scopri('aaPw', 'Operatore@1');
+      await p.click('#btnAaCrea'); await pulito('aaPw', 'dopo «Crea»');
+      await p.fill('#aaPw', 'Operatore@2');
+      const rientra = async (dove) => { await p.fill('#ak', 'ak'); await p.fill('#pw', 'SuperPw@1'); await p.click('#btnEntra'); await inSala('rientro ' + dove); };
+      // la sessione cade con due richieste in volo: il primo 403 chiude e vuota, il secondo non cancella quello che si riscrive
+      const viaTardi = await ferma(p, '**/api/bunker/integrita', risponde(403, {}));
+      await p.route('**/api/bunker/export_contabile', risponde(403, {}));
+      await p.click('#btnAgg'); await p.click('#btnEstratto'); await p.waitForSelector('#ak', { state: 'visible', timeout: 8000 });
+      for (const id of ['ak', 'pw', 'aaPw']) await pulito(id, 'a sessione caduta');
+      await p.fill('#ak', 'riscritta');
+      const tardi = p.waitForResponse('**/api/bunker/integrita', { timeout: 8000 }); viaTardi(); await tardi; await p.waitForTimeout(300);
+      if (await p.inputValue('#ak') !== 'riscritta') difetti.push('SUPER-ADMIN una risposta arrivata tardi cancella la chiave che si sta riscrivendo');
+      await p.unroute('**/api/bunker/integrita'); await p.unroute('**/api/bunker/export_contabile');
+      // il server non annulla la sessione: non si dice «Uscito»
+      await rientra('prima del server che non annulla'); await p.route('**/api/bunker/logout', risponde(200, { ok: true, revocata: false })); await p.click('#btnEsci');
+      await p.waitForFunction(() => document.getElementById('loginStat').textContent.length > 3, null, { timeout: 8000 });
+      if (!(await p.textContent('#loginStat')).startsWith('❌')) difetti.push('SUPER-ADMIN il server non ha annullato la sessione e la pagina dice «Uscito»');
+      await p.unroute('**/api/bunker/logout');
+      // «Esci» col server lento: la chiave sparisce subito, le due chiusure partono insieme e sopravvivono alla scheda
+      // chiusa, e finche' non finiscono non si rientra (la risposta in ritardo toglierebbe il permesso appena avuto).
+      // Nello stesso browser e' rimasto il biglietto di un operatore: anche quello si annulla, qui e sul server
+      await apriAdmin(); await rientra('prima del server lento'); await p.fill('#aaPw', 'Operatore@3');   // l'uscita di prima ha chiuso anche la scheda admin
+      const operatore = await p.evaluate(async email => {
+        const manda = (u, corpo, h) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', ...h }, body: JSON.stringify(corpo) });
+        await manda('/api/bunker/admin_accounts', { azione: 'crea', email, password: 'Operatore@9lungo', ruolo: 'supporto' }, hdr());
+        const t = (await (await manda('/api/admin/login', { email, password: 'Operatore@9lungo' })).json()).op_token;
+        if (t) localStorage.setItem('bookinvip_admin_op', t); return t;
+      }, `op${p.viewportSize().width}@visivo.it`);
+      const apre = async () => (await p.context().request.get(BASE + '/api/admin/prenotazioni', { headers: { 'X-Admin-Op': operatore } })).status();
+      if (!operatore || await apre() !== 200 || await a.inputValue('#adminkey') !== 'ak') throw new Error('PREMESSA MANCANTE: operatore non entrato o scheda admin senza chiave');
+      // un'altra scheda del bunker, aperta da questa: «Esci» chiude anche lei (terza revisione)
+      const [c] = await Promise.all([p.context().waitForEvent('page'), p.evaluate(() => { window.open('/bunker.html'); })]);
+      await c.waitForSelector('#sala', { state: 'visible', timeout: 8000 }).catch(() => { throw new Error('PREMESSA MANCANTE: la seconda scheda del bunker non e\' dentro'); });
+      await p.bringToFront();
+      await p.evaluate(() => { const vera = window.fetch; window.__uscite = []; window.fetch = (u, o) => { if (String(u).endsWith('/logout')) window.__uscite.push([String(u), !!(o && o.keepalive)]); return vera(u, o); }; });
+      const viaUscita = await ferma(p, '**/api/bunker/logout');
+      await p.click('#btnEsci');
+      await p.waitForSelector('#ak', { state: 'visible', timeout: 2000 }).catch(() => difetti.push('SUPER-ADMIN «Esci» aspetta il server: sala e chiave restano in vista'));
+      for (const id of ['ak', 'pw', 'aaPw']) await pulito(id, 'dopo «Esci»');
+      if (await salvata()) difetti.push('SUPER-ADMIN dopo «Esci» la chiave admin resta nella memoria del browser');
+      const uscite = await p.evaluate(() => window.__uscite);
+      if (uscite.length !== 2 || !uscite.every(u => u[1])) difetti.push(`SUPER-ADMIN chiudendo la scheda dopo «Esci» il server puo' non saperlo: ${JSON.stringify(uscite)}`);
+      const ak = await p.locator('#ak').boundingBox();
+      if (ak) { await p.mouse.click(ak.x + ak.width / 2, ak.y + ak.height / 2); await p.keyboard.type('x'); }
+      if (await p.inputValue('#ak')) difetti.push('SUPER-ADMIN si puo\' rientrare mentre «Esci» non ha finito: il permesso nuovo viene tolto');
+      await c.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(async () => difetti.push('SUPER-ADMIN dopo «Esci» un\'altra scheda del bunker resta aperta: ' + await c.evaluate(() => [location.pathname, document.getElementById('loginStat').textContent, SESS ? 'dentro' : 'fuori'].join(' | ')).catch(e => String(e).slice(0, 120))));
+      viaUscita(); await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => difetti.push('SUPER-ADMIN dopo «Esci» la pagina riservata resta aperta, coi dati caricati solo nascosti'));
+      if (await p.evaluate(() => !!localStorage.getItem('bookinvip_admin_op')) || await apre() !== 401) difetti.push('SUPER-ADMIN dopo «Esci» il biglietto dell\'operatore resta valido');
+      await a.waitForFunction(() => { const c = document.getElementById('adminkey'); return !c || !c.value; }, null, { timeout: 4000 }).catch(() => difetti.push('SUPER-ADMIN dopo «Esci» la scheda admin aperta tiene la chiave'));
+      // «Esci» che non arriva al server (seconda revisione del 20/12): dalla schermata d'ingresso si riprova senza
+      // dover rientrare, e si richiude la STESSA sessione rimasta aperta sul server
+      await p.fill('#k', 'ak'); await p.fill('#c', 'SuperPw@1');
+      await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle', timeout: 20000 }).catch(() => {}), p.click('#go')]);
+      await p.evaluate(() => sessionStorage.clear());   // l'ingresso apre gia' una sessione: torna il modulo, come in `uno`
+      await p.goto(BASE + '/bunker.html', { waitUntil: 'networkidle', timeout: 20000 }); await rientra('prima del riprova');
+      const sessione = await p.evaluate(() => sessionStorage.getItem('bv_bunker_sess'));
+      await p.route('**/api/bunker/logout', r => r.abort()); await p.click('#btnEsci');
+      await p.waitForFunction(() => document.getElementById('loginStat').textContent.startsWith('❌'), null, { timeout: 8000 });
+      await p.unroute('**/api/bunker/logout');
+      const rimandate = []; p.on('request', r => { if (r.url().endsWith('/api/bunker/logout')) rimandate.push(r.headers()['x-bunker-session']); });
+      const riprova = p.locator('#loginCard button:visible:not(#btnEntra):not([aria-label="Mostra o nascondi la password"])');   // non gli occhietti
+      if (!sessione || !await riprova.count()) difetti.push('SUPER-ADMIN «Esci» non arrivato al server: non c\'e\' modo di riprovare, la sessione resta aperta');
+      else { await riprova.first().click(); await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => {}); if (!rimandate.includes(sessione)) difetti.push('SUPER-ADMIN riprovando «Esci» la sessione rimasta aperta non si chiude'); }
+      // «Esci» non arrivato al server e poi, invece del «riprova», si rientra (quarta revisione): la sessione rimasta
+      // aperta si chiude lo stesso, non resta valida fino alla scadenza
+      const nelBunker = async (dove) => { await p.goto(BASE + '/entra-bunker', { waitUntil: 'networkidle', timeout: 20000 }); await p.fill('#k', 'ak'); await p.fill('#c', 'SuperPw@1'); await Promise.all([p.waitForURL('**/bunker.html', { timeout: 20000 }), p.click('#go')]); await inSala(dove); };
+      await nelBunker('ingresso prima dell\'«Esci» fallito');
+      const vecchia = await p.evaluate(() => SESS);
+      const aperta = async () => (await p.context().request.get(BASE + '/api/bunker/integrita', { headers: { 'X-Admin-Key': 'ak', 'X-Bunker-Session': vecchia } })).status();
+      await p.route('**/api/bunker/logout', r => r.abort()); await p.click('#btnEsci');
+      await p.waitForFunction(() => document.getElementById('loginStat').textContent.startsWith('❌'), null, { timeout: 8000 });
+      await p.unroute('**/api/bunker/logout');
+      if (await aperta() !== 200) throw new Error('PREMESSA MANCANTE: la sessione dell\'«Esci» fallito non risulta aperta sul server');
+      await p.fill('#ak', 'ak'); await p.fill('#pw', 'SuperPw@1'); await p.click('#btnEntra'); await p.waitForTimeout(2500);
+      if (await p.evaluate(() => !!SESS).catch(() => false)) { await p.click('#btnEsci'); await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => {}); }
+      if (await aperta() === 200) difetti.push('SUPER-ADMIN «Esci» non riuscito e poi si rientra: la sessione di prima resta aperta sul server');
+      // «Esci» dal pannello admin chiude anche il bunker aperto nello stesso browser (terza revisione)
+      await nelBunker('ingresso prima dell\'«Esci» admin');
+      // ...ma se l'«Esci» admin non riesce il bunker resta dentro: uscendo toglierebbe dalla memoria del browser la
+      // chiave che il pannello ha rimesso per riprovare (quarta revisione)
+      await apriAdmin();
+      await a.evaluate(() => { sessionStorage.setItem('bv_bunker_sess', 'non-valida'); sessionStorage.setItem('bv_bunker_exp', String(Date.now() + 600000)); });
+      await a.click('#btnLogout');
+      await a.waitForFunction(() => { const m = document.getElementById('msg'); return !!m && m.textContent.startsWith('⚠️'); }, null, { timeout: 4000 }).catch(() => { throw new Error('PREMESSA MANCANTE: l\'«Esci» admin non riuscito non avvisa'); });
+      await p.waitForTimeout(1500);
+      if (!p.url().endsWith('/bunker.html') || !await p.evaluate(() => !!SESS).catch(() => false)) difetti.push('SUPER-ADMIN «Esci» dal pannello admin non riuscito: il bunker esce lo stesso e puo\' togliere la chiave al «riprova»');
+      if (await a.inputValue('#adminkey').catch(() => '') !== 'ak' || !await salvata()) difetti.push('SUPER-ADMIN «Esci» dal pannello admin non riuscito: il pannello resta senza la chiave per riprovare');
+      await a.evaluate(() => sessionStorage.clear());
+      await apriAdmin(); await a.click('#btnLogout');
+      await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => difetti.push('SUPER-ADMIN dopo «Esci» dal pannello admin il bunker resta aperto'));
+    },
+  };
+  const uno = async (nome, vpNome) => {
+    const ruolo = RUOLI.find(r => r.nome === nome), chi = `${nome} / ${vpNome} `;
+    const ctx = await browser.newContext({ viewport: VIEWPORTS[vpNome] });
+    const p = await ctx.newPage();
+    const scopri = async (id, valore) => {
+      await p.fill('#' + id, valore);
+      const c = await p.locator('#' + id).boundingBox(), o = await p.locator(`#${id} + button`).boundingBox();
+      if (o.x < c.x + c.width || Math.abs(o.y + o.height / 2 - c.y - c.height / 2) > c.height / 2) difetti.push(`${chi}#${id}: l'occhietto non e' accanto al campo`);
+      await p.click(`#${id} + button`);
+      if (await p.getAttribute('#' + id, 'type') !== 'text') throw new Error(`l'occhietto di #${id} non scopre la chiave`);
+      // i programmi che ricordano le chiavi infilano un loro segno fra il campo e l'occhietto
+      await p.evaluate(i => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.style.display = 'none'; document.getElementById(i).after(s); }, id);
+    };
+    const pulito = async (id, quando) => {
+      await p.waitForFunction(i => !document.getElementById(i).value, id, { timeout: 3000 }).catch(() => {});
+      const s = await p.evaluate(i => { const c = document.getElementById(i); return [c.value.length, c.type, document.querySelector(`#${i} ~ button`).textContent]; }, id);
+      if (s[0]) difetti.push(`${chi}#${id}: ${quando} la chiave e' ancora scritta nel campo`);
+      if (s[1] !== 'password' || s[2] !== '👁') difetti.push(`${chi}#${id}: ${quando} il campo resta scoperto (${s[1]}, ${s[2]})`);
+    };
+    try {
+      await p.goto(BASE + ruolo.entra, { waitUntil: 'networkidle', timeout: 20000 });
+      for (const [sel, val] of Object.entries(ruolo.fill)) await p.fill(sel, val);
+      await Promise.all([p.waitForNavigation({ waitUntil: 'networkidle', timeout: 20000 }).catch(() => {}), p.click('#go')]);
+      await p.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });   // resta il permesso di pagina, torna il modulo
+      await p.goto(BASE + ruolo.panel + '.html', { waitUntil: 'networkidle', timeout: 20000 });
+      await giri[nome](p, scopri, pulito);
+    } catch (e) { difetti.push(`${chi}NON ESEGUITA: ${String(e).slice(0, 200)}`); }
+    await ctx.close();
+  };
+  await Promise.all(Object.keys(giri).flatMap(n => Object.keys(VIEWPORTS).map(v => uno(n, v))));
+  return difetti;
+}
+
 (async () => {
   const browser = await chromium.launch();
   const risultati = [];
   for (const ruolo of RUOLI) for (const [vpNome, vp] of Object.entries(VIEWPORTS)) risultati.push(await provaRuolo(browser, ruolo, vpNome, vp));
   const difettiTg = await provaTelegramSiAggiorna(browser);
   const difettiMsg = await provaMessaggiDeiPulsanti(browser);
+  const difettiOcchi = await provaOcchietti(browser);
+  const difettiEsci = await provaChiaveDopoEsci(browser);
   await browser.close();
 
   console.log('====== CLICK-THROUGH 3 PANNELLI (PC + Mobile) ======');
@@ -169,6 +443,12 @@ async function provaMessaggiDeiPulsanti(browser) {
   console.log('\n[MESSAGGI] i pulsanti dicono cosa e\' successo davvero:');
   if (difettiMsg.length) difettiMsg.forEach(d => console.log('   ROSSO: ' + d));
   else console.log('   OK: «Copia» rifiutata non dice «Copiato!», «Crea» operatore sbagliato dice perche\'');
-  console.log(`\n====== TOTALE difetti VERI: loginKO=${loginKo} · erroriJS=${totJs} · httpErrati=${totHttp} · telegram=${difettiTg.length} · messaggi=${difettiMsg.length} ======`);
-  process.exit(loginKo + totJs + totHttp + difettiTg.length + difettiMsg.length > 0 ? 1 : 0);
+  console.log('\n[OCCHIETTI] il pulsante che mostra la chiave si vede e funziona:');
+  if (difettiOcchi.length) difettiOcchi.forEach(d => console.log('   ROSSO: ' + d));
+  else console.log('   OK: in tutti i campi chiave dei 3 pannelli, coperti e scoperti');
+  console.log('\n[CHIAVE DOPO «ESCI»] i campi chiave tornano vuoti e coperti, con l\'occhietto accanto:');
+  if (difettiEsci.length) difettiEsci.forEach(d => console.log('   ROSSO: ' + d));
+  else console.log('   OK: host, admin e super-admin, PC e Mobile');
+  console.log(`\n====== TOTALE difetti VERI: loginKO=${loginKo} · erroriJS=${totJs} · httpErrati=${totHttp} · telegram=${difettiTg.length} · messaggi=${difettiMsg.length} · occhietti=${difettiOcchi.length} · dopoEsci=${difettiEsci.length} ======`);
+  process.exit(loginKo + totJs + totHttp + difettiTg.length + difettiMsg.length + difettiOcchi.length + difettiEsci.length > 0 ? 1 : 0);
 })();

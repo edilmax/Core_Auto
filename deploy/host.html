@@ -54,6 +54,7 @@
   /* bottoni DENTRO le righe (tabelle/liste): scala compatta, niente margine sopra.
      Un solo posto: prima ogni riga rattoppava padding/margin a mano e divergeva. */
   .btn-riga{padding:.3rem .8rem;font-size:.82rem;margin-top:0;border-radius:.6rem}
+  .campoChiave{display:flex;align-items:center}.campoChiave button{margin-top:0}   /* l'occhietto accanto al campo */
   /* SEMAFORO UNIVERSALE (direttiva fondatore): 3 colori-stato IDENTICI in tutta la piattaforma.
      verde=libero · arancione=in trattativa (hold vivo) · rosso=occupato/prenotato/chiuso.
      I fondi colorati sono RISERVATI agli stati: i prezzi restano bianchi (solo frecce). */
@@ -86,7 +87,7 @@
     <div id="authIn">
       <div class="grid">
         <label class="full"><span data-i18n="f_email">Email</span><input id="au_email" type="email" placeholder="info@bookinvip.com"></label>
-        <label class="full"><span data-i18n="f_pw">Password (min 8)</span><input id="au_pw" type="password"></label>
+        <label class="full"><span data-i18n="f_pw">Password (min 8)</span><span class="campoChiave"><input id="au_pw" type="password"></span></label>
         <label class="full"><span data-i18n="f_rs">Ragione sociale / nome struttura (per registrarti)</span><input id="au_rs" placeholder="B&B Il Sole"></label>
         <label class="full"><span data-i18n="f_tel">Telefono/WhatsApp (per gli avvisi prenotazione)</span> <span class="hint" data-i18n="h_tel">— opzionale, con prefisso es. +39</span><input id="au_tel" type="tel" placeholder="+39 333 1234567"></label>
         <label class="full"><span data-i18n="f_line">LINE Notify token</span> <span class="hint" data-i18n="h_asia">— opzionale (Asia: Giappone/Thailandia/Taiwan)</span><input id="au_line" placeholder="token LINE Notify"><span class="fieldErr" id="err_line" role="alert"></span></label>
@@ -269,7 +270,7 @@
 
   <div class="key" id="cardKey">
     <label style="flex:1;display:flex;flex-direction:column;font-size:.72rem;font-weight:600;color:#4a5b7a;gap:.25rem"><span data-i18n="hostkey_l">X-Host-Key (solo operatore, avanzato)</span>
-      <input type="password" id="hostkey" placeholder="chiave host" aria-label="Chiave host (operatore)"></label>
+      <span class="campoChiave"><input type="password" id="hostkey" placeholder="chiave host" aria-label="Chiave host (operatore)"></span></label>
   </div>
 
   <div class="card" id="cardAllog" style="display:none">
@@ -783,6 +784,7 @@ function aggiornaAuthUI(){
   document.getElementById('cardCancella').style.display = tk ? 'block' : 'none';
   document.getElementById('cardFiscale').style.display = tk ? 'block' : 'none';
   if(tk){ caricaFiscale(); caricaKyc(); }   // avviso HOLD + dati fiscali + verifica identità
+  if(tk) ['au_pw','hostkey'].forEach(id=>BV.svuotaChiave(document.getElementById(id)));   // entrati: non si rileggono dopo «Esci»
   document.getElementById('cardTelegram').style.display = tk ? 'block' : 'none';
   document.getElementById('cardChat').style.display = tk ? 'block' : 'none';
   document.getElementById('cardStripe').style.display = tk ? 'block' : 'none';
@@ -798,10 +800,15 @@ function aggiornaAuthUI(){
 }
 // Se il token non è più valido (account cancellato/scaduto), il server risponde 401:
 // pulisci la sessione e torna al login (niente più pannello "fantasma" con token morto).
+let HOST_SCADUTO = '';   // di chi sono i dati rimasti nella pagina: se entra un altro, si ricarica (authPost)
+// stesso conto anche con altre maiuscole: il server porta l'email in minuscolo (fase88_registro_host). Niente trim():
+// il campo email toglie gia' gli spazi, e trim() toglie anche segni (BOM) che per il server fanno un ALTRO conto
+const stessoHost = (a, b) => String(a||'').toLowerCase() === String(b||'').toLowerCase();
 async function verificaSessione(){
   const tk = hostToken(); if(!tk) return;
   const d = await getJson('/api/host/alloggi', {headers:authHeaders()});
   if(d._http===401){
+    HOST_SCADUTO = localStorage.getItem('bookinvip_host_email') || '?';
     localStorage.removeItem('bookinvip_host_token');
     localStorage.removeItem('bookinvip_host_email');
     aggiornaAuthUI();
@@ -899,6 +906,7 @@ async function authPost(path, body, msgEl, okKey){
   if(res.ok && data.token){
     localStorage.setItem('bookinvip_host_token', data.token);
     localStorage.setItem('bookinvip_host_email', document.getElementById('au_email').value);
+    if(HOST_SCADUTO && !stessoHost(HOST_SCADUTO, document.getElementById('au_email').value)){ location.reload(); return; }
     msgEl.className='msg ok'; msgEl.textContent=T(okKey); aggiornaAuthUI();
   } else { msgEl.className='msg err'; msgEl.textContent='❌ '+(data.errore?fraseErrore(data.errore):res.status); }
 }
@@ -1005,10 +1013,25 @@ document.getElementById('btnLogin').onclick = ()=>{
   authPost('/api/host/login', {email:document.getElementById('au_email').value, password:document.getElementById('au_pw').value}, document.getElementById('msgAuth'), 'accesso_ok');
 };
 document.getElementById('btnLogout').onclick = async ()=>{
-  try{ await fetchTempo('/api/gate/logout', {method:'POST'}); }catch(_){ console.warn('bookinvip-host',_); }   // cancella il cookie di pagina
+  // prima si chiude qui: col server lento il pannello restava aperto. A uscita in corso non si rientra (la risposta
+  // toglierebbe il permesso nuovo), poi si ricarica: i dati di questo host non restano scritti per chi entra dopo
   localStorage.removeItem('bookinvip_host_token'); localStorage.removeItem('bookinvip_host_email'); aggiornaAuthUI();
-  azzeraCollegamenti();
+  document.getElementById('authIn').inert = true;
+  if(CANALE_ESCI) CANALE_ESCI.postMessage('esci');   // le altre schede di questo pannello escono anche loro
+  try{ await fetchTempo('/api/gate/logout', {method:'POST', keepalive:true}); }catch(_){ console.warn('bookinvip-host',_); }   // cancella il cookie di pagina
+  location.reload();   // la pagina e' «no-store»: Firefox non rimette nei campi i dati di prima (misurato il 21/12)
 };
+// Le altre schede aperte su questo pannello. «Esci» le ricarica tutte (canale fra schede, MDN Broadcast Channel API).
+// La sessione scaduta o un ingresso valgono come in questa scheda: lo stesso host ritrova quello che scriveva, un
+// altro trova la pagina ricaricata (i dati di un host non restano per essere salvati a nome di chi entra dopo)
+const CANALE_ESCI = ('BroadcastChannel' in window) ? new BroadcastChannel('bookinvip_host_esci') : null;
+if(CANALE_ESCI) CANALE_ESCI.onmessage = ()=>location.reload();
+window.addEventListener('storage', e=>{
+  if(e.key!=='bookinvip_host_email') return;
+  if(e.newValue===null){ HOST_SCADUTO = HOST_SCADUTO || e.oldValue || '?'; aggiornaAuthUI(); return; }
+  const prima = HOST_SCADUTO || e.oldValue;
+  if(prima && !stessoHost(prima, e.newValue)) location.reload(); else aggiornaAuthUI();
+});
 
 // ── 🪪 VERIFICA IDENTITÀ (Stripe Identity, Incr.11) ─────────────────────────
 async function caricaKyc(){
@@ -1491,16 +1514,6 @@ let COLLEGAMENTI_ORA=0, STATO_TG=null, STATO_STRIPE=null, LINK_STRIPE=false;
 // minuti al massimo (caricaCollegamenti tiene comunque una domanda al minuto).
 let TG_ATTESA=null;
 function fermaAttesaTg(){ if(TG_ATTESA){ clearInterval(TG_ATTESA); TG_ATTESA=null; } }
-// All'uscita si dimentica tutto: il prossimo host sulla stessa pagina non deve leggere
-// «collegato» per i conti di quello di prima (code-review 30/10).
-function azzeraCollegamenti(){
-  COLLEGAMENTI_ORA=0; STATO_TG=null; STATO_STRIPE=null; LINK_STRIPE=false; fermaAttesaTg();
-  const tm=document.getElementById('tg_msg'), tb=document.getElementById('btnTgLink');
-  tm.className=''; tm.textContent=''; tb.setAttribute('data-i18n','tg_btn'); tb.textContent=T('tg_btn');
-  const sm=document.getElementById('sc_msg'), sb=document.getElementById('btnStripeLink');
-  sm.className=''; sm.textContent=''; sb.style.display='';
-  sb.setAttribute('data-i18n','sc_btn'); sb.textContent=T('sc_btn');
-}
 async function caricaCollegamenti(){
   if(Date.now()-COLLEGAMENTI_ORA<60000) return;
   COLLEGAMENTI_ORA=Date.now();

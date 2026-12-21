@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import secrets
 import struct
 import time
 from typing import Any, Callable, Dict, Optional
@@ -123,7 +124,9 @@ class Bunker:
         ora = int(self._now())
         payload = {"k": "bunker", "exp": ora + DURATA_SESSIONE_SEC,
                    "ip": str(ip or ""), "iat": ora,
-                   "nonce": hashlib.sha256(("%s|%d" % (ip, ora)).encode()).hexdigest()[:16]}
+                   # casuale, non indirizzo + secondo: due ingressi dalla stessa rete nello stesso secondo erano la
+                   # STESSA sessione, e l'«Esci» di uno chiudeva l'altro (21/12; OWASP Session Management Cheat Sheet)
+                   "nonce": secrets.token_hex(16)}
         try:
             return self._firma.codifica(payload)
         except Exception:

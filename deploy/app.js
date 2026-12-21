@@ -30,16 +30,19 @@
       b.type='button'; b.textContent='👁';
       b.setAttribute('aria-label','Mostra o nascondi la password');
       b.title='Mostra/nascondi';
-      b.style.cssText='margin-left:.3rem;background:transparent;border:0;cursor:pointer;font-size:1.05rem;opacity:.55;vertical-align:middle;padding:.1rem .2rem';
+      // color:inherit -> 👁 e' un segno di testo: col colore dei bottoni (bianco) spariva sullo sfondo
+      b.style.cssText='margin-left:.3rem;background:transparent;color:inherit;border:0;cursor:pointer;font-size:1.05rem;vertical-align:middle;padding:.1rem .2rem';
       b.onclick=function(){
         var mostra = inp.type==='password';
         inp.type = mostra ? 'text':'password';
-        b.style.opacity = mostra ? '1':'.55';
         b.textContent = mostra ? '🙈':'👁';
       };
+      inp._occhio = b;   // non «il pulsante accanto»: i programmi che ricordano le chiavi infilano un loro segno in mezzo
       if(inp.parentNode) inp.parentNode.insertBefore(b, inp.nextSibling);
     })(lista[i]); }
   };
+  // Un campo chiave torna vuoto E coperto: uscendo dal pannello la chiave restava scritta, a un clic dall'occhietto
+  BV.svuotaChiave = function(inp){ inp.value=''; if(inp.type==='text') inp._occhio.click(); };
 
   /* ── i18n MODULARE (fonte unica della RISOLUZIONE, i dizionari restano nelle pagine) ──
      Catena di fallback DICHIARATA NEI DATI, non cablata nel codice: il dizionario puo'
