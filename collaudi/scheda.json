@@ -2,24 +2,24 @@
  "0d33183e3804": {
   "blocco": 3,
   "comando": "python collaudi/esame_accessi.py --casella sonde --scrivi",
-  "commit": "788a297",
+  "commit": "6330b4c",
   "condizione": "ogni sonda negativa interroga un indirizzo che risponde diverso da 404",
   "denominatore": 96,
   "esito": true,
-  "impronta": "152579059327",
+  "impronta": "30f927dc3868",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "12b50f910968",
+   "fase180_bunker": "56f3cc2ec7fa",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-20T14:09:17"
+  "quando": "2026-12-21T21:25:44"
  },
  "0d485cbbe89e": {
   "blocco": 8,
@@ -616,24 +616,24 @@
  "6bb68f1abf5b": {
   "blocco": 3,
   "comando": "python collaudi/esame_accessi.py --casella matrice --scrivi",
-  "commit": "788a297",
+  "commit": "6330b4c",
   "condizione": "la matrice dei permessi e' verde su ogni rotta riservata, provata SUL SITO VERO",
   "denominatore": 183,
   "esito": true,
-  "impronta": "152579059327",
+  "impronta": "30f927dc3868",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "12b50f910968",
+   "fase180_bunker": "56f3cc2ec7fa",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-20T14:08:24"
+  "quando": "2026-12-21T21:25:05"
  },
  "6ede8f323461": {
   "blocco": 1,
@@ -1284,24 +1284,24 @@
  "d22022c687dd": {
   "blocco": 3,
   "comando": "python collaudi/esame_catene_admin.py --scrivi",
-  "commit": "788a297",
+  "commit": "6330b4c",
   "condizione": "ogni gesto del pannello admin -- rotte, bottoni e campi CONTATI dalla pagina a ogni giro, non da un elenco scritto a mano -- ha le sue tre colonne dichiarate (cosa deve succedere e dove finisce il dato · quali importi si muovono e cosa deve coincidere al centesimo · in quale archivio si scrive, se ci resta, se si cancella e per quale legge) e la catena PERCORSA anello per anello, dove ogni anello e' una differenza fra prima e dopo; una voce nuova senza catena e' rossa lo stesso giorno",
   "denominatore": 126,
   "esito": false,
-  "impronta": "152579059327",
+  "impronta": "30f927dc3868",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "12b50f910968",
+   "fase180_bunker": "56f3cc2ec7fa",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "13 rotte del pannello su 23 non hanno ancora una catena percorsa (debito dichiarato, tetto 13): /api/admin/audit, /api/admin/cancella_attivita, /api/admin/messaggi, /api/admin/prenotazioni, /api/admin/search, /api/admin/verifica_stato, /api/admin/verifiche, /api/admin/verifiche/dettaglio, /api/admin/verifiche/fascicolo, /api/bunker/login, /api/bunker/logout, /api/gate/logout, /api/marketing/campagna",
-  "quando": "2026-12-20T13:39:00"
+  "quando": "2026-12-21T21:25:50"
  },
  "d4e612aafcd1": {
   "blocco": 9,
