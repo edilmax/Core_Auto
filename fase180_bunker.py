@@ -13,7 +13,9 @@ Tutto in STDLIB (zero dipendenze, come il resto del progetto — niente Flask/py
     STESSO (loggato in modo CRITICO): mai chiudersi fuori dal proprio sistema dei soldi.
 
 PURO/testabile (orologio iniettabile). Nessuno stato su disco: il segreto TOTP e' in env
-(BUNKER_TOTP_SECRET, sul VPS, mai in git), la sessione e' stateless e auto-scadente.
+(BUNKER_TOTP_SECRET, sul VPS, mai in git). La sessione e' auto-scadente e vale solo se e'
+nell'elenco delle sessioni APERTE, tenuto in memoria (dal 21/12, voci 286-288): «Esci» dallo
+stesso indirizzo della sessione le chiude tutte, e un riavvio anche (dopo ogni deploy si rientra).
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import hashlib
 import hmac
 import secrets
 import struct
+import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
@@ -86,7 +89,15 @@ class Bunker:
         self._password = (password or "").strip()   # 2° fattore "qualcosa che SAI" (super-admin pw)
         self._break = (break_glass or "").strip()   # codice d'emergenza (loggato CRITICO)
         self._now = orologio or time.time
-        self._revocati = {}                  # nonce -> exp: LOGOUT server-side (denylist)
+        # nonce -> exp delle sessioni APERTE: vale solo una sessione nata in questo processo e non
+        # chiusa da un «Esci» (21/12, voci 286-288; prima era la lista dei revocati, persa a ogni
+        # riavvio). Il lucchetto: il server serve piu' richieste insieme.
+        self._vive: Dict[str, int] = {}
+        # nonce -> exp delle CHIUSE da un «Esci», fino alla scadenza, e il secondo di nascita di questo
+        # processo: servono solo a dare il NOME giusto a un rifiuto (`valida_sessione`), mai a far entrare.
+        self._chiuse: Dict[str, int] = {}
+        self._nato = int(self._now())
+        self._lucchetto = threading.Lock()
 
     @property
     def configurato(self) -> bool:
@@ -125,12 +136,18 @@ class Bunker:
         payload = {"k": "bunker", "exp": ora + DURATA_SESSIONE_SEC,
                    "ip": str(ip or ""), "iat": ora,
                    # casuale, non indirizzo + secondo: due ingressi dalla stessa rete nello stesso secondo erano la
-                   # STESSA sessione, e l'«Esci» di uno chiudeva l'altro (21/12; OWASP Session Management Cheat Sheet)
+                   # STESSA sessione (21/12; OWASP Session Management Cheat Sheet)
                    "nonce": secrets.token_hex(16)}
         try:
-            return self._firma.codifica(payload)
+            tok = self._firma.codifica(payload)
         except Exception:
             return None
+        with self._lucchetto:
+            for elenco in (self._vive, self._chiuse):                  # via le scadute: gli elenchi non crescono
+                for n in [n for n, e in elenco.items() if e <= ora]:
+                    del elenco[n]
+            self._vive[payload["nonce"]] = payload["exp"]
+        return tok
 
     def valida_sessione(self, token: Any, ip: str) -> Dict[str, Any]:
         """{'ok':bool, 'motivo':...}. Sessione valida = firma intatta + k=='bunker' +
@@ -138,31 +155,60 @@ class Bunker:
         if self._firma is None:
             return {"ok": False, "motivo": "bunker_non_configurato"}
         dati = self._firma.decodifica(token) if token else None
-        if not isinstance(dati, dict) or dati.get("k") != "bunker":
+        if not isinstance(dati, dict) or dati.get("k") != "bunker" or type(dati.get("exp")) is not int:
             return {"ok": False, "motivo": "sessione_assente_o_manomessa"}
         if int(dati.get("exp", 0)) <= int(self._now()):
             return {"ok": False, "motivo": "sessione_scaduta"}
         if str(dati.get("ip", "")) != str(ip or ""):
             return {"ok": False, "motivo": "ip_non_coincidente"}
-        if dati.get("nonce") in self._revocati:      # LOGOUT server-side: sessione revocata
-            return {"ok": False, "motivo": "sessione_revocata"}
+        with self._lucchetto:
+            aperta = dati.get("nonce") in self._vive
+            chiusa = dati.get("nonce") in self._chiuse
+        if not aperta:
+            falsa = not chiusa and self._non_nostra(dati)
+            return {"ok": False, "motivo": "sessione_mai_emessa" if falsa else "sessione_revocata"}
         return {"ok": True, "iat": dati.get("iat"), "exp": dati.get("exp")}
 
-    def revoca(self, token: Any) -> bool:
-        """LOGOUT SERVER-SIDE: mette il nonce della sessione nella denylist -> quel token
-        NON e' piu' valido, subito, su ogni worker (non solo cancellato dal browser). La
-        denylist si auto-pulisce (i nonce scaduti si buttano: la sessione dura 15 min)."""
+    def _non_nostra(self, dati: Dict[str, Any]) -> bool:
+        """Una sessione non aperta e non chiusa da un «Esci» puo' essere solo nata prima di un riavvio (la
+        scheda rimasta aperta). Se non lo e', non l'ha creata nessun ingresso: qualcuno ha la chiave della
+        firma (22/12, /code-review). Limite: chi la falsifica datandola prima dell'avvio passa per una
+        scheda vecchia, ma solo nei primi 15 minuti del processo e senza entrare."""
+        iat, exp = dati.get("iat"), dati.get("exp")
+        if type(iat) is not int or type(exp) is not int:       # `crea_sessione` scrive sempre interi
+            return True
+        return exp > int(self._now()) and (iat > self._nato or exp - iat > DURATA_SESSIONE_SEC)
+
+    def revoca(self, token: Any, ip: Optional[str] = None) -> str:
+        """LOGOUT SERVER-SIDE: «Esci» da una sessione APERTA, dallo STESSO indirizzo della
+        sessione, chiude subito TUTTE le sessioni del bunker (21/12, voci 286-288: una scheda che
+        butta la sua sessione senza dirlo al server, o un «Esci» non riuscito, la lasciavano viva
+        fino alla scadenza). Da un altro indirizzo, o senza indirizzo, chiude SOLO quella (22/12,
+        errore A della /code-review: con una sessione rubata, chi l'aveva rubata buttava fuori
+        tutti): chi puo' usare la sessione puo' chiudere tutto, chi non puo' usarla puo' solo
+        spegnerla. L'indirizzo si confronta come in `valida_sessione`. Un token gia' chiuso o
+        scaduto non chiude niente (chi e' entrato dopo resta dentro): e' morto.
+        Risponde cosa ha chiuso (22/12, perche' il registro dell'«Esci» lo possa dire): "tutte",
+        "una" (sessione VIVA chiusa da chi non e' al suo indirizzo: il caso da allarme),
+        "mai_emessa" (`_non_nostra`: da allarme anche questa), "gia_chiusa" (anche scaduta), oppure ""
+        (falso) se il token non e' una sessione del bunker."""
         if self._firma is None:
-            return False
+            return ""
         dati = self._firma.decodifica(token) if token else None
         if not isinstance(dati, dict) or dati.get("k") != "bunker" or not dati.get("nonce"):
-            return False
+            return ""
         ora = int(self._now())
-        # housekeeping: via i revocati gia' scaduti
-        for n in [n for n, e in self._revocati.items() if e <= ora]:
-            self._revocati.pop(n, None)
-        self._revocati[dati["nonce"]] = int(dati.get("exp", ora + DURATA_SESSIONE_SEC))
-        return True
+        stesso_ip = ip is not None and str(dati.get("ip", "")) == str(ip or "")
+        with self._lucchetto:
+            if self._vive.get(dati["nonce"], 0) > ora:
+                if stesso_ip:
+                    self._chiuse.update(self._vive)
+                    self._vive.clear()
+                    return "tutte"
+                self._chiuse[dati["nonce"]] = self._vive.pop(dati["nonce"])
+                return "una"
+            chiusa = dati["nonce"] in self._chiuse
+        return "mai_emessa" if not chiusa and self._non_nostra(dati) else "gia_chiusa"
 
 
 def crea_bunker(firma: Any, *, totp_secret: str = "", password: str = "",

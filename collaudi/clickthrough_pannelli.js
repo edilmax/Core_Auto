@@ -296,6 +296,7 @@ async function provaChiaveDopoEsci(browser) {
       await p.click('#btnAaCrea'); await pulito('aaPw', 'dopo «Crea»');
       await p.fill('#aaPw', 'Operatore@2');
       const rientra = async (dove) => { await p.fill('#ak', 'ak'); await p.fill('#pw', 'SuperPw@1'); await p.click('#btnEntra'); await inSala('rientro ' + dove); };
+      const nelBunker = async (dove) => { await p.goto(BASE + '/entra-bunker', { waitUntil: 'networkidle', timeout: 20000 }); await p.fill('#k', 'ak'); await p.fill('#c', 'SuperPw@1'); await Promise.all([p.waitForURL('**/bunker.html', { timeout: 20000 }), p.click('#go')]); await inSala(dove); };
       // la sessione cade con due richieste in volo: il primo 403 chiude e vuota, il secondo non cancella quello che si riscrive
       const viaTardi = await ferma(p, '**/api/bunker/integrita', risponde(403, {}));
       await p.route('**/api/bunker/export_contabile', risponde(403, {}));
@@ -310,6 +311,131 @@ async function provaChiaveDopoEsci(browser) {
       await p.waitForFunction(() => document.getElementById('loginStat').textContent.length > 3, null, { timeout: 8000 });
       if (!(await p.textContent('#loginStat')).startsWith('❌')) difetti.push('SUPER-ADMIN il server non ha annullato la sessione e la pagina dice «Uscito»');
       await p.unroute('**/api/bunker/logout');
+      // un comando che il server NON esegue si dice (22/12, /code-review): la pagina buttava via la risposta, e dopo
+      // «ATTIVA FREEZE» rifiutato restava «stato: non disponibile» coi soldi che si muovevano. Il server e' finto solo
+      // per il POST: lo stato si rilegge da quello vero. Nell'altra direzione, un comando riuscito non mostra errori
+      const COMANDI = [['#btnBlkOn', 'blocco_globale', '#blkStato'], ['#btnBlkOff', 'blocco_globale', '#blkStato'], ['#btnRtOn', 'ritenuta', '#rtStato'],
+        ['#btnRtOff', 'ritenuta', '#rtStato'], ['#btnCkOn', 'checkin_online', '#ckStato'], ['#btnCkOff', 'checkin_online', '#ckStato'], ['#btnCvAgg', 'cambio_valuta/aggiorna', '#cvStato']];
+      const GUASTI = [['il server risponde 500', risponde(500, { errore: 'errore_interno' }), true], ['la rete cade', r => r.abort(), true],
+        ['il server dice di no (200)', risponde(200, { impostato: false, aggiornato: false }), true],
+        ['la sessione e\' chiusa (403)', risponde(403, { errore: 'bunker_richiesto' }), true], ['il comando riesce', risponde(200, { ok: true }), false]];
+      // l'errore e' un AVVISO da chiudere a mano: scritto nel riquadro dello stato, una rilettura partita prima e
+      // arrivata tardi lo copriva con «operativo» (22/12, quinta /code-review)
+      let letti = []; const accetta = d => { if (d.type() === 'alert') letti.push(d.message()); return d.accept('prova'); }; p.on('dialog', accetta);
+      const [chiuso, nonConf] = await p.evaluate(() => [T.js_cmd_chiuso, T.js_cmd_no]);
+      for (const [guasto, poi, male] of GUASTI) for (const [btn, rotta, stato] of COMANDI) {
+        if (!await p.evaluate(() => !!SESS)) await rientra('prima dei comandi non eseguiti');
+        const url = '**/api/bunker/' + rotta; let partiti = 0;
+        await p.route(url, r => { if (r.request().method() !== 'POST') return r.continue(); partiti++; return poi(r); });
+        await p.evaluate(s => { document.querySelector(s).textContent = ''; document.getElementById('loginStat').textContent = ''; }, stato);
+        letti = []; await p.click(btn);
+        await p.waitForFunction(s => (document.querySelector(s).textContent + document.getElementById('loginStat').textContent).length > 3, stato, { timeout: 8000 }).catch(() => {});
+        await p.waitForTimeout(400);
+        const dove = await p.evaluate(() => SESS ? 'dentro' : 'fuori'), atteso = guasto.includes('403') ? chiuso : nonConf;
+        if (partiti !== 1) throw new Error(`PREMESSA MANCANTE: ${btn} ha mandato ${partiti} comandi, ne serve uno`);
+        if (letti.length !== (male ? 1 : 0) || (male && !letti[0].startsWith('❌ ' + atteso))) difetti.push(`SUPER-ADMIN ${btn}, ${guasto}: avvisi ${JSON.stringify(letti).slice(0, 80)}`);
+        if ((dove === 'fuori') !== guasto.includes('403')) difetti.push(`SUPER-ADMIN ${btn}, ${guasto}: la pagina resta ${dove}`);
+        await p.unroute(url);
+      }
+      // la rete che si BLOCCA (nessuna risposta, nessun errore): scaduto il tempo si dice «non confermato» anche se lo
+      // stato non si rilegge, e mentre si aspetta non resta in vista lo stato di prima (22/12, seconda /code-review)
+      const FREEZE = '**/api/bunker/blocco_globale', scritto = () => p.textContent('#blkStato');
+      if (!await p.evaluate(() => !!SESS)) await rientra('prima della rete bloccata');
+      let fermi = 0; await p.route(FREEZE, () => { fermi++; });
+      await p.evaluate(() => { window.__TEMPO_MAX_MS = 1500; document.getElementById('blkStato').textContent = 'STATO DI PRIMA'; });
+      letti = []; await p.click('#btnBlkOn'); await p.waitForTimeout(500);
+      if ((await scritto()).includes('STATO DI PRIMA')) difetti.push('SUPER-ADMIN «ATTIVA FREEZE» in attesa del server: resta in vista lo stato di prima');
+      await p.waitForTimeout(3000);
+      if (!fermi) throw new Error('PREMESSA MANCANTE: con la rete bloccata il FREEZE non e\' partito');
+      if (!letti.some(m => m.includes(nonConf))) difetti.push(`SUPER-ADMIN «ATTIVA FREEZE» con la rete bloccata: nessun avviso, la pagina scrive «${(await scritto()).slice(0, 60)}»`);
+      await p.evaluate(() => { delete window.__TEMPO_MAX_MS; }); await p.unroute(FREEZE);
+      // comando rifiutato (403, la rete e' cambiata): la sessione che la pagina butta si chiude anche sul server; se non
+      // ci si riesce, resta scritto che il comando non e' partito e si puo' riprovare
+      for (const [caso, esciVa] of [['«Esci» arriva', true], ['«Esci» non arriva', false]]) {
+        if (!await p.evaluate(() => !!SESS)) await rientra('prima del comando rifiutato, ' + caso);
+        const buttata = await p.evaluate(() => SESS);
+        const vivaSulServer = async () => (await p.context().request.get(BASE + '/api/bunker/integrita', { headers: { 'X-Admin-Key': 'ak', 'X-Bunker-Session': buttata } })).status() === 200;
+        if (!await vivaSulServer()) throw new Error('PREMESSA MANCANTE: la sessione non e\' viva prima del comando rifiutato');
+        await p.route(FREEZE, r => r.request().method() === 'POST' ? risponde(403, { errore: 'bunker_richiesto' })(r) : r.continue());
+        if (!esciVa) await p.route('**/api/bunker/logout', r => r.abort());
+        await p.click('#btnBlkOn'); await p.waitForFunction(() => !SESS, null, { timeout: 8000 }).catch(() => {}); await p.waitForTimeout(1000);
+        const detto = await p.textContent('#loginStat'), nome = `SUPER-ADMIN comando rifiutato, ${caso}`;
+        if (!detto.startsWith('❌ ' + await p.evaluate(() => T.js_cmd_chiuso))) difetti.push(`${nome}: la pagina scrive «${detto.slice(0, 60)}»`);
+        if (esciVa && await vivaSulServer()) difetti.push(`${nome}: la sessione buttata dalla pagina resta VIVA sul server`);
+        if (await p.isVisible('#btnRiprovaEsci') === esciVa) difetti.push(`${nome}: «riprova» ${esciVa ? 'in vista senza motivo' : 'non si vede e la sessione resta viva'}`);
+        await p.unroute(FREEZE); if (!esciVa) await p.unroute('**/api/bunker/logout');
+      }
+      // il server non riconosce piu' quella sessione (chiave della firma cambiata): non c'e' niente da chiudere, si rientra
+      if (!await p.evaluate(() => !!SESS)) await rientra('prima della sessione non riconosciuta');
+      await p.route(FREEZE, r => r.request().method() === 'POST' ? risponde(403, { errore: 'bunker_richiesto' })(r) : r.continue());
+      await p.route('**/api/bunker/logout', risponde(200, { ok: true, revocata: false, chiuse: '' }));
+      await p.click('#btnBlkOn'); await p.waitForFunction(() => !SESS, null, { timeout: 8000 }); await p.waitForTimeout(800);
+      await p.fill('#ak', 'ak'); await p.fill('#pw', 'SuperPw@1'); await p.click('#btnEntra');
+      await p.waitForSelector('#sala', { state: 'visible', timeout: 5000 }).catch(() => difetti.push('SUPER-ADMIN sessione non riconosciuta dal server: non si rientra piu\' finche\' non si ricarica la pagina'));
+      await p.unroute(FREEZE); await p.unroute('**/api/bunker/logout'); await p.evaluate(() => esci());
+      if (await p.evaluate(() => !!USCITA)) await p.reload({ waitUntil: 'networkidle' });
+      // sessione scaduta mentre la finestrella aspettava: il comando non parte (sul server sarebbe un allarme) e si dice
+      await rientra('prima della sessione scaduta'); let inutili = 0; await p.route(FREEZE, r => { if (r.request().method() === 'POST') inutili++; return r.continue(); });
+      await p.evaluate(() => { EXP = Date.now() - 1; document.getElementById('btnBlkOn').click(); });   // insieme: il controllo ogni 10 secondi della pagina, scattando in mezzo, uscirebbe da solo
+      await p.waitForTimeout(800);
+      if (inutili) difetti.push('SUPER-ADMIN sessione scaduta: il comando parte lo stesso e sul server e\' un allarme falso');
+      if (!(await p.textContent('#loginStat')).startsWith('❌')) difetti.push('SUPER-ADMIN sessione scaduta: il comando non parte e la pagina non lo dice');
+      await p.unroute(FREEZE);
+      // il rifiuto (403) arriva TARDI: (a) quando si e' gia' rientrati, non butta fuori dalla sessione nuova; (b) quando
+      // un'altra scheda ha fatto «Esci», si legge prima che la pagina cambi, anche con un secondo comando gia' finito;
+      // (c) quando l'«Esci» non e' riuscito e si rientra (22/12, terza e quarta /code-review)
+      const rifiutoTardi = async (poi) => { let via, partito; const libero = new Promise(r => { via = r; }), inVolo = new Promise(r => { partito = r; });
+        await p.route(FREEZE, async r => { if (r.request().method() !== 'POST') return r.continue(); partito(); await libero; return poi(r).catch(() => {}); });
+        await p.click('#btnBlkOn'); await inVolo; return via; };
+      const no403 = risponde(403, { errore: 'bunker_richiesto' }), esciAltrove = () => p.evaluate(() => { new BroadcastChannel('bookinvip_admin_esci').postMessage('esci'); });
+      letti = []; await rientra('prima del rifiuto in ritardo'); let arriva = await rifiutoTardi(no403);
+      await p.evaluate(() => esci()); await rientra('col rifiuto ancora in viaggio'); const nuova = await p.evaluate(() => SESS);
+      arriva(); await p.waitForTimeout(1200);
+      if (await p.evaluate(() => SESS) !== nuova) difetti.push('SUPER-ADMIN il rifiuto in ritardo di un comando vecchio butta fuori dalla sessione nuova');
+      else if (!letti.some(m => m.includes(chiuso))) difetti.push('SUPER-ADMIN rientrati, il rifiuto in ritardo di un comando vecchio non si dice');
+      await p.unroute(FREEZE);
+      if (!await p.evaluate(() => !!SESS)) await rientra('prima dell\'«Esci» non riuscito');
+      letti = []; arriva = await rifiutoTardi(r => r.abort());
+      await p.route('**/api/bunker/logout', r => r.abort()); await esciAltrove(); await p.waitForFunction(() => !SESS, null, { timeout: 8000 });
+      arriva(); await p.waitForSelector('#btnRiprovaEsci', { state: 'visible', timeout: 8000 }).catch(() => {}); await p.waitForTimeout(500);
+      await p.unroute('**/api/bunker/logout'); await p.unroute(FREEZE); await rientra('dopo l\'«Esci» non riuscito');
+      if (!letti.some(m => m.includes(nonConf))) difetti.push('SUPER-ADMIN «Esci» non riuscito con «ATTIVA FREEZE» in volo, poi si rientra: nessuno dice che non e\' confermato');
+      letti = []; arriva = await rifiutoTardi(no403);
+      await p.route('**/api/bunker/cambio_valuta/aggiorna', risponde(200, { aggiornato: true })); await p.click('#btnCvAgg'); await p.waitForTimeout(500);
+      await esciAltrove(); await p.waitForTimeout(1500);
+      arriva(); await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => difetti.push('SUPER-ADMIN «Esci» da un\'altra scheda con un comando in volo: la pagina non esce'));
+      if (!letti.some(m => m.includes(chiuso))) difetti.push('SUPER-ADMIN «Esci» da un\'altra scheda mentre «ATTIVA FREEZE» viene rifiutato: la pagina cambia e non lo dice');
+      await p.unroute(FREEZE); await p.unroute('**/api/bunker/cambio_valuta/aggiorna');
+      // comando riuscito ma la rilettura dello stato resta appesa: «Esci» non la aspetta
+      await nelBunker('prima della rilettura appesa');
+      let appese = 0; await p.route(FREEZE, r => { if (r.request().method() === 'POST') return risponde(200, { impostato: true })(r); appese++; });
+      await p.click('#btnBlkOn'); await p.waitForTimeout(800); if (!appese) throw new Error('PREMESSA MANCANTE: la rilettura dello stato non e\' partita');
+      await p.click('#btnEsci'); await p.waitForURL('**/entra-bunker', { timeout: 6000 }).catch(() => difetti.push('SUPER-ADMIN «Esci» con la rilettura dello stato appesa: la pagina resta ferma'));
+      await p.unroute(FREEZE); p.off('dialog', accetta);
+      // «Esci» che chiude solo questa sessione, ma va ripetuto (il cookie di pagina non si annulla al primo colpo): alla
+      // seconda il server risponde «gia_chiusa», e l'avviso che le altre restano aperte non si perde
+      for (const [caso, guasto] of [['risponde 500', risponde(500, {})], ['non arriva', r => r.abort()]]) {
+        await nelBunker('prima di «Esci» da ripetere, ' + caso);
+        const avvisi = []; const segna = d => { avvisi.push(d.message()); d.accept(); }; p.on('dialog', segna);
+        let volte = 0; await p.route('**/api/bunker/logout', r => risponde(200, { ok: true, revocata: true, chiuse: volte++ ? 'gia_chiusa' : 'una' })(r));
+        await p.route('**/api/gate/logout', guasto);
+        await p.click('#btnEsci'); await p.waitForSelector('#btnRiprovaEsci', { state: 'visible', timeout: 8000 });
+        await p.unroute('**/api/gate/logout'); await p.click('#btnRiprovaEsci');
+        await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => difetti.push(`SUPER-ADMIN «Esci» ripetuto, il cookie ${caso}: la pagina non esce`));
+        if (avvisi.length !== 1) difetti.push(`SUPER-ADMIN «Esci» ripetuto, il cookie ${caso}: ${avvisi.length} avvisi che le altre sessioni restano aperte, ne serve uno`);
+        p.off('dialog', segna); await p.unroute('**/api/bunker/logout');
+      }
+      // «Esci» che chiude solo questa sessione (indirizzo cambiato: Wi-Fi e poi 4G): si dice che le altre restano aperte;
+      // con «tutte» nessun avviso
+      for (const [chiuse, avvisa] of [['una', true], ['tutte', false]]) {
+        await nelBunker('prima di «Esci» che chiude ' + chiuse);
+        const avvisi = []; const segna = d => { avvisi.push(d.message()); d.accept(); }; p.on('dialog', segna);
+        await p.route('**/api/bunker/logout', risponde(200, { ok: true, revocata: true, chiuse }));
+        await p.click('#btnEsci'); await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => difetti.push(`SUPER-ADMIN «Esci» che chiude ${chiuse}: la pagina non esce`));
+        if ((avvisi.length === 1) !== avvisa || avvisi.length > 1) difetti.push(`SUPER-ADMIN «Esci» che chiude ${chiuse}: avvisi ${JSON.stringify(avvisi)}`);
+        p.off('dialog', segna); await p.unroute('**/api/bunker/logout');
+      }
+      await nelBunker('dopo gli avvisi di «Esci»'); await p.evaluate(() => esci());   // si riparte dalla schermata d'ingresso, come prima
       // «Esci» col server lento: la chiave sparisce subito, le due chiusure partono insieme e sopravvivono alla scheda
       // chiusa, e finche' non finiscono non si rientra (la risposta in ritardo toglierebbe il permesso appena avuto).
       // Nello stesso browser e' rimasto il biglietto di un operatore: anche quello si annulla, qui e sul server
@@ -357,7 +483,6 @@ async function provaChiaveDopoEsci(browser) {
       else { await riprova.first().click(); await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => {}); if (!rimandate.includes(sessione)) difetti.push('SUPER-ADMIN riprovando «Esci» la sessione rimasta aperta non si chiude'); }
       // «Esci» non arrivato al server e poi, invece del «riprova», si rientra (quarta revisione): la sessione rimasta
       // aperta si chiude lo stesso, non resta valida fino alla scadenza
-      const nelBunker = async (dove) => { await p.goto(BASE + '/entra-bunker', { waitUntil: 'networkidle', timeout: 20000 }); await p.fill('#k', 'ak'); await p.fill('#c', 'SuperPw@1'); await Promise.all([p.waitForURL('**/bunker.html', { timeout: 20000 }), p.click('#go')]); await inSala(dove); };
       await nelBunker('ingresso prima dell\'«Esci» fallito');
       const vecchia = await p.evaluate(() => SESS);
       const aperta = async () => (await p.context().request.get(BASE + '/api/bunker/integrita', { headers: { 'X-Admin-Key': 'ak', 'X-Bunker-Session': vecchia } })).status();
@@ -410,10 +535,16 @@ async function provaChiaveDopoEsci(browser) {
       await p.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });   // resta il permesso di pagina, torna il modulo
       await p.goto(BASE + ruolo.panel + '.html', { waitUntil: 'networkidle', timeout: 20000 });
       await giri[nome](p, scopri, pulito);
-    } catch (e) { difetti.push(`${chi}NON ESEGUITA: ${String(e).slice(0, 200)}`); }
+    } catch (e) { difetti.push(`${chi}NON ESEGUITA: ${String(e && e.stack || e).slice(0, 1500)}`); }
     await ctx.close();
   };
-  await Promise.all(Object.keys(giri).flatMap(n => Object.keys(VIEWPORTS).map(v => uno(n, v))));
+  // I giri SUPER-ADMIN uno dopo l'altro (22/12, cura 286-288): «Esci» dal bunker, dallo stesso
+  // indirizzo, chiude TUTTE le sessioni del bunker sul server; PC e Mobile insieme sullo stesso server
+  // si buttavano fuori a vicenda, cioe' rossi a caso. Gli altri giri restano in parallelo: il giro
+  // ADMIN usa una sessione del bunker finta, che il server non sa chiudere.
+  const superAdminInFila = async () => { for (const v of Object.keys(VIEWPORTS)) await uno('SUPER-ADMIN', v); };
+  await Promise.all([superAdminInFila(), ...Object.keys(giri).filter(n => n !== 'SUPER-ADMIN')
+    .flatMap(n => Object.keys(VIEWPORTS).map(v => uno(n, v)))]);
   return difetti;
 }
 

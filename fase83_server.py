@@ -4293,8 +4293,8 @@ class RouterHTTP:
 
     def _bunker_auth(self, headers, *, azione=""):
         """True se il chiamante ha una sessione Bunker valida (X-Bunker-Session + IP).
-        Ogni negazione su un'azione protetta e' loggata CRITICA (tentativo di operare senza
-        bunker = possibile intrusione)."""
+        Una sessione presente ma non valida e' loggata CRITICA (possibile intrusione); restano
+        WARNING la sessione assente e quella chiusa (scheda rimasta aperta: vedi sotto)."""
         bunker = getattr(self._sys, "bunker", None)
         ip = self._client_ip(headers)
         if bunker is None or not bunker.configurato:
@@ -4313,8 +4313,13 @@ class RouterHTTP:
         if not r.get("ok"):
             # Sessione PRESENTE ma non valida (manomessa, scaduta, di un altro IP):
             # questo si' che e' un tentativo di operare senza il secondo muro.
-            logger.critical("BUNKER: accesso NEGATO azione=%s motivo=%s ip=%s",
-                            azione or "?", r.get("motivo"), ip)
+            # ⛔ Tranne «sessione_revocata» (22/12, errore B della /code-review): il bunker guarda
+            # l'indirizzo PRIMA dell'elenco delle sessioni aperte, quindi qui arriva lo STESSO
+            # indirizzo della sessione: la scheda rimasta aperta dopo un riavvio (ogni deploy) o
+            # dopo un «Esci». Scritta CRITICAL, fase178 ne faceva un allarme falso (ferrea 10).
+            motivo = r.get("motivo")
+            logger.log(logging.WARNING if motivo == "sessione_revocata" else logging.CRITICAL,
+                       "BUNKER: accesso NEGATO azione=%s motivo=%s ip=%s", azione or "?", motivo, ip)
             return False
         logger.warning("BUNKER: azione '%s' autorizzata ip=%s", azione or "?", ip)
         return True
@@ -5076,30 +5081,37 @@ class RouterHTTP:
                      "corrotto": ("# NON CHIUSO / CORROTTO" in csv_txt)}
 
     def _bunker_logout(self, body, headers):
-        """LOGOUT SERVER-SIDE del Bunker: revoca la sessione (nonce in denylist) -> quel
-        token e' morto SUBITO, non solo cancellato dal browser. Sempre 200 (idempotente:
-        anche un token gia' morto va bene). Auditato."""
+        """LOGOUT SERVER-SIDE del Bunker: quel token e' morto SUBITO sul server, non solo
+        cancellato dal browser; dallo STESSO indirizzo della sessione si chiudono TUTTE le
+        sessioni del bunker, da un altro solo quella (`fase180_bunker.revoca`, 22/12). Sempre
+        200 (idempotente: anche un token gia' morto va bene). Auditato."""
         bunker = getattr(self._sys, "bunker", None)
         tok = headers.get("X-Bunker-Session", "") or headers.get("x-bunker-session", "")
-        revocata = True                    # niente sessione da revocare = niente da promettere
+        revocata, chiuse = True, ""        # niente sessione da revocare = niente da promettere
         if bunker is not None and tok:
             try:
-                revocata = bool(bunker.revoca(tok))
+                chiuse = bunker.revoca(tok, self._client_ip(headers))
+                revocata = bool(chiuse)
                 if revocata:
-                    logger.warning("BUNKER: logout (sessione revocata) ip=%s",
-                                   self._client_ip(headers))
+                    # «una» = una sessione VIVA chiusa da chi non e' al suo indirizzo: e' la prova di una
+                    # sessione rubata, come `ip_non_coincidente` sulle altre porte (22/12, /code-review).
+                    # «mai_emessa» = firmata con la nostra chiave e non creata da noi: la chiave e' rubata.
+                    logger.log(logging.CRITICAL if chiuse in ("una", "mai_emessa") else logging.WARNING,
+                               "BUNKER: logout chiuse=%s ip=%s", chiuse, self._client_ip(headers))
             except Exception:
                 # La promessa nella descrizione ("quel token e' morto SUBITO") diventerebbe
                 # FALSA: il token resta VIVO. Conta proprio quando si fa logout perche' si
                 # sospetta un furto -- l'unico momento in cui la revoca serve davvero, sul
                 # pannello dei soldi. Non si dichiara un successo che non c'e' stato.
-                revocata = False
+                revocata, chiuse = False, "errore"
                 logger.error("BUNKER: REVOCA FALLITA al logout ip=%s -> il token resta VIVO "
                              "fino alla scadenza naturale", self._client_ip(headers),
                              exc_info=True)
         # gatekeeper: il cookie si toglie COMUNQUE (il browser non lo usa piu'), ma `revocata`
         # dice la verita' su cosa e' successo davvero lato server.
-        return 200, {"ok": True, "revocata": revocata, "_cookie": [("bv_bunker", "", 0)]}
+        # `chiuse` dice QUANTE (22/12): «una» = le altre restano aperte, e la pagina lo scrive; vuoto = non
+        # c'era una sessione nostra da chiudere; «errore» = la chiusura e' fallita e si riprova.
+        return 200, {"ok": True, "revocata": revocata, "chiuse": chiuse, "_cookie": [("bv_bunker", "", 0)]}
 
     def _bunker_stato(self, query, headers):
         """Sala di controllo (read-only): conferma di essere nel Bunker + auto-diagnosi

@@ -258,6 +258,66 @@ class TestBunkerEndpoint(unittest.TestCase):
                                {"X-Bunker-Session": sess, "X-Forwarded-For": "203.0.113.1"})
         self.assertEqual(s, 403)
 
+    def _stato(self, sess, ip):
+        return self.r.gestisci("GET", "/api/bunker/stato", {}, None,
+                               {"X-Bunker-Session": sess, "X-Forwarded-For": ip})[0]
+
+    def test_l_esci_da_un_ALTRO_indirizzo_non_butta_fuori_gli_altri(self):
+        """Errore A della /code-review (21/12, cura 286-288): «Esci» da una sessione aperta chiude
+        TUTTE le sessioni del bunker, ma `revoca` non guardava l'indirizzo. Con una sessione aperta
+        rubata, da un altro indirizzo, `POST /api/bunker/logout` buttava fuori tutti: il fondatore
+        chiuso fuori dal pannello dei soldi da chi gli ha rubato la sessione. Ora da un altro
+        indirizzo si chiude solo quella sessione; dallo STESSO indirizzo si chiudono tutte."""
+        bun = self.sis.bunker
+        rubata = bun.crea_sessione("203.0.113.1")
+        altra = bun.crea_sessione("203.0.113.1")
+        lontana = bun.crea_sessione("203.0.113.2")
+        s, body = self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                                  {"X-Bunker-Session": rubata, "X-Forwarded-For": "198.51.100.7"})
+        self.assertEqual((s, body.get("revocata")), (200, True), body)
+        self.assertEqual(self._stato(rubata, "203.0.113.1"), 403, "la sessione usata per uscire e' viva")
+        self.assertEqual(self._stato(altra, "203.0.113.1"), 200,
+                         "un «Esci» da un ALTRO indirizzo ha buttato fuori una sessione di 203.0.113.1")
+        self.assertEqual(self._stato(lontana, "203.0.113.2"), 200,
+                         "un «Esci» da un ALTRO indirizzo ha buttato fuori una sessione di 203.0.113.2")
+        # l'altra direzione: dallo STESSO indirizzo della sessione «Esci» le chiude tutte (286-288)
+        s, _ = self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                               {"X-Bunker-Session": altra, "X-Forwarded-For": "203.0.113.1"})
+        self.assertEqual(s, 200)
+        self.assertEqual(self._stato(altra, "203.0.113.1"), 403)
+        self.assertEqual(self._stato(lontana, "203.0.113.2"), 403,
+                         "un «Esci» dallo STESSO indirizzo non chiude piu' tutte le sessioni")
+
+    def test_l_esci_da_un_ALTRO_indirizzo_con_la_sessione_viva_e_CRITICAL(self):
+        """Rilievo della /code-review del 22/12: un «Esci» con una sessione ANCORA VIVA mandato da un
+        indirizzo che non e' il suo e' la prova di una sessione rubata (sulle altre porte del bunker
+        lo stesso caso e' CRITICAL `ip_non_coincidente`), ma il registro lo scriveva WARNING
+        «sessione chiusa»: fase178 non gridava e il furto passava inosservato. Ora il registro dice
+        cosa e' stato chiuso; CRITICAL solo per quel caso, gli altri restano WARNING (ferrea 10)."""
+        import logging
+        bun = self.sis.bunker
+        rubata = bun.crea_sessione("203.0.113.1")
+        mia = bun.crea_sessione("203.0.113.1")
+
+        def esci(tok, ip):
+            with self.assertLogs("core_auto.server", level="WARNING") as reg:
+                s, body = self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                                          {"X-Bunker-Session": tok, "X-Forwarded-For": ip})
+            self.assertEqual((s, body.get("revocata")), (200, True), body)
+            righe = [r for r in reg.records if "BUNKER: logout" in r.getMessage()]
+            self.assertEqual(len(righe), 1, [r.getMessage() for r in reg.records])
+            return righe[0]
+
+        r = esci(rubata, "198.51.100.7")
+        self.assertEqual((logging.getLevelName(r.levelno), "chiuse=una" in r.getMessage()), ("CRITICAL", True),
+                         "una sessione VIVA chiusa da un ALTRO indirizzo non e' un allarme: %r" % r.getMessage())
+        r = esci(rubata, "198.51.100.7")
+        self.assertEqual((logging.getLevelName(r.levelno), "chiuse=gia_chiusa" in r.getMessage()), ("WARNING", True),
+                         "un token gia' chiuso: %r" % r.getMessage())
+        r = esci(mia, "203.0.113.1")
+        self.assertEqual((logging.getLevelName(r.levelno), "chiuse=tutte" in r.getMessage()), ("WARNING", True),
+                         "un «Esci» normale, dal suo indirizzo: %r" % r.getMessage())
+
     def test_logout_FALLITO_non_puo_dichiarare_ok(self):
         """IL LOGOUT DEL BUNKER NON PUO' MENTIRE.
 
@@ -282,7 +342,7 @@ class TestBunkerEndpoint(unittest.TestCase):
         class _RevocaRotta:
             def __init__(self, vero): self._v = vero
             def __getattr__(self, n): return getattr(self._v, n)
-            def revoca(self, tok): raise RuntimeError("denylist non scrivibile")
+            def revoca(self, tok, ip=None): raise RuntimeError("denylist non scrivibile")
         self.sis.bunker = _RevocaRotta(self.sis.bunker)
 
         with self.assertLogs("core_auto", level="ERROR") as reg:
@@ -435,25 +495,24 @@ class TestBunkerSeiBuchiTrovatiDallaMutazione(unittest.TestCase):
             except Exception as e:
                 self.fail("la revoca esplode su %r: %s: %s" % (storto, type(e).__name__, e))
 
-    def test_la_lista_dei_revocati_si_SVUOTA_da_sola(self):
-        """`if e <= ora` con `<`: i nonce che scadono **esattamente adesso** non vengono mai
-        buttati via. Su un server che gira per mesi la lista dei revocati cresce e non
-        scende: memoria che si mangia da sola, un logout alla volta. Il modulo lo dichiara --
-        «la denylist si auto-pulisce» -- ed e' una promessa che va mantenuta."""
-        t = self.b.valida_sessione(self.b.crea_sessione("1.2.3.4"), "1.2.3.4")
-        self.assertTrue(t["ok"])
+    def test_il_registro_delle_sessioni_vive_si_SVUOTA_da_solo(self):
+        """`if e <= ora` con `<`: le sessioni che scadono **esattamente adesso** non vengono mai
+        buttate via. Su un server che gira per mesi l'elenco cresce e non scende: memoria che si
+        mangia da sola, un ingresso alla volta. Fino al 21/12 sera era la lista dei revocati
+        (`_revocati`); da allora e' l'elenco delle sessioni APERTE (`_vive`, voci 286-288), con
+        la stessa promessa di pulizia."""
         tok = self.b.crea_sessione("1.2.3.4")
-        self.assertTrue(self.b.revoca(tok))
-        self.assertEqual(1, len(self.b._revocati), "il nonce revocato non e' stato registrato")
-        # l'orologio arriva ESATTAMENTE alla scadenza di quel nonce
-        scadenza = list(self.b._revocati.values())[0]
-        self.clock["t"] = float(scadenza)
-        self.b.revoca(self.b.crea_sessione("9.9.9.9"))     # un giro qualunque fa pulizia
-        self.assertNotIn(tok, self.b._revocati)
-        self.assertEqual(1, len(self.b._revocati),
-                         "la lista dei revocati non si e' svuotata al momento esatto della "
+        self.assertTrue(self.b.valida_sessione(tok, "1.2.3.4")["ok"])
+        nonce = self.firma.decodifica(tok)["nonce"]
+        self.assertEqual({nonce}, set(self.b._vive), "la sessione aperta non e' stata registrata")
+        # l'orologio arriva ESATTAMENTE alla scadenza di quella sessione
+        self.clock["t"] = float(self.b._vive[nonce])
+        self.b.crea_sessione("9.9.9.9")                     # un ingresso qualunque fa pulizia
+        self.assertNotIn(nonce, self.b._vive)
+        self.assertEqual(1, len(self.b._vive),
+                         "l'elenco delle sessioni non si e' svuotato al momento esatto della "
                          "scadenza: su un server che gira per mesi cresce e basta (%r)"
-                         % (self.b._revocati,))
+                         % (self.b._vive,))
 
     def test_IMPORTARE_il_bunker_non_stampa_e_non_genera_segreti(self):
         """⛔ `if __name__ == "__main__":` con `!=`.

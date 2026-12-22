@@ -20,8 +20,6 @@
       "Bash(rm -rf /var/lib/docker/volumes:*)",
       "Bash(git push --no-verify:*)",
       "Bash(git commit --no-verify:*)",
-      "Write(./.env)",
-      "Write(./.env.casavip)",
       "Edit(./.env)",
       "Edit(./.env.casavip)"
     ]

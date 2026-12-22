@@ -50,11 +50,50 @@ class TestUnaPortaChiusaNonEUnaIntrusione(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def _chiama(self, sessione=None):
-        h = {"X-Admin-Key": "ak", "X-Forwarded-For": "203.0.113.9"}
+    def _chiama(self, sessione=None, ip="203.0.113.9"):
+        h = {"X-Admin-Key": "ak", "X-Forwarded-For": ip}
         if sessione is not None:
             h["X-Bunker-Session"] = sessione
         return self.r.gestisci("GET", "/api/bunker/integrita", {}, None, h)
+
+    def test_una_sessione_CHIUSA_dallo_stesso_indirizzo_e_403_e_WARNING_non_CRITICAL(self):
+        """Errore B della /code-review (21/12, cura 286-288): dopo ogni deploy (un riavvio chiude
+        tutte le sessioni) e dopo ogni «Esci» la scheda rimasta aperta manda la sessione chiusa, e
+        `_bunker_auth` la scriveva CRITICAL: `fase178_watchdog` ne faceva un allarme al fondatore,
+        falso (ferrea 10). L'indirizzo il bunker lo controlla PRIMA della chiusura: chi arriva a
+        «sessione_revocata» e' lo stesso indirizzo di quella sessione, non un estraneo."""
+        import logging
+        tok = self.sis.bunker.crea_sessione("203.0.113.9")
+        self.assertTrue(self.sis.bunker.revoca(tok), "misura non valida: la sessione non si chiude")
+        with self.assertLogs("core_auto.server", level="WARNING") as reg:
+            s, _ = self._chiama(tok)
+        self.assertEqual(s, 403, "una sessione chiusa apre ancora la porta")
+        negati = [r for r in reg.records if "accesso NEGATO" in r.getMessage()]
+        self.assertTrue(any("sessione_revocata" in r.getMessage() for r in negati),
+                        "misura non valida: la negazione non dice «sessione_revocata»: %r"
+                        % ([r.getMessage() for r in negati],))
+        # mutante sopravvissuto del 22/12 (`azione or "?"` -> `and`): la riga deve dire QUALE porta
+        self.assertTrue(all("azione=integrita " in r.getMessage() for r in negati),
+                        "la riga non dice quale porta del bunker e' stata negata: %r"
+                        % ([r.getMessage() for r in negati],))
+        self.assertTrue(all(r.levelno < logging.CRITICAL for r in negati),
+                        "una sessione CHIUSA mandata dal suo stesso indirizzo e' scritta CRITICAL: "
+                        "dopo ogni deploy e ogni «Esci» il fondatore riceve un allarme falso. "
+                        "Livelli: %r" % ([logging.getLevelName(r.levelno) for r in negati],))
+
+    def test_una_sessione_CHIUSA_da_un_ALTRO_indirizzo_resta_CRITICAL(self):
+        """L'altra direzione dell'errore B: la stessa sessione chiusa, mandata da un indirizzo che
+        non e' il suo, e' una sessione rubata, e resta un'intrusione."""
+        import logging
+        tok = self.sis.bunker.crea_sessione("203.0.113.9")
+        self.assertTrue(self.sis.bunker.revoca(tok), "misura non valida: la sessione non si chiude")
+        with self.assertLogs("core_auto.server", level="WARNING") as reg:
+            s, _ = self._chiama(tok, ip="198.51.100.7")
+        self.assertEqual(s, 403)
+        negati = [r for r in reg.records if "accesso NEGATO" in r.getMessage()]
+        self.assertTrue(negati and all(r.levelno == logging.CRITICAL for r in negati),
+                        "una sessione usata da un ALTRO indirizzo non e' piu' CRITICAL: %r"
+                        % ([(logging.getLevelName(r.levelno), r.getMessage()) for r in negati],))
 
     def test_senza_sessione_e_403_e_WARNING_non_CRITICAL(self):
         import logging
