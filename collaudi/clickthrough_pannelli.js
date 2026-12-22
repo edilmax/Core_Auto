@@ -413,7 +413,13 @@ async function provaChiaveDopoEsci(browser) {
     } catch (e) { difetti.push(`${chi}NON ESEGUITA: ${String(e).slice(0, 200)}`); }
     await ctx.close();
   };
-  await Promise.all(Object.keys(giri).flatMap(n => Object.keys(VIEWPORTS).map(v => uno(n, v))));
+  // I giri SUPER-ADMIN uno dopo l'altro (22/12, cura 286-288): «Esci» dal bunker, dallo stesso
+  // indirizzo, chiude TUTTE le sessioni del bunker sul server; PC e Mobile insieme sullo stesso server
+  // si buttavano fuori a vicenda, cioe' rossi a caso. Gli altri giri restano in parallelo: il giro
+  // ADMIN usa una sessione del bunker finta, che il server non sa chiudere.
+  const superAdminInFila = async () => { for (const v of Object.keys(VIEWPORTS)) await uno('SUPER-ADMIN', v); };
+  await Promise.all([superAdminInFila(), ...Object.keys(giri).filter(n => n !== 'SUPER-ADMIN')
+    .flatMap(n => Object.keys(VIEWPORTS).map(v => uno(n, v)))]);
   return difetti;
 }
 
