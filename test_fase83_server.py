@@ -19728,6 +19728,7 @@ class TestIlServerDelBunkerScriveIlVeroNelRegistro(unittest.TestCase):
         self.sis = crea_sistema(ConfigCasaVIP(
             abilitato=True, segreto_hmac=b"h" * 32, db_catalogo=f"{d}/c.db",
             db_inventario=f"{d}/i.db", db_registro_host=f"{d}/r.db",
+            db_payout=f"{d}/p.db", db_checkin=f"{d}/ck.db",        # accanto nascono i tre interruttori
             db_finanza=f"{d}/fin.db", bunker_password=_CHIAVE_BUNKER_DI_PROVA))
         self.r = fase83_server.crea_router(self.sis, host_key="hk", admin_key="ak")
         self.assertTrue(self.sis.bunker.configurato, "misura non valida: il bunker non e' acceso")
@@ -19812,6 +19813,103 @@ class TestIlServerDelBunkerScriveIlVeroNelRegistro(unittest.TestCase):
                 self.assertLogs("core_auto.server", level="ERROR"):
             rotta = esci()
         self.assertEqual((rotta["revocata"], rotta["chiuse"]), (False, "errore"))
+
+    def test_un_token_con_un_carattere_strano_e_un_token_falso_non_un_guasto_nostro(self):
+        """22/12, /code-review: con `X-Bunker-Session: é.x` uno sconosciuto faceva scrivere ERROR «REVOCA
+        FALLITA, il token resta VIVO» per un token mai esistito, e 500 alle altre porte."""
+        for tok in ("\u00e9.x", "x.\u00e9"):
+            for r in self._negazioni(tok, "198.51.100.9"):
+                self.assertEqual((r.levelname, "motivo=sessione_assente_o_manomessa " in r.getMessage()),
+                                 ("CRITICAL", True), r.getMessage())
+            with self.assertLogs("core_auto.server", level="WARNING") as reg:
+                logging.getLogger("core_auto.server").warning("segnaposto: assertLogs pretende una riga")
+                s, body = self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                                          {"X-Bunker-Session": tok, "X-Forwarded-For": "198.51.100.9"})
+            self.assertEqual((s, body.get("revocata")), (200, False), body)
+            self.assertEqual([r.getMessage() for r in reg.records if r.levelno >= logging.ERROR], [],
+                             "un token inventato da uno sconosciuto manda un allarme falso")
+
+    def test_le_altre_porte_con_un_carattere_strano_rispondono_no_senza_lanciare(self):
+        """22/12, stessa famiglia: `compare_digest` su due testi LANCIA sul non ASCII. La chiave admin strana
+        insieme a un biglietto operatore, il cookie delle pagine riservate, il codice di Telegram (li'
+        Telegram rimanda lo stesso messaggio a ogni 500, quindi un allarme falso dopo l'altro)."""
+        self.assertIsNone(self.r._ruolo_operatore({"X-Admin-Key": "\u00e9", "X-Admin-Op": "x"}))
+        self.assertEqual(self.r._ruolo_operatore({"X-Admin-Key": "ak"}), "admin", "la chiave vera non entra")
+        buono = self.r._gate_firma("admin", 3600)
+        self.assertFalse(self.r._gate_valida(buono + "\u00e9", "admin"))
+        self.assertTrue(self.r._gate_valida(buono, "admin"), "il cookie vero non entra")
+        codice = self.r._tg_firma_payload("host_1")
+        self.assertIsNone(self.r._tg_verifica_payload(codice + "\u00e9"))
+        self.assertEqual(self.r._tg_verifica_payload(codice), "host_1", "il codice vero non si collega")
+
+    def test_un_corpo_con_un_mezzo_carattere_e_un_corpo_illeggibile_a_tutte_le_porte(self):
+        """22/12, sonda su tutte le POST: un surrogato da solo (`\\ud800`) in un JSON non si puo' scrivere, e
+        password, email e token LANCIAVANO piu' avanti: 500 e un allarme falso a ogni tentativo. Si TOGLIE
+        in `_json`, il punto da cui passano tutte: il resto del messaggio e' buono (rifiutarlo perdeva i
+        contatti di chi scrive un'emoji tagliata). Un'emoji scritta in due meta' resta intera."""
+        leggi = self.r._json
+        for corpo, atteso in (('{"a": "x\\ud800y"}', {"a": "xy"}), ('{"\\uDFFF": 1}', {"": 1}),
+                              ('{"a": ["x", {"b": "y\\uD800"}], "n": 1.5}', {"a": ["x", {"b": "y"}], "n": 1.5})):
+            with self.subTest(corpo=corpo):
+                self.assertEqual(leggi(corpo), atteso)
+        self.assertEqual(leggi('{"a": "\\uD83D\\ude00 \\\\ud800 \\u00e8"}'), {"a": "\U0001f600 \\ud800 \u00e8"})
+        self.sis.registro_host.registra("host@b.it", "passwordlunga", accetta_termini=True)
+        for porta, corpo in (("/api/host/login", '{"email": "host@b.it", "password": "sbagliata\\ud800"}'),
+                             ("/api/host/login", '{"email": "a\\ud800@b.it", "password": "x"}'),
+                             ("/api/admin/login", '{"email": "op@x.it", "password": "\\ud800"}'),
+                             ("/api/voucher/prova", '{"voucher_token": "\\ud800.x"}')):
+            with self.subTest(porta=porta, corpo=corpo):
+                s, body = self.r.gestisci("POST", porta, {}, corpo, {"X-Forwarded-For": "198.51.100.9"})
+                self.assertIn(s, (400, 401, 422), body)
+        # la porta degli agenti IA legge il corpo per conto suo: un «no» ordinato, e nessun ERROR nel registro
+        chiama = '{"jsonrpc": "2.0", "id": "\\ud83d\\ude00", "method": "tools/call", "params": {"name": "%s", "arguments": %s}}'
+        for corpo, no in ((chiama % ("prenota", '{"quote_token": "\\ud800.x"}'), "isError"),
+                          (chiama % ("dettaglio_alloggio", '{"alloggio_id": "\\ud800"}'), "isError"),
+                          ("[" * 200000, -32700)):
+            with self.subTest(mcp=corpo[:130]), self.assertLogs(level="WARNING") as reg:
+                logging.getLogger("core_auto.server").warning("segnaposto: assertLogs pretende una riga")
+                s, body = self.r.gestisci("POST", "/api/mcp", {}, corpo, {"X-Forwarded-For": "198.51.100.9"})
+                if no == "isError":
+                    self.assertEqual((s, body["id"], (body.get("result") or {}).get("isError")),
+                                     (200, "\U0001f600", True), body)
+                else:
+                    self.assertEqual((s, (body.get("error") or {}).get("code")), (200, no), body)
+                self.assertEqual([r.getMessage() for r in reg.records if r.levelno >= logging.ERROR], [])
+
+    def test_un_messaggio_di_telegram_fatto_male_risponde_200(self):
+        """22/12, stessa sonda: `message` o `chat` che non sono un oggetto facevano rispondere 500, e la
+        funzione promette «sempre 200 a Telegram» (che a ogni 500 rimanda lo stesso messaggio)."""
+        for corpo in ('{"message": "x"}', '{"edited_message": ["x"]}', '{"message": {"chat": "x", "text": "/start a"}}'):
+            with self.subTest(corpo=corpo), mock.patch.dict(os.environ, {"TELEGRAM_WEBHOOK_SECRET": ""}):
+                self.assertEqual(self.r.gestisci("POST", "/api/telegram/webhook", {}, corpo, {}), (200, {"ok": True}))
+
+    def test_un_corpo_illeggibile_non_vuol_dire_SPEGNI(self):
+        """22/12, `silent-failure-hunter`: con la sessione buona, un JSON rotto o senza `attivo` DISATTIVAVA il
+        blocco dei soldi (e la ritenuta, e il check-in online) e rispondeva 200 «impostato». E `"false"`
+        scritto come testo lo ACCENDEVA. Solo un vero/falso cambia un interruttore; il resto e' 400."""
+        ip = "203.0.113.1"
+        hb = {"X-Admin-Key": "ak", "X-Forwarded-For": ip, "X-Bunker-Session": self.sis.bunker.crea_sessione(ip)}
+        for porta, interruttore in (("blocco_globale", self.sis.blocco_globale), ("ritenuta", self.sis.ritenuta),
+                                    ("checkin_online", self.sis.checkin_online)):
+            for acceso in (True, False):
+                self.assertTrue(interruttore.imposta(acceso, motivo="prova", chi="prova"),
+                                "misura non valida: l'interruttore %s non si scrive" % porta)
+                for corpo in (None, "", "{rotto", "[]", "{}", '{"motivo": "x"}', '{"attivo": null}',
+                              '{"attivo": "false"}', '{"attivo": 0}', '{"attivo": 1}'):
+                    with self.subTest(porta=porta, acceso=acceso, corpo=corpo), \
+                            self.assertLogs("core_auto.server", level="WARNING") as reg:
+                        logging.getLogger("core_auto.server").warning("segnaposto: assertLogs pretende una riga")
+                        s, body = self.r.gestisci("POST", "/api/bunker/" + porta, {}, corpo, hb)
+                        self.assertEqual((s, body.get("errore")), (400, "attivo_non_valido"), body)
+                        self.assertEqual(interruttore.attivo(), acceso, "l'interruttore e' cambiato da solo")
+                        self.assertEqual([r.levelname for r in reg.records if "comando RIFIUTATO azione=%s " % porta
+                                          in r.getMessage()], ["WARNING"], "un comando rifiutato senza traccia")
+            # un'emoji tagliata nel motivo non ferma il comando: e' il blocco dei soldi, deve partire
+            s, body = self.r.gestisci("POST", "/api/bunker/" + porta, {}, '{"attivo": true, "motivo": "ora \\ud83d"}', hb)
+            self.assertEqual((s, body.get("impostato"), interruttore.attivo()), (200, True, True), body)
+            for voluto in (True, False):                      # e un comando vero passa, nei due versi
+                s, body = self.r.gestisci("POST", "/api/bunker/" + porta, {}, json.dumps({"attivo": voluto}), hb)
+                self.assertEqual((s, body.get("impostato"), interruttore.attivo()), (200, True, voluto), body)
 
     def test_una_sessione_firmata_da_noi_e_mai_emessa_e_CRITICAL(self):
         """22/12, /code-review: chi ha rubato la chiave della firma si vede qui; era WARNING."""

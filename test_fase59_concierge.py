@@ -156,6 +156,18 @@ class TestFirma(unittest.TestCase):
         for bad in (None, 123, "", "senza-punto", "a.b.c", "x." + "0" * 64):
             self.assertIsNone(f.decodifica(bad))
 
+    def test_un_token_con_un_carattere_non_ascii_e_solo_un_token_falso(self):
+        """22/12, /code-review: `decodifica` LANCIAVA (UnicodeEncodeError a sinistra del punto, TypeError di
+        `hmac.compare_digest` a destra) invece di rispondere None: uno sconosciuto faceva rispondere 500 e
+        scrivere ERROR, cioe' un allarme falso (ferrea 10)."""
+        f = FirmaQuote(SEGRETO)
+        buono = f.codifica({"a": 1})
+        for bad in ("\u00e9.x", "x.\u00e9", "\u00e9.\u00e9", buono + "\u00e9", "\u00e9" + buono,
+                    "\ud800.x", "x.\ud800"):
+            with self.subTest(token=ascii(bad)):
+                self.assertIsNone(f.decodifica(bad))
+        self.assertEqual(f.decodifica(buono), {"a": 1}, "un token buono non si legge piu'")
+
     def test_segreto_corto_rifiutato(self):
         with self.assertRaises(ValueError):
             FirmaQuote(b"corto")

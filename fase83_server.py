@@ -3028,7 +3028,7 @@ class RouterHTTP:
     @staticmethod
     def _json(body: Optional[str]) -> Optional[Dict[str, Any]]:
         try:
-            d = json.loads(body) if body else None
+            d = corpo_json(body) if body else None
             return d if isinstance(d, dict) else None
         except (ValueError, TypeError, RecursionError):
             # RecursionError: corpo con annidamento profondissimo ('[[[[...') -> il parser
@@ -3498,8 +3498,9 @@ class RouterHTTP:
             # rimborsi e arbitrato a tutti. Ora e' servi() che senza chiave non parte.
             return None
         fornita = headers.get("X-Admin-Key", "") or headers.get("x-admin-key", "")
-        if fornita and _h.compare_digest(str(fornita), str(self._admin_key)):
-            return "admin"                       # ROOT = admin pieno
+        if fornita and _h.compare_digest(str(fornita).encode("utf-8", "surrogatepass"),
+                                         str(self._admin_key).encode("utf-8", "surrogatepass")):
+            return "admin"                       # ROOT = admin pieno (byte: il testo non ASCII lancia)
         tok = headers.get("X-Admin-Op", "") or headers.get("x-admin-op", "")
         if not tok:
             return None
@@ -5453,7 +5454,10 @@ class RouterHTTP:
         if bg is None:
             return 503, {"errore": "blocco_globale_assente"}
         dati = self._json(body) or {}
-        attivo = bool(dati.get("attivo"))
+        attivo = dati.get("attivo")
+        if not isinstance(attivo, bool):             # corpo rotto o vuoto NON vuol dire «spegni»
+            logger.warning("BUNKER: comando RIFIUTATO azione=blocco_globale motivo=attivo_non_valido")
+            return 400, {"errore": "attivo_non_valido"}
         motivo = str(dati.get("motivo", ""))[:200]
         ok = bg.imposta(attivo, motivo=motivo, chi="super-admin")
         logger.critical("KILL-SWITCH GLOBALE %s | motivo=%s",
@@ -5503,7 +5507,10 @@ class RouterHTTP:
         if sw is None:
             return 503, {"errore": "checkin_online_assente"}
         dati = self._json(body) or {}
-        attivo = dati.get("attivo") is True
+        attivo = dati.get("attivo")
+        if not isinstance(attivo, bool):             # corpo rotto o vuoto NON vuol dire «spegni»
+            logger.warning("BUNKER: comando RIFIUTATO azione=checkin_online motivo=attivo_non_valido")
+            return 400, {"errore": "attivo_non_valido"}
         motivo = str(dati.get("motivo", ""))[:200]
         ok = sw.imposta(attivo, motivo=motivo, chi="super-admin")
         if ok:
@@ -5524,7 +5531,10 @@ class RouterHTTP:
         if rit is None:
             return 503, {"errore": "ritenuta_assente"}
         dati = self._json(body) or {}
-        attivo = bool(dati.get("attivo"))
+        attivo = dati.get("attivo")
+        if not isinstance(attivo, bool):             # corpo rotto o vuoto NON vuol dire «spegni»
+            logger.warning("BUNKER: comando RIFIUTATO azione=ritenuta motivo=attivo_non_valido")
+            return 400, {"errore": "attivo_non_valido"}
         motivo = str(dati.get("motivo", ""))[:200]
         ok = rit.imposta(attivo, motivo=motivo, chi="super-admin")
         if ok:
@@ -13702,9 +13712,10 @@ class RouterHTTP:
         # andava dritto a fase59: stanza bloccata senza pagamento in attesa, risposta
         # «confermata», e un pagamento finiva su un riferimento sconosciuto.
         try:
-            msg = json.loads(body or "")
-        except (ValueError, TypeError):
-            msg = None
+            msg = corpo_json(body or "")
+            body = json.dumps(msg)                   # gestisci_raw lo rilegge: gia' ripulito
+        except (ValueError, TypeError, RecursionError):
+            msg, body = None, ""                     # illeggibile: gestisci_raw risponde -32700
         par = msg.get("params") if isinstance(msg, dict) else None
         if (isinstance(msg, dict) and msg.get("jsonrpc") == "2.0"
                 and msg.get("method") == "tools/call" and isinstance(par, dict)
@@ -15488,7 +15499,7 @@ class RouterHTTP:
         if isinstance(seg, str):
             seg = seg.encode("utf-8")
         atteso = _h.new(seg, hid.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16]
-        return hid if _h.compare_digest(sig, atteso) else None
+        return hid if _h.compare_digest(sig.encode("utf-8", "surrogatepass"), atteso.encode("ascii")) else None
 
     # ── GATEKEEPER: sessione-PAGINA firmata (cookie) per servire le pagine riservate ──
     # Il denaro/i dati erano gia' protetti sull'API (ogni azione verifica il token). Questo
@@ -15528,7 +15539,7 @@ class RouterHTTP:
         corpo = "%s|%s|%s" % (livello, exp, nonce)
         atteso = _h.new(self._gate_segreto(), corpo.encode("utf-8", "surrogatepass"),
                         hashlib.sha256).hexdigest()[:32]
-        if not _h.compare_digest(sig, atteso):
+        if not _h.compare_digest(sig.encode("utf-8", "surrogatepass"), atteso.encode("ascii")):
             return False
         try:
             return int(exp) > int(_t.time())
@@ -15822,7 +15833,9 @@ class RouterHTTP:
         if not isinstance(dati, dict):
             return 200, {"ok": True}
         msg = dati.get("message") or dati.get("edited_message") or {}
-        chat = msg.get("chat") or {}
+        chat = (msg.get("chat") or {}) if isinstance(msg, dict) else None
+        if not isinstance(chat, dict):
+            return 200, {"ok": True}                 # fatto male: a un 500 Telegram lo rimanda
         chat_id = chat.get("id")
         testo = str(msg.get("text") or "").strip()
         if chat_id and testo.startswith("/start"):
@@ -16540,6 +16553,18 @@ def corpo_richiesta_testo(grezzo: bytes) -> str:
     if not isinstance(grezzo, (bytes, bytearray)):
         return ""
     return bytes(grezzo).decode("utf-8", "replace")
+
+
+def corpo_json(testo: str) -> Any:
+    """Testo del corpo -> dato JSON; ValueError se illeggibile. PURA e testabile.
+    Difetto PROVATO (2026-12-22, sonda su tutte le POST): `"\\ud800"` (mezzo carattere) e' JSON
+    valido ma non si puo' ne' firmare ne' scrivere, e password, email e token lanciavano piu'
+    avanti: 500 e allarme falso. Si TOGLIE qui, per tutte le porte, prima di ogni controllo: il
+    resto del messaggio e' buono (rifiutarlo perdeva i contatti di `/api/domanda` e `/api/partner`)."""
+    dato = json.loads(testo)
+    if "\\ud" in testo.lower():                      # solo una sequenza \uD8xx-\uDFxx puo' darne uno
+        dato = json.loads(json.dumps(dato, ensure_ascii=False).encode("utf-8", "ignore").decode("utf-8"))
+    return dato
 
 
 # ─────────────────────────────────────────────────────────────────────────────

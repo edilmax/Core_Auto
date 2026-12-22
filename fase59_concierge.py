@@ -121,8 +121,8 @@ class FirmaQuote:
 
     def decodifica(self, token: Any) -> Optional[Dict[str, Any]]:
         """Verifica la firma e ritorna il payload, o None se assente/manomesso."""
-        if not isinstance(token, str) or token.count(".") != 1:
-            return None
+        if not isinstance(token, str) or token.count(".") != 1 or not token.isascii():
+            return None                              # non ASCII: mai nostro (e qui sotto lancerebbe)
         b64, sig = token.split(".")
         atteso = self._mac(b64.encode("ascii"))
         if not hmac.compare_digest(sig, atteso):     # firma rotta -> manomissione
