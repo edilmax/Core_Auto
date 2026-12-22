@@ -250,6 +250,57 @@ class TestLaSessioneBlindata(unittest.TestCase):
             self.assertEqual(dopo.valida_sessione(tok, "1.2.3.4"), {"ok": False, "motivo": "sessione_revocata"},
                              "dopo il riavvio una sessione del processo di prima e' VIVA")
 
+    def test_un_token_firmato_bene_ma_MAI_emesso_non_e_una_scheda_rimasta_aperta(self):
+        """22/12, /code-review: un token con la NOSTRA firma che nessun ingresso ha creato vuol dire che la
+        chiave della firma e' in mano a qualcuno. Era `sessione_revocata`, cioe' WARNING nel server: nessun
+        allarme. Le tre schede oneste (chiusa con «Esci», chiusa insieme alle altre, nata prima di un
+        riavvio) restano `sessione_revocata`, fino all'ultimo secondo prima della scadenza."""
+        firma, oro = FirmaQuote(b"S" * 32), _Orologio()
+        b = crea_bunker(firma, password=PW, orologio=oro)
+
+        def finto(iat, durata=DURATA_SESSIONE_SEC):
+            return firma.codifica({"k": "bunker", "exp": iat + durata, "ip": "1.2.3.4", "iat": iat, "nonce": "f" * 32})
+
+        def motivo(quale, tok):
+            esito = quale.valida_sessione(tok, "1.2.3.4")
+            self.assertFalse(esito["ok"], "una sessione mai emessa apre il bunker")
+            return esito["motivo"]
+
+        nata = int(oro())
+        oro.avanza(5)
+        self.assertEqual(motivo(b, finto(nata + 1)), "sessione_mai_emessa", "nata dopo l'avvio e mai emessa")
+        self.assertEqual(motivo(b, finto(nata, DURATA_SESSIONE_SEC + 1)), "sessione_mai_emessa",
+                         "dura piu' di quanto diamo noi")
+        self.assertEqual(motivo(b, finto(nata)), "sessione_revocata", "puo' essere del processo di prima")
+        # la stessa sessione falsa mandata all'«Esci», che non chiede la chiave admin: era «gia_chiusa», un avviso
+        self.assertEqual(b.revoca(finto(nata + 1), "1.2.3.4"), "mai_emessa")
+        self.assertEqual(b.revoca(finto(nata), "1.2.3.4"), "gia_chiusa", "puo' essere del processo di prima")
+        # date scritte male: il nostro ingresso scrive sempre interi. Sollevavano un errore al posto dell'allarme
+        for campo, valore, atteso in (("iat", None, "sessione_mai_emessa"), ("iat", "x", "sessione_mai_emessa"),
+                                      ("iat", True, "sessione_mai_emessa"), ("exp", None, "sessione_assente_o_manomessa"),
+                                      ("exp", "x", "sessione_assente_o_manomessa")):
+            storta = firma.codifica(dict({"k": "bunker", "exp": nata + 600, "ip": "1.2.3.4", "iat": nata,
+                                          "nonce": "e" * 32}, **{campo: valore}))
+            self.assertEqual((motivo(b, storta), b.revoca(storta, "1.2.3.4")), (atteso, "mai_emessa"), (campo, valore))
+        # le schede oneste
+        chiusa, sorella = b.crea_sessione("1.2.3.4"), b.crea_sessione("1.2.3.4")
+        sola = b.crea_sessione("9.9.9.9")
+        self.assertEqual(b.revoca(chiusa, "1.2.3.4"), "tutte")
+        spenta = b.crea_sessione("1.2.3.4")
+        self.assertEqual(b.revoca(spenta, "5.6.7.8"), "una")
+        oro.avanza(DURATA_SESSIONE_SEC - 1)
+        b.crea_sessione("1.2.3.4")                          # un ingresso nuovo pulisce le scadute, non queste
+        for nome, tok in (("chiusa con «Esci»", chiusa), ("chiusa insieme", sorella), ("spenta da fuori", spenta)):
+            self.assertEqual(motivo(b, tok), "sessione_revocata", nome)
+        self.assertEqual(b.valida_sessione(sola, "9.9.9.9")["motivo"], "sessione_revocata", "altra rete, chiusa insieme")
+        self.assertEqual(b.revoca(chiusa, "1.2.3.4"), "gia_chiusa", "ripetere «Esci» non e' un furto")
+        dopo = crea_bunker(firma, password=PW, orologio=oro)
+        self.assertEqual(motivo(dopo, chiusa), "sessione_revocata", "nata prima del riavvio")
+        oro.avanza(1)
+        b.crea_sessione("1.2.3.4")
+        self.assertEqual(b._chiuse, {}, "l'elenco delle chiuse cresce per sempre: le scadute non si tolgono")
+        self.assertEqual(b.revoca(chiusa, "1.2.3.4"), "gia_chiusa", "ne' ripeterlo dopo la scadenza")
+
     def test_un_token_gia_morto_non_chiude_le_sessioni_nate_dopo(self):
         """Il confine della cura: solo una sessione APERTA chiude le altre. Un token gia' chiuso o
         scaduto (rubato e vecchio, o la scheda dimenticata) non deve buttare fuori chi e' entrato

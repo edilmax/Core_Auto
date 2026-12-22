@@ -5087,7 +5087,7 @@ class RouterHTTP:
         200 (idempotente: anche un token gia' morto va bene). Auditato."""
         bunker = getattr(self._sys, "bunker", None)
         tok = headers.get("X-Bunker-Session", "") or headers.get("x-bunker-session", "")
-        revocata = True                    # niente sessione da revocare = niente da promettere
+        revocata, chiuse = True, ""        # niente sessione da revocare = niente da promettere
         if bunker is not None and tok:
             try:
                 chiuse = bunker.revoca(tok, self._client_ip(headers))
@@ -5095,20 +5095,23 @@ class RouterHTTP:
                 if revocata:
                     # «una» = una sessione VIVA chiusa da chi non e' al suo indirizzo: e' la prova di una
                     # sessione rubata, come `ip_non_coincidente` sulle altre porte (22/12, /code-review).
-                    logger.log(logging.CRITICAL if chiuse == "una" else logging.WARNING,
+                    # «mai_emessa» = firmata con la nostra chiave e non creata da noi: la chiave e' rubata.
+                    logger.log(logging.CRITICAL if chiuse in ("una", "mai_emessa") else logging.WARNING,
                                "BUNKER: logout chiuse=%s ip=%s", chiuse, self._client_ip(headers))
             except Exception:
                 # La promessa nella descrizione ("quel token e' morto SUBITO") diventerebbe
                 # FALSA: il token resta VIVO. Conta proprio quando si fa logout perche' si
                 # sospetta un furto -- l'unico momento in cui la revoca serve davvero, sul
                 # pannello dei soldi. Non si dichiara un successo che non c'e' stato.
-                revocata = False
+                revocata, chiuse = False, "errore"
                 logger.error("BUNKER: REVOCA FALLITA al logout ip=%s -> il token resta VIVO "
                              "fino alla scadenza naturale", self._client_ip(headers),
                              exc_info=True)
         # gatekeeper: il cookie si toglie COMUNQUE (il browser non lo usa piu'), ma `revocata`
         # dice la verita' su cosa e' successo davvero lato server.
-        return 200, {"ok": True, "revocata": revocata, "_cookie": [("bv_bunker", "", 0)]}
+        # `chiuse` dice QUANTE (22/12): «una» = le altre restano aperte, e la pagina lo scrive; vuoto = non
+        # c'era una sessione nostra da chiudere; «errore» = la chiusura e' fallita e si riprova.
+        return 200, {"ok": True, "revocata": revocata, "chiuse": chiuse, "_cookie": [("bv_bunker", "", 0)]}
 
     def _bunker_stato(self, query, headers):
         """Sala di controllo (read-only): conferma di essere nel Bunker + auto-diagnosi

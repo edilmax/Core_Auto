@@ -93,6 +93,10 @@ class Bunker:
         # chiusa da un «Esci» (21/12, voci 286-288; prima era la lista dei revocati, persa a ogni
         # riavvio). Il lucchetto: il server serve piu' richieste insieme.
         self._vive: Dict[str, int] = {}
+        # nonce -> exp delle CHIUSE da un «Esci», fino alla scadenza, e il secondo di nascita di questo
+        # processo: servono solo a dare il NOME giusto a un rifiuto (`valida_sessione`), mai a far entrare.
+        self._chiuse: Dict[str, int] = {}
+        self._nato = int(self._now())
         self._lucchetto = threading.Lock()
 
     @property
@@ -139,8 +143,9 @@ class Bunker:
         except Exception:
             return None
         with self._lucchetto:
-            for n in [n for n, e in self._vive.items() if e <= ora]:   # via le scadute: l'elenco non cresce
-                del self._vive[n]
+            for elenco in (self._vive, self._chiuse):                  # via le scadute: gli elenchi non crescono
+                for n in [n for n, e in elenco.items() if e <= ora]:
+                    del elenco[n]
             self._vive[payload["nonce"]] = payload["exp"]
         return tok
 
@@ -150,7 +155,7 @@ class Bunker:
         if self._firma is None:
             return {"ok": False, "motivo": "bunker_non_configurato"}
         dati = self._firma.decodifica(token) if token else None
-        if not isinstance(dati, dict) or dati.get("k") != "bunker":
+        if not isinstance(dati, dict) or dati.get("k") != "bunker" or type(dati.get("exp")) is not int:
             return {"ok": False, "motivo": "sessione_assente_o_manomessa"}
         if int(dati.get("exp", 0)) <= int(self._now()):
             return {"ok": False, "motivo": "sessione_scaduta"}
@@ -158,9 +163,21 @@ class Bunker:
             return {"ok": False, "motivo": "ip_non_coincidente"}
         with self._lucchetto:
             aperta = dati.get("nonce") in self._vive
-        if not aperta:                               # chiusa da un «Esci», o nata prima di un riavvio
-            return {"ok": False, "motivo": "sessione_revocata"}
+            chiusa = dati.get("nonce") in self._chiuse
+        if not aperta:
+            falsa = not chiusa and self._non_nostra(dati)
+            return {"ok": False, "motivo": "sessione_mai_emessa" if falsa else "sessione_revocata"}
         return {"ok": True, "iat": dati.get("iat"), "exp": dati.get("exp")}
+
+    def _non_nostra(self, dati: Dict[str, Any]) -> bool:
+        """Una sessione non aperta e non chiusa da un «Esci» puo' essere solo nata prima di un riavvio (la
+        scheda rimasta aperta). Se non lo e', non l'ha creata nessun ingresso: qualcuno ha la chiave della
+        firma (22/12, /code-review). Limite: chi la falsifica datandola prima dell'avvio passa per una
+        scheda vecchia, ma solo nei primi 15 minuti del processo e senza entrare."""
+        iat, exp = dati.get("iat"), dati.get("exp")
+        if type(iat) is not int or type(exp) is not int:       # `crea_sessione` scrive sempre interi
+            return True
+        return exp > int(self._now()) and (iat > self._nato or exp - iat > DURATA_SESSIONE_SEC)
 
     def revoca(self, token: Any, ip: Optional[str] = None) -> str:
         """LOGOUT SERVER-SIDE: «Esci» da una sessione APERTA, dallo STESSO indirizzo della
@@ -173,7 +190,8 @@ class Bunker:
         scaduto non chiude niente (chi e' entrato dopo resta dentro): e' morto.
         Risponde cosa ha chiuso (22/12, perche' il registro dell'«Esci» lo possa dire): "tutte",
         "una" (sessione VIVA chiusa da chi non e' al suo indirizzo: il caso da allarme),
-        "gia_chiusa", oppure "" (falso) se il token non e' una sessione del bunker."""
+        "mai_emessa" (`_non_nostra`: da allarme anche questa), "gia_chiusa" (anche scaduta), oppure ""
+        (falso) se il token non e' una sessione del bunker."""
         if self._firma is None:
             return ""
         dati = self._firma.decodifica(token) if token else None
@@ -184,11 +202,13 @@ class Bunker:
         with self._lucchetto:
             if self._vive.get(dati["nonce"], 0) > ora:
                 if stesso_ip:
+                    self._chiuse.update(self._vive)
                     self._vive.clear()
                     return "tutte"
-                del self._vive[dati["nonce"]]
+                self._chiuse[dati["nonce"]] = self._vive.pop(dati["nonce"])
                 return "una"
-        return "gia_chiusa"
+            chiusa = dati["nonce"] in self._chiuse
+        return "mai_emessa" if not chiusa and self._non_nostra(dati) else "gia_chiusa"
 
 
 def crea_bunker(firma: Any, *, totp_secret: str = "", password: str = "",

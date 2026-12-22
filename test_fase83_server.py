@@ -19706,5 +19706,129 @@ class TestEsciAnnullaIlBigliettoDellOperatore(unittest.TestCase):
         self.assertEqual(visti, [(nonce, int(exp))])
 
 
+class TestIlServerDelBunkerScriveIlVeroNelRegistro(unittest.TestCase):
+    """⛔ Guardie del 22/12 (PR #431) nel test DEDICATO del server, che il Giudice accende sempre.
+
+    Il giro della CI `mutazione_prodotto.py --diff` (job `caselle`) accende 8 file di prova sui
+    237 che nominano `fase83_server`: questo e i primi 7 in ordine alfabetico. Le guardie che
+    uccidono questi tre guasti stavano solo in `test_bunker` e `test_bunker_controlroom`, che
+    quel giro non lancia: tre sopravvissuti in `_bunker_auth` e `_bunker_logout`. Le stesse
+    regole, lette qui dal registro del server, in tutte e due le direzioni (ferrea 10):
+      1. una sessione CHIUSA mandata dal suo stesso indirizzo e' WARNING (la scheda rimasta
+         aperta dopo un deploy o un «Esci»); da un altro indirizzo, o manomessa, CRITICAL;
+      2. la riga della negazione dice QUALE porta e' stata negata, mai `azione=?`;
+      3. «Esci» con una sessione VIVA da un altro indirizzo e' CRITICAL `chiuse=una`; dal suo
+         stesso indirizzo WARNING `chiuse=tutte`.
+    """
+
+    def setUp(self):
+        from test_bunker_controlroom import _CHIAVE_BUNKER_DI_PROVA
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)   # anche se la premessa qui sotto cade
+        self.sis = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"h" * 32, db_catalogo=f"{d}/c.db",
+            db_inventario=f"{d}/i.db", db_registro_host=f"{d}/r.db",
+            db_finanza=f"{d}/fin.db", bunker_password=_CHIAVE_BUNKER_DI_PROVA))
+        self.r = fase83_server.crea_router(self.sis, host_key="hk", admin_key="ak")
+        self.assertTrue(self.sis.bunker.configurato, "misura non valida: il bunker non e' acceso")
+
+    def _negazioni(self, sessione, ip):
+        """Le righe «accesso NEGATO» di UNA chiamata a una porta del bunker (`integrita`)."""
+        with self.assertLogs("core_auto.server", level="WARNING") as reg:
+            s, _ = self.r.gestisci("GET", "/api/bunker/integrita", {}, None,
+                                   {"X-Admin-Key": "ak", "X-Forwarded-For": ip,
+                                    "X-Bunker-Session": sessione})
+        self.assertEqual(s, 403, "una sessione non valida apre la porta del bunker")
+        negati = [r for r in reg.records if "accesso NEGATO" in r.getMessage()]
+        self.assertTrue(negati, "misura non valida: nessuna negazione nel registro: %r"
+                        % ([r.getMessage() for r in reg.records],))
+        return negati
+
+    def _chiusa(self, ip="203.0.113.9"):
+        tok = self.sis.bunker.crea_sessione(ip)
+        self.assertTrue(tok and self.sis.bunker.revoca(tok), "misura non valida: la sessione non si chiude")
+        return tok
+
+    def test_una_sessione_chiusa_e_WARNING_dal_suo_indirizzo_e_CRITICAL_da_un_altro(self):
+        tok = self._chiusa("203.0.113.9")
+        stesso = self._negazioni(tok, "203.0.113.9")
+        self.assertEqual([(logging.getLevelName(r.levelno), "motivo=sessione_revocata" in r.getMessage())
+                          for r in stesso], [("WARNING", True)] * len(stesso),
+                         "una sessione CHIUSA mandata dal suo stesso indirizzo non e' un'intrusione: "
+                         "scritta CRITICAL, ogni deploy e ogni «Esci» mandano un allarme falso: %r"
+                         % ([(logging.getLevelName(r.levelno), r.getMessage()) for r in stesso],))
+        for nome, negati in (("da un ALTRO indirizzo", self._negazioni(tok, "198.51.100.7")),
+                             ("manomessa", self._negazioni("token.falso.manomesso", "203.0.113.9"))):
+            self.assertEqual([logging.getLevelName(r.levelno) for r in negati], ["CRITICAL"] * len(negati),
+                             "una sessione %s non e' piu' un'intrusione: %r"
+                             % (nome, [(logging.getLevelName(r.levelno), r.getMessage()) for r in negati]))
+
+    def test_la_negazione_dice_quale_porta_e_mai_azione_punto_di_domanda(self):
+        tok = self._chiusa("203.0.113.9")
+        for sessione, ip in ((tok, "203.0.113.9"), (tok, "198.51.100.7"),
+                             ("token.falso.manomesso", "203.0.113.9")):
+            for r in self._negazioni(sessione, ip):
+                self.assertIn("azione=integrita ", r.getMessage(),
+                              "la riga della negazione non dice quale porta del bunker e' stata negata")
+
+    def test_esci_con_la_sessione_viva_da_un_ALTRO_indirizzo_e_CRITICAL_dal_suo_WARNING(self):
+        bun = self.sis.bunker
+        rubata = bun.crea_sessione("203.0.113.1")
+        mia = bun.crea_sessione("203.0.113.1")
+
+        def esci(tok, ip):
+            with self.assertLogs("core_auto.server", level="WARNING") as reg:
+                s, body = self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                                          {"X-Bunker-Session": tok, "X-Forwarded-For": ip})
+            self.assertEqual((s, body.get("revocata")), (200, True), body)
+            righe = [r for r in reg.records if "BUNKER: logout" in r.getMessage()]
+            self.assertEqual(len(righe), 1, [r.getMessage() for r in reg.records])
+            return logging.getLevelName(righe[0].levelno), righe[0].getMessage()
+
+        livello, riga = esci(rubata, "198.51.100.7")
+        self.assertEqual((livello, "chiuse=una " in riga), ("CRITICAL", True),
+                         "una sessione VIVA chiusa da un ALTRO indirizzo e' la prova di un furto: %r" % riga)
+        livello, riga = esci(mia, "203.0.113.1")
+        self.assertEqual((livello, "chiuse=tutte " in riga), ("WARNING", True),
+                         "un «Esci» normale dal suo indirizzo e' scritto come un allarme: %r" % riga)
+
+    def test_esci_risponde_alla_pagina_COSA_ha_chiuso(self):
+        """22/12, /code-review: chi entra col Wi-Fi ed esce col 4G chiude solo la sua sessione, e la pagina
+        diceva «Uscito» come se fossero chiuse tutte: il server lo sapeva e non lo diceva."""
+        bun = self.sis.bunker
+        fuori, casa = bun.crea_sessione("203.0.113.1"), bun.crea_sessione("203.0.113.1")
+        for tok, ip, atteso in ((fuori, "198.51.100.7", "una"), (casa, "203.0.113.1", "tutte"),
+                                (casa, "203.0.113.1", "gia_chiusa"), ("", "203.0.113.1", "")):
+            s, body = self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                                      {"X-Bunker-Session": tok, "X-Forwarded-For": ip})
+            self.assertEqual((s, body.get("ok"), body.get("revocata"), body.get("chiuse")),
+                             (200, True, True, atteso), body)
+        # niente da chiudere (firma non nostra) e chiusura FALLITA si distinguono: solo la seconda si riprova
+        def esci():
+            return self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                                   {"X-Bunker-Session": "token.falso", "X-Forwarded-For": "203.0.113.1"})[1]
+        self.assertEqual((esci()["revocata"], esci()["chiuse"]), (False, ""))
+        with mock.patch.object(bun, "revoca", side_effect=RuntimeError("rotto")), \
+                self.assertLogs("core_auto.server", level="ERROR"):
+            rotta = esci()
+        self.assertEqual((rotta["revocata"], rotta["chiuse"]), (False, "errore"))
+
+    def test_una_sessione_firmata_da_noi_e_mai_emessa_e_CRITICAL(self):
+        """22/12, /code-review: chi ha rubato la chiave della firma si vede qui; era WARNING."""
+        ora = int(time.time()) + 5                          # nata DOPO l'avvio di questo server
+        finto = self.sis.firma.codifica({"k": "bunker", "exp": ora + 15 * 60, "ip": "198.51.100.9",
+                                         "iat": ora, "nonce": "f" * 32})
+        for r in self._negazioni(finto, "198.51.100.9"):
+            self.assertEqual((r.levelname, "motivo=sessione_mai_emessa " in r.getMessage()),
+                             ("CRITICAL", True), r.getMessage())
+        # e anche mandata all'«Esci», la porta del bunker che risponde 200 a tutti
+        with self.assertLogs("core_auto.server", level="WARNING") as reg:
+            self.r.gestisci("POST", "/api/bunker/logout", {}, None,
+                            {"X-Bunker-Session": finto, "X-Forwarded-For": "198.51.100.9"})
+        self.assertEqual([(r.levelname, "chiuse=mai_emessa " in r.getMessage()) for r in reg.records
+                          if "BUNKER: logout" in r.getMessage()], [("CRITICAL", True)],
+                         [r.getMessage() for r in reg.records])
+
+
 if __name__ == "__main__":
     unittest.main()
