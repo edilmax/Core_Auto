@@ -19882,6 +19882,15 @@ class TestIlServerDelBunkerScriveIlVeroNelRegistro(unittest.TestCase):
         for corpo in ('{"message": "x"}', '{"edited_message": ["x"]}', '{"message": {"chat": "x", "text": "/start a"}}'):
             with self.subTest(corpo=corpo), mock.patch.dict(os.environ, {"TELEGRAM_WEBHOOK_SECRET": ""}):
                 self.assertEqual(self.r.gestisci("POST", "/api/telegram/webhook", {}, corpo, {}), (200, {"ok": True}))
+        # e quello fatto bene collega l'host: nel giro 51182343917 il guasto che buttava via OGNI chat
+        # era sopravvissuto (la prova intera sta in `test_telegram_host`, che quel giro non accende)
+        reg = self.sis.registro_host
+        hid = reg.registra("tg@b.it", "passwordlunga", accetta_termini=True).host_id
+        self.assertEqual(reg.info_host(hid)["telegram_chat_id"], "", "misura non valida: gia' collegato")
+        buono = json.dumps({"message": {"chat": {"id": 555}, "text": "/start " + self.r._tg_firma_payload(hid)}})
+        with mock.patch.dict(os.environ, {"TELEGRAM_WEBHOOK_SECRET": "", "TELEGRAM_BOT_TOKEN": ""}):
+            self.assertEqual(self.r.gestisci("POST", "/api/telegram/webhook", {}, buono, {}), (200, {"ok": True}))
+        self.assertEqual(reg.info_host(hid)["telegram_chat_id"], "555", "l'host ha premuto Start e non e' collegato")
 
     def test_un_corpo_illeggibile_non_vuol_dire_SPEGNI(self):
         """22/12, `silent-failure-hunter`: con la sessione buona, un JSON rotto o senza `attivo` DISATTIVAVA il
