@@ -403,6 +403,60 @@ class TestIlBonificoAManoDiceImportoEValutaVeri(unittest.TestCase):
         self.assertIn("d.payout.stato==='maturato'", chiamate[0])
 
 
+class TestIlRifiutoPerRuoloNonParlaDelBunker(unittest.TestCase):
+    """23/12 (differential-review sulla cura dei ruoli): un operatore di supporto col bunker GIA'
+    sbloccato premeva «Revoca» (o «Storna», «Lo pago io a mano», «Bonifico fatto»), il server
+    rispondeva 403 'permesso_negato_ruolo' e la pagina scriveva «sblocca il Bunker»: un consiglio
+    che non puo' funzionare. Il 403 del bunker si riconosce dal suo codice, non dal numero."""
+
+    def test_i_quattro_gesti_riconoscono_il_403_del_bunker_dal_codice(self):
+        html = _leggi('admin.html')
+        for nome in ('stornaPenale', 'pagoAMano', 'bonificoFatto', 'verStato'):
+            corpo = re.search(r'async function ' + nome + r'\(.*?\n\}', html, re.S)
+            self.assertIsNotNone(corpo, nome)
+            rami = [r for r in corpo.group(0).splitlines() if 'r.status===403' in r]
+            self.assertEqual(len(rami), 1, nome)
+            self.assertIn("d.errore==='bunker_richiesto'", rami[0], nome)
+
+    def test_il_rifiuto_per_ruolo_ha_la_sua_frase_nelle_8_lingue(self):
+        html = _leggi('admin.html')
+        riga = [r for r in html.splitlines() if r.startswith('const fraseErrore =')]
+        self.assertEqual(len(riga), 1)
+        self.assertIn("'permesso_negato_ruolo'", riga[0])
+        self.assertIn("T('no_ruolo')", riga[0])
+        self.assertEqual(len(re.findall(r'\bno_ruolo:"[^"]+"', html)), 8)
+
+
+class TestLaCancellazioneBloccataDicePerche(unittest.TestCase):
+    """23/12 (`collaudi/admin_cancella_browser.js`, visto rosso col browser vero): un host con un
+    ospite pagato in arrivo non si cancella, il server risponde coi motivi e i numeri, e la pagina
+    scriveva «Residui rimasti:» VUOTO, cioe' «cancellato a meta'». I motivi si leggono dal motore
+    (albero sintattico di fase156), non da una lista ricopiata: uno nuovo domani senza la sua
+    frase fa diventare rossa questa guardia lo stesso giorno."""
+
+    def test_ogni_motivo_del_blocco_ha_la_sua_frase_nelle_8_lingue(self):
+        import ast
+        with open(os.path.join(RADICE, 'fase156_erasure.py'), encoding='utf-8') as f:
+            albero = ast.parse(f.read())
+        fun = [n for n in ast.walk(albero)
+               if isinstance(n, ast.FunctionDef) and n.name == 'obblighi_pendenti']
+        self.assertEqual(len(fun), 1)
+        motivi = {t.slice.value for n in ast.walk(fun[0]) if isinstance(n, ast.Assign)
+                  for t in n.targets if isinstance(t, ast.Subscript)
+                  and isinstance(t.value, ast.Name) and t.value.id == 'motivi'
+                  and isinstance(t.slice, ast.Constant)}
+        # il denominatore si dichiara (D18): se il lettore si rompe, non dice «tutto a posto»
+        self.assertGreaterEqual(len(motivi), 5, sorted(motivi))
+        html = _leggi('admin.html')
+        m = re.search(r'const DEL_PERCHE=\{(.*?)\};', html, re.S)
+        self.assertIsNotNone(m, 'la pagina non ha l\'elenco motivo -> frase del blocco')
+        elenco = dict(re.findall(r"(\w+):'(\w+)'", m.group(1)))
+        self.assertEqual(sorted(motivi - set(elenco)), [], 'motivi del server senza frase')
+        for chiave in [elenco[c] for c in sorted(motivi)] + ['del_bloc', 'del_legge']:
+            frasi = re.findall(r'\b' + chiave + r':"([^"]+)"', html)
+            self.assertEqual(len(frasi), 8, '%s: non e\' nelle 8 lingue' % chiave)
+
+
 class TestCR2bOgniRifiutoDeiBonificiAManoHaLaSuaFrase(unittest.TestCase):
     """CR2b (13/12). I due pulsanti dei bonifici a mano («Lo pago io a mano», «Bonifico fatto
     dalla banca») mostrano il perche' di un rifiuto da un elenco codice -> frase

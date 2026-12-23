@@ -105,6 +105,18 @@ class TestAdminSearch(unittest.TestCase):
         s, d = self.cerca("altro@cliente.it")            # email ospite
         self.assertEqual([p["riferimento"] for p in d["prenotazioni"]], ["zzz999yyy888"])
 
+    def test_prenotazioni_per_codice_cliente(self):
+        """23/12 (catena 8 di esame_catene_admin, anello [codice]): il codice che ospite e host
+        hanno in mano e' BVIP-XXXX-XXXX. La barra rispondeva «Nessun risultato» su una
+        prenotazione che c'e', mentre la scheda Audit con lo stesso codice la trovava."""
+        for scritto in ("BVIP-ABC1-23DE", "bvip-abc1-23de", " BVIP-ABC1-23DE "):
+            s, d = self.cerca(scritto)
+            self.assertEqual(s, 200, d)
+            self.assertEqual([p["riferimento"] for p in d["prenotazioni"]], ["abc123def456"], scritto)
+            self.assertEqual(d["totali"]["prenotazioni"], 1, scritto)
+        for altro in ("BVIP-0000-0000", "BVIP-ABC1", "BVIP-ABC1-23DEF"):   # non e' un jolly
+            self.assertEqual(self.cerca(altro)[1]["totale"], 0, altro)
+
     def test_nessun_risultato(self):
         s, d = self.cerca("nonesiste-xyz")
         self.assertEqual(s, 200)

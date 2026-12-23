@@ -87,6 +87,31 @@ class TestAdminAccounts(unittest.TestCase):
         self.assertEqual(s, 403, o)
         self.assertEqual(o.get("errore"), "permesso_negato_ruolo")
 
+    def test_supporto_non_ferma_i_bonifici_e_non_pubblica_a_nome_nostro(self):
+        """23/12 (catene 7 e 12 di esame_catene_admin, anelli [porta]): fra i gesti POST del
+        pannello, solo «Approva/Revoca» e «Pubblica campagna» non guardavano il RUOLO. Il primo
+        ferma e fa ripartire i bonifici di un host; il secondo parla in pubblico a nome di
+        BookinVIP, e non passa nemmeno dal bunker. L'effetto si guarda, non solo la risposta."""
+        from fase90_marketing import CanaleStub
+        canale = CanaleStub()
+        self.sis.marketing._canali = {"stub": canale}
+        hid = self.sis.registro_host.registra("h@x.it", "password1", accetta_termini=True).host_id
+        gesti = (("/api/admin/verifica_stato", {"host_id": hid, "stato": "revocato", "motivo": "prova"}),
+                 ("/api/marketing/campagna", {"lingue": ["it"]}))
+        self._crea("sup@x.it", "password123", "supporto")
+        self._crea("boss@x.it", "password123", "admin")
+        for chi, atteso in (("sup@x.it", 403), ("boss@x.it", 200)):
+            h = {"X-Admin-Op": self._login_op(chi, "password123")[1]["op_token"],
+                 "X-Bunker-Session": self.BH["X-Bunker-Session"], **IP}
+            for rotta, corpo in gesti:
+                s, o = self.g("POST", rotta, corpo, h)
+                self.assertEqual(s, atteso, (chi, rotta, o))
+                if atteso == 403:
+                    self.assertEqual(o.get("errore"), "permesso_negato_ruolo", rotta)
+            stato = self.sis.registro_host.info_host(hid).get("verifica_stato") or ""
+            self.assertEqual((stato, len(canale.pubblicati)),
+                             ("", 0) if atteso == 403 else ("revocato", 3), chi)
+
     def test_admin_puo_muovere_soldi(self):
         self._crea("boss@x.it", "password123", "admin")
         tok = self._login_op("boss@x.it", "password123")[1]["op_token"]

@@ -17420,11 +17420,11 @@ class TestLEsameDelleCateneAdminNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
        entra nel pannello un gesto nuovo senza catena -- e' tutto il senso del lavoro («un elenco
        scritto a mano copre tutto oggi e domani non sa del bottone numero 22: non sbaglia, TACE»).
        Si prova in tutt'e due i versi su una pagina costruita, e sulla pagina VERA.
-    2. **LA CATENA 1 E' VERDE, E DEVE RESTARLO ANELLO PER ANELLO.** Il difetto vivo che questo
-       esame ha trovato -- nessuna riga diceva chi aveva sospeso cosa -- e' stato riparato il
-       2026-09-11 (4 righe `ADMIN_ACTION`, guardia `TestOgniGestoDellAdminLasciaLaSuaRiga` vista
-       rossa prima). Da qui in avanti questa guardia pretende **zero** anelli rossi sul codice
-       sano: se uno torna rosso lo dice, invece di lasciarlo passare dentro un rosso generico.
+    2. **LE CATENE SONO VERDI, E DEVONO RESTARLO ANELLO PER ANELLO.** Il primo difetto vivo che
+       questo esame ha trovato -- nessuna riga diceva chi aveva sospeso cosa -- e' stato riparato
+       il 2026-09-11 (4 righe `ADMIN_ACTION`, guardia `TestOgniGestoDellAdminLasciaLaSuaRiga` vista
+       rossa prima). Questa guardia pretende **zero** anelli rossi sul codice sano, e dal 23/12
+       zero rotte scoperte: se uno torna rosso lo dice per nome.
     """
 
     def _esame(self):
@@ -17480,49 +17480,52 @@ class TestLEsameDelleCateneAdminNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                          "se e' calato e' lavoro fatto (abbassalo), se e' salito e' una voce nuova")
 
     def test_L_ESAME_VERO_GRIDA_COL_GUASTO_E_TACE_SULLA_CATENA_SANA(self):
-        """Le due direzioni sul banco VERO. Sano: censimento verde e **zero** anelli rossi; la
-        casella resta comunque ROSSA, e per un motivo che non e' un guasto -- 19 rotte del pannello
-        non hanno ancora una catena (debito dichiarato). Col guasto gridano [prenota] (il concierge
-        non guarda piu' lo stato: una prenotazione VERA su un annuncio sospeso) e il censimento (una
-        rotta nuova)."""
+        """Le due direzioni sul banco VERO. Sano: censimento verde, **zero** anelli rossi e zero
+        rotte senza catena, quindi la casella e' VERDE (dal 23/12). Coi guasti dentro grida il
+        censimento (una rotta nuova) e grida OGNI catena, sugli anelli di `GUASTI_ATTESI`."""
         esame = self._esame()
-        self.assertEqual(esame.main([]), 1,
-                         "l'esame dice VERDE mentre 19 rotte non hanno catena: ha smesso di contare "
-                         "il debito, ed e' il verde peggiore -- «non ci scappa niente» senza averle viste")
+        uscita = esame.main([])
         sano = esame.ULTIMO
         self.assertTrue(sano["censimento"], sano["motivi_censimento"])
-        #  ⛔ PER NOME, non per posizione: dal 4/11 le catene sono due, e una lista [[]] avrebbe
-        #     smesso di guardare la seconda senza dirlo.
-        attese = {esame.CATENA_1.voce, esame.CATENA_2.voce, esame.CATENA_3.voce, esame.CATENA_4.voce,
-                  esame.CATENA_5.voce, esame.CATENA_6.voce}
+        #  ⛔ PER NOME, non per posizione: una lista [[]] avrebbe smesso di guardare la seconda
+        #     catena senza dirlo. Le attese sono scritte QUI e non lette da `CATENE`: una catena
+        #     tolta di la' deve far gridare qualcuno.
+        attese = {getattr(esame, nome).voce for nome in self.GUASTI_ATTESI}
+        self.assertEqual({c.voce for c in esame.CATENE.values()}, attese,
+                         "una catena dichiarata non ha i suoi guasti attesi, o e' sparita")
         rossi_sano = {c["voce"]: c["rossi"] for c in sano["catene"]}
         self.assertEqual(set(rossi_sano), attese, "l'esame non ha percorso tutte le catene dichiarate")
         self.assertEqual({v: r for v, r in rossi_sano.items() if r}, {},
                          "un anello e' rosso sul codice sano: %s" % [c["motivi"] for c in sano["catene"]])
-        self.assertTrue(sano["scoperte"], "il debito e' sparito senza che nessuna catena nuova sia "
-                                         "stata scritta: il conto non lo misura piu' nessuno")
+        self.assertEqual(sano["scoperte"], [], "una rotta del pannello e' senza catena")
+        self.assertEqual(uscita, 0, "tutto verde ma l'esame non lo dice")
         self.assertEqual(esame.main(["--con-guasto"]), 1, "coi guasti dentro NON ha gridato")
         guasto = esame.ULTIMO
         self.assertFalse(guasto["censimento"], "la rotta nuova non ha fatto gridare il censimento")
         rossi_guasto = {c["voce"]: c["rossi"] for c in guasto["catene"]}
-        self.assertIn("prenota", rossi_guasto.get(esame.CATENA_1.voce, []),
-                      "col concierge cieco l'anello che vale i soldi e' rimasto verde: %s"
-                      % [c["motivi"] for c in guasto["catene"]])
-        self.assertIn("garanzia", rossi_guasto.get(esame.CATENA_2.voce, []),
-                      "col pulsante «Lo pago io a mano» cieco sulla garanzia l'anello che vale i soldi "
-                      "e' rimasto verde: %s" % [c["motivi"] for c in guasto["catene"]])
-        self.assertIn("soldi", rossi_guasto.get(esame.CATENA_3.voce, []),
-                      "con la riga dell'host che non scende alla sua quota l'anello che vale i soldi "
-                      "della controversia e' rimasto verde: %s" % [c["motivi"] for c in guasto["catene"]])
-        self.assertIn("cifra", rossi_guasto.get(esame.CATENA_4.voce, []),
-                      "con la scheda del rimborso dovuto che restituisce piu' del pagato l'anello che vale "
-                      "i soldi e' rimasto verde: %s" % [c["motivi"] for c in guasto["catene"]])
-        self.assertIn("soldi", rossi_guasto.get(esame.CATENA_5.voce, []),
-                      "col «Rimborsa» che non ferma il bonifico dell'host l'anello che vale i soldi e' "
-                      "rimasto verde: %s" % [c["motivi"] for c in guasto["catene"]])
-        self.assertIn("soldi", rossi_guasto.get(esame.CATENA_6.voce, []),
-                      "con lo storno che non restituisce il trattenuto all'host l'anello che vale i soldi "
-                      "e' rimasto verde: %s" % [c["motivi"] for c in guasto["catene"]])
+        for nome, anelli in self.GUASTI_ATTESI.items():
+            voce = getattr(esame, nome).voce
+            muti = [a for a in anelli if a not in rossi_guasto.get(voce, [])]
+            self.assertEqual(muti, [], "%s «%s»: col suo guasto dentro questi anelli sono rimasti "
+                             "verdi" % (nome, voce))
+
+    #  Il guasto di ogni catena e l'anello che lo deve vedere: uno per rotta (le rotte con piu'
+    #  gesti ne hanno uno a testa). I guasti stanno nelle `percorre_catena_N`, sull'istanza del banco.
+    GUASTI_ATTESI = {
+        "CATENA_1": ("prenota",),         # il concierge non guarda se l'annuncio e' sospeso
+        "CATENA_2": ("garanzia",),        # «Lo pago io a mano» cieco sulla garanzia aperta
+        "CATENA_3": ("soldi",),           # la riga dell'host non scende alla sua quota
+        "CATENA_4": ("cifra",),           # il rimborso dovuto restituisce piu' del pagato
+        "CATENA_5": ("soldi",),           # «Rimborsa» non ferma il bonifico dell'host
+        "CATENA_6": ("soldi",),           # lo storno non restituisce il trattenuto
+        "CATENA_7": ("vede", "dettaglio", "fascicolo", "revoca"),   # una per ognuna delle 4 rotte
+        "CATENA_8": ("riservatezza", "conti"),                      # ricerca · scheda audit
+        "CATENA_9": ("pagine",),          # le pagine dopo la prima ripetono la prima
+        "CATENA_10": ("estranea",),       # la chat mescola due prenotazioni
+        "CATENA_11": ("porta", "esci", "biglietto"),                # ingresso · Esci · biglietto
+        "CATENA_12": ("muta", "onesta"),  # il rapporto conta usciti anche i messaggi mai partiti
+        "CATENA_13": ("obblighi",),       # si cancella un host con un ospite pagato in arrivo
+    }
 
     def test_COL_GUASTO_DENTRO_NON_SCRIVE_MAI(self):
         esame = self._esame()

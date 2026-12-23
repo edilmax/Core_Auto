@@ -32,7 +32,9 @@ RUOLI = ("admin", "supporto")
 # azioni RISERVATE al ruolo 'admin' (soldi / moderazione distruttiva): 'supporto' NON puo' farle
 AZIONI_SOLO_ADMIN = ("rimborso", "storno_penale", "cancella_attivita",
                      "alloggio_stato", "controversia_risolvi", "blocco_globale",
-                     "pagato_a_mano")      # R1 (21/10): «Lo pago io a mano» muove soldi veri
+                     "pagato_a_mano",      # R1 (21/10): «Lo pago io a mano» muove soldi veri
+                     "verifica_host",      # 23/12: «Revoca» ferma i bonifici, «Approva» li fa ripartire
+                     "campagna")           # 23/12: messaggi pubblici a nome di BookinVIP
 
 
 def puo(ruolo: Any, azione: str) -> bool:

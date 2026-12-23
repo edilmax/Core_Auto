@@ -36,7 +36,10 @@ class TestLaMatriceDeiRuoli(unittest.TestCase):
 
     def test_la_matrice_ruolo_per_azione(self):
         self.assertEqual(RUOLI, ("admin", "supporto"))
-        self.assertEqual(len(AZIONI_SOLO_ADMIN), 7)        # + «Lo pago io a mano» (R1, 21/10)
+        #  per NOME, non per quante sono: un'azione tolta e una aggiunta darebbero lo stesso numero
+        self.assertEqual(set(AZIONI_SOLO_ADMIN), {
+            "rimborso", "storno_penale", "cancella_attivita", "alloggio_stato", "controversia_risolvi",
+            "blocco_globale", "pagato_a_mano", "verifica_host", "campagna"})
         for azione in AZIONI_SOLO_ADMIN:
             self.assertTrue(puo("admin", azione), azione)
             self.assertFalse(puo("supporto", azione), "il supporto NON tocca i soldi: " + azione)
