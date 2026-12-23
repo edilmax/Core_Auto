@@ -1131,6 +1131,50 @@ class TestLaSentinellaEsterna(unittest.TestCase):
         self.assertEqual(self._bussa(["200"])[:3], (1, 0, "200"),
                          "a sito sano si bussa UNA volta sola, senza pause")
 
+    def test_SITO_GIU_si_dice_solo_se_non_arriva_NEMMENO_UN_ALTRA_RETE(self):
+        """22/12/2026: la Sentinella e' uscita rossa due volte da macchine di GitHub su Amazon che
+        non arrivavano al server, col sito vivo. Un «sito giu'» detto da una rete sola non si
+        distingue da una rete rotta. Il rosso RESTA (nessuna rete muta passa sotto silenzio), ma un
+        secondo job, su una macchina di un'altra rete, dice quale dei due casi e'. Windows, perche'
+        solo le macchine Linux possono stare su Amazon (GitHub Changelog, 28/10/2026)."""
+        jobs = self._doc()["jobs"]
+        prima = "il-sito-risponde-e-la-sentinella-e-viva"
+        self.assertIn(prima, jobs)
+        altri = {n: j for n, j in jobs.items() if n != prima}
+        self.assertEqual(1, len(altri), "manca il job che riprova da un'altra rete: %s" % sorted(jobs))
+        nome, job = altri.popitem()
+        self.assertTrue(str(job.get("runs-on")).startswith("windows-"),
+                        "%s gira su %r: puo' finire sulla stessa rete della prima" % (nome, job.get("runs-on")))
+        self.assertEqual(prima, job.get("needs"))
+        condizione = "always() && needs.%s.result != 'success'" % prima
+        self.assertEqual(condizione, job.get("if"),
+                         "deve girare solo quando la prima non e' verde, anche se e' scaduta")
+        passi = [p for p in job["steps"] if p.get("run")]
+        self.assertEqual(1, len(passi))
+        self.assertEqual("bash", passi[0].get("shell"), "su Windows il guscio di serie e' PowerShell")
+        self.assertEqual("https://bookinvip.com/api/health", passi[0]["env"]["SALUTE"])
+        sh = self._shell_posix()
+        self.assertIsNotNone(sh, "nessuna shell POSIX trovata: guasto dell'ambiente, non un salto")
+
+        def esegui(codice):
+            finto = ("set -e\nSALUTE=x\nsleep(){ :; }\ncurl(){ printf '%s'; return %d; }\n"
+                     % (codice, 28 if codice == "000" else 0))
+            return subprocess.run([sh, "-s"], input=finto + passi[0]["run"], capture_output=True,  # nosec B603 - righe ESTRATTE dal nostro workflow  # noqa: S603
+                                  text=True, encoding="utf-8", errors="replace", timeout=60)
+        for codice in ("000", "502"):
+            p = esegui(codice)
+            self.assertEqual(1, p.returncode, "due reti mute e il job e' verde: %s" % p.stdout)
+            self.assertIn("::error::SITO GIU'", p.stdout)
+            self.assertEqual(3, p.stdout.count("HTTP %s\n" % codice), "si bussa tre volte: %r" % p.stdout)
+        p = esegui("200")
+        self.assertEqual(0, p.returncode, p.stdout + p.stderr)
+        self.assertNotIn("SITO GIU'", p.stdout, "il sito risponde e il job lo dichiara giu'")
+        self.assertRegex(p.stdout, r"::warning::IL SITO RISPONDE ADESSO \(\d\d:\d\d:\d\d UTC\)",
+                         "una rete non arriva e nessuno lo scrive, o manca l'ora: %r" % p.stdout)
+        # /code-review del 23/12: questo job parte minuti dopo. Un 200 qui non dice che PRIMA il
+        # sito rispondeva: un guasto corto e gia' finito va nominato, non scagionato.
+        self.assertIn("gia' finito", p.stdout, "scagiona un guasto vero durato pochi minuti")
+
 
 class TestTrigger(unittest.TestCase):
     """Il gate deve girare sui push E sulle pull request, senza vie di fuga."""
@@ -14957,6 +15001,113 @@ class TestIlGiudiceSceglieGliOcchiConUnCriterio(unittest.TestCase):
                          "il giro ha scritto righe che non sono la casella della mutazione del "
                          "blocco 1: %s" % list(dati))
         self.assertEqual(1, dati[sch.chiave(riga["condizione"], 1)]["blocco"])
+
+    def _giro_sul_diff_finto(self, vede, durata=1, muti=()):
+        """`giro_sul_diff` VERO sul `fase83_server.py` VERO, sulla riga del 22/12 (PR #431): il
+        confronto con `sessione_revocata` in `_bunker_auth`. Finti sono solo l'esecuzione dei
+        test, la scrittura del guasto e l'orologio: nessun file del progetto viene toccato.
+        `vede(bersaglio)`: quel gruppo di prove si accorge del guasto? `muti`: le prove che col
+        guasto dentro non finiscono. Torna (esiti, corse), corse = (guasto dentro?, prove, tempo
+        massimo concesso)."""
+        import types
+        m = self._giudice()
+        modulo = "fase83_server.py"
+        with io.open(os.path.join(QUI, modulo), encoding="utf-8") as f:
+            righe = f.read().splitlines()
+        punti = [n for n, r in enumerate(righe, 1) if 'motivo == "sessione_revocata"' in r
+                 and m.funzione_di(righe, n) == "_bunker_auth"]
+        self.assertEqual(1, len(punti), "premessa: la riga del caso vero non si trova piu'")
+        ora, dentro, corse = [0.0], [False], []
+
+        def esegui(bersaglio, timeout=900):
+            corse.append((dentro[0], bersaglio.split(), timeout))
+            ora[0] += durata
+            if not dentro[0]:
+                return True, ""
+            if set(muti) & set(bersaglio.split()):
+                return None, "TEMPO SCADUTO"
+            return (not vede(bersaglio.split())), ""
+
+        sano = m._leggi_intatto(os.path.join(QUI, modulo))
+        m.righe_toccate = lambda base: {modulo: set(punti)}
+        m.esegui = esegui
+        m._riscrivi_intatto = lambda percorso, testo: dentro.__setitem__(0, testo != sano)
+        m._apri_traccia = m._chiudi_traccia = m.invalida_bytecode = lambda *a: None
+        m.time = types.SimpleNamespace(time=lambda: ora[0])
+        esiti, _ = m.giro_sul_diff("finto", tetto=80)
+        self.assertTrue(esiti, "premessa: su quella riga il Giudice non genera nessun guasto")
+        return esiti, corse
+
+    def test_SUL_DIFF_SI_ACCENDONO_LE_PROVE_CHE_PARLANO_DELLA_FUNZIONE_CAMBIATA(self):
+        """22/12/2026, PR #431: il guasto sull'ingresso del bunker e' SOPRAVVISSUTO in CI mentre
+        `test_bunker` e `test_bunker_controlroom` lo uccidevano: fra le prove che importano il
+        server se ne accendevano sette in ordine ALFABETICO, e quelle del bunker restavano fuori.
+        Un sopravvissuto cosi' e' un falso allarme (ferrea 10)."""
+        for occhio in ("test_bunker", "test_bunker_controlroom"):
+            with self.subTest(occhio=occhio):
+                esiti, corse = self._giro_sul_diff_finto(lambda prove, occhio=occhio: occhio in prove)
+                self.assertEqual({"ucciso"}, {e["verdetto"] for e in esiti},
+                                 "%s vede il guasto e il Giudice non l'ha acceso" % occhio)
+                accese = {p for _, prove, _t in corse for p in prove}
+                self.assertNotIn("test_pipeline_ci", accese,
+                                 "accende un file che lancia a sua volta il Giudice sugli stessi "
+                                 "file")
+                self.assertLessEqual(len(accese), 8, "il tetto degli occhi non regge piu'")
+        esiti, corse = self._giro_sul_diff_finto(lambda prove: False)
+        self.assertEqual({"sopravvissuto"}, {e["verdetto"] for e in esiti},
+                         "nessuno vede il guasto e il Giudice non lo dice")
+        # un file alla volta: la misura sul codice sano vale per ogni funzione cambiata del giro.
+        # A gruppi, ogni funzione ha il suo gruppo e ripaga la sua base (/code-review del 23/12).
+        self.assertEqual({1}, {len(prove) for _, prove, _t in corse})
+        sane = [prove[0] for dentro, prove, _t in corse if not dentro]
+        self.assertEqual(8, len(sane), "non si sono accesi gli otto occhi: %s" % sane)
+        self.assertEqual(len(set(sane)), len(sane), "la stessa base misurata piu' volte: %s" % sane)
+
+    def test_GLI_INDIZI_non_prendono_le_righe_di_un_nome_che_FINISCE_uguale(self):
+        """/code-review del 23/12: `_importo(` sta anche dentro `_fmt_importo(`, e le parole di
+        quelle righe portavano in cima le prove sbagliate."""
+        m = self._giudice()
+        righe = ["def _importo(x):", "    return corpo_vero", "",
+                 "def altra():", "    strada_giusta = _importo(1)", "",
+                 "def terza():", "    strada_sbagliata = _fmt_importo(1)"]
+        indizi = m.indizi_della_riga(righe, 2)
+        self.assertLessEqual({"_importo", "corpo_vero", "strada_giusta"}, indizi)
+        self.assertNotIn("strada_sbagliata", indizi)
+
+    def test_ANCHE_IL_GIRO_DELLA_CI_ASPETTA_IN_PROPORZIONE_AL_TEMPO_NORMALE(self):
+        """/code-review del 23/12: alzato il limite della base, il giro senza argomenti restava col
+        limite fisso sul codice guasto: prove lente ma sane, tutti i guasti «non determinabili», che
+        li' non fanno rosso. Ogni corsa col guasto dentro prende il suo limite dal tempo normale."""
+        import ast
+        with io.open(os.path.join(QUI, "collaudi", "mutazione_prodotto.py"), encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        modo_ci = [n for n in albero.body if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)]
+        self.assertEqual(1, len(modo_ci), "il giro senza argomenti non si trova piu'")
+        corse = [n for n in ast.walk(modo_ci[0]) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Name) and n.func.id == "esegui"]
+        self.assertGreaterEqual(len(corse), 2, "premessa: la corsa e le sue riverifiche")
+        for corsa in corse:
+            limiti = [k.value.func.id for k in corsa.keywords if k.arg == "timeout"
+                      and isinstance(k.value, ast.Call) and isinstance(k.value.func, ast.Name)]
+            self.assertEqual(["tetto_col_guasto"], limiti,
+                             "riga %d: limite fisso col guasto dentro" % corsa.lineno)
+
+    def test_IL_TEMPO_MASSIMO_SEGUE_QUELLO_NORMALE_DELLE_PROVE(self):
+        """22/12/2026: `test_fase83_server` da solo ci mette quasi quanto il limite fisso della
+        base, e piu' del limite fisso concesso col guasto dentro. Un limite sotto il tempo
+        NORMALE dichiara «non finito» un codice sano. E se il dedicato uccide, gli altri non si
+        lanciano: il tempo si spende dove serve."""
+        normale = 1000
+        esiti, corse = self._giro_sul_diff_finto(lambda prove: "test_fase83_server" in prove,
+                                                 durata=normale)
+        self.assertEqual({"ucciso"}, {e["verdetto"] for e in esiti})
+        self.assertEqual([], [c for c in corse if c[2] <= normale],
+                         "un tempo massimo sta sotto il tempo normale delle prove")
+        self.assertEqual({("test_fase83_server",)}, {tuple(c[1]) for c in corse},
+                         "il dedicato uccide da solo e il Giudice accende lo stesso gli altri")
+        esiti, _ = self._giro_sul_diff_finto(lambda prove: False, muti=["test_fase83_server"])
+        self.assertEqual({"non_determinabile"}, {e["verdetto"] for e in esiti},
+                         "prove non finite e nessuno che uccide: non e' un sopravvissuto")
 
 
 class TestLEsameDellaProduzioneNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):

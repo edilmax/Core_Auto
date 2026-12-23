@@ -26,10 +26,13 @@ sono ora in `test_admin_accounts.py`.
 Il codice viene SEMPRE ripristinato, anche se qualcosa va storto.
 """
 import ast
+import collections
 import hashlib
 import importlib.util
 import io
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -793,8 +796,73 @@ def _importa_il_modulo(percorso_test, modulo):
     return risposta
 
 
-def scegli_sorveglianti(sorveglianti, tetto, modulo, radice=None):
+_PAROLA = re.compile(r"[A-Za-z_][A-Za-z_0-9]{3,}")
+# Un file di prova che NOMINA IL PERCORSO di questo strumento fra virgolette lo lancia o lo carica:
+# acceso come occhio rimetterebbe le mani sugli stessi file del giro in corso. Va in coda.
+_LANCIA_IL_GIUDICE = re.compile(r"""["'](?:[^"'\n]*/)?mutazione_prodotto\.py["']"""
+                                r"""|["']collaudi\.mutazione_prodotto["']""")
+_PAROLE_CACHE = {}
+
+
+def indizi_della_riga(righe, numero):
+    """Le parole della funzione che contiene la riga, piu' le righe che la chiamano (e quella
+    sopra: in un instradatore e' la condizione con l'indirizzo della rotta)."""
+    nome = funzione_di(righe, numero)
+    dentro = [f for f in _FUNZIONI.get(hash("\n".join(righe)), ())
+              if f[0] <= numero <= f[1] and f[2] == nome]
+    inizio, fine = dentro[-1][:2] if dentro else (numero, numero)
+    testo = righe[inizio - 1:fine]
+    if nome:
+        chiamata = re.compile(r"\b%s\(" % re.escape(nome))
+        for i, riga in enumerate(righe):
+            if chiamata.search(riga):
+                testo = testo + righe[max(0, i - 1):i + 1]
+    return set(_PAROLA.findall("\n".join(testo)))
+
+
+def ordina_per_indizi(file_test, indizi, radice):
+    """I file di prova dal piu' vicino al piu' lontano dalle parole del codice cambiato.
+
+    Somiglianza BM25: una parola conta tanto piu' quanto e' RARA fra i file, e un file lungo
+    non vince perche' contiene un po' di tutto. A parita', ordine alfabetico: due giri uguali
+    danno lo stesso elenco. L'idea e' in Saha, Zhang, Khurshid, Perry, «An Information Retrieval
+    Approach for Regression Test Prioritization Based on Program Changes» (ICSE 2015).
+    """
+    conti, coda = {}, set()
+    for t in file_test:
+        percorso = os.path.join(radice, t + ".py")
+        if percorso not in _PAROLE_CACHE:
+            try:
+                with io.open(percorso, encoding="utf-8", errors="replace") as f:
+                    testo = f.read()
+            except OSError:
+                testo = ""
+            _PAROLE_CACHE[percorso] = (collections.Counter(_PAROLA.findall(testo)),
+                                       bool(_LANCIA_IL_GIUDICE.search(testo)))
+        conti[t], lancia = _PAROLE_CACHE[percorso]
+        if lancia:
+            coda.add(t)
+    quanti = len(conti)
+    lunghezza = {t: sum(c.values()) for t, c in conti.items()}
+    media = (sum(lunghezza.values()) / quanti if quanti else 0) or 1
+    in_quanti = {p: sum(1 for c in conti.values() if p in c) for p in indizi}
+
+    def punti(t):
+        freno = 1.2 * (0.25 + 0.75 * lunghezza[t] / media)
+        return sum(math.log(1 + (quanti - in_quanti[p] + 0.5) / (in_quanti[p] + 0.5))
+                   * conti[t][p] * 2.2 / (conti[t][p] + freno)
+                   for p in sorted(indizi) if p in conti[t])
+    return sorted(conti, key=lambda t: (t in coda, -punti(t), t))
+
+
+def scegli_sorveglianti(sorveglianti, tetto, modulo, radice=None, indizi=None):
     """Quali occhi accendere fra i sorveglianti, e in che ordine: (scelti, dedicato).
+
+    ⛔ DAL 23/12/2026, CON `indizi` (le parole della funzione cambiata: li passa `giro_sul_diff`),
+    dentro i gruppi 2 e 3 l'ordine non e' piu' alfabetico ma per vicinanza (`ordina_per_indizi`).
+    Misurato sulla PR #431: 227 file importano `fase83_server`, se ne accendevano sette in ordine
+    alfabetico, `test_bunker` era il 26o, e tre guasti che lui uccideva risultavano sopravvissuti.
+    `--modulo` giudica il modulo intero, non una riga: li' indizi non ce ne sono e resta com'era.
 
     ⛔ FINO AL 2026-09-03 ERANO I PRIMI `tetto` IN ORDINE ALFABETICO. `test_che_nominano` elenca
     chi contiene il NOME del modulo (sottostringa: basta un commento), in ordine alfabetico, e
@@ -830,6 +898,9 @@ def scegli_sorveglianti(sorveglianti, tetto, modulo, radice=None):
             importano.append(t)
         else:
             nominano.append(t)
+    if indizi:
+        importano = ordina_per_indizi(importano, indizi, radice)
+        nominano = ordina_per_indizi(nominano, indizi, radice)
     return (ancora + importano + nominano)[:tetto], (dedicato if ancora else None)
 
 
@@ -1747,8 +1818,23 @@ def base_e_verde(bersaglio):
     fortuna, non per costruzione: qui la fortuna smette di servire.
     """
     if bersaglio not in _BASI:
-        _BASI[bersaglio] = esegui(bersaglio, timeout=900)
+        t0 = time.time()
+        _BASI[bersaglio] = esegui(bersaglio, timeout=TETTO_BASE)
+        _TEMPI[bersaglio] = time.time() - t0
     return _BASI[bersaglio]
+
+
+# Il tempo massimo della misura sul codice SANO. Era 900: `test_fase83_server` da solo, in Docker
+# sul PC, ne impiega 898 (22/12/2026), e la base risultava «rossa» senza nessun rosso.
+TETTO_BASE = 2700
+_TEMPI = {}
+
+
+def tetto_col_guasto(bersaglio):
+    """Quanto aspettare le prove col guasto dentro: il loro tempo NORMALE per un fattore, piu' una
+    costante (come PIT: pitest.org/faq, «normal time * x + y»), mai meno dei 600 s di prima. Un
+    limite fisso sotto il tempo normale chiamava «non finito» un codice sano."""
+    return max(600, 1.5 * _TEMPI.get(bersaglio, 0) + 60)
 
 
 def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8):
@@ -1772,15 +1858,13 @@ def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8):
         for k, v in saltati.items():
             rinunce["generatore"][k] = rinunce["generatore"].get(k, 0) + v
         sorveglianti = test_che_nominano(percorso)
-        scelti, _dedicato = scegli_sorveglianti(sorveglianti, tetto_test,
-                                                os.path.basename(percorso)[:-3])
-        if sorveglianti and _dedicato is None:
+        modulo = os.path.basename(percorso)[:-3]
+        if sorveglianti and "test_" + modulo not in sorveglianti:
             # Qui si giudicano RIGHE, non moduli: un test dedicato che manca e' una condizione
             # preesistente e non fa rosso il diff. Ma si CONTA, in un posto che una macchina
             # legge, e il modo --diff ne stampa il numero: una dichiarazione che vive solo in
             # una riga di stampa e' una dichiarazione che nessuno rilegge.
             rinunce["senza_dedicato"].append(percorso)
-        bersaglio = " ".join(scelti)
         righe_testo = sorgente.splitlines()
         for m in mutanti:
             motivo = _e_equivalente(percorso, righe_testo, m)
@@ -1798,23 +1882,37 @@ def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8):
                               "danno": m["danno"],
                               "nota": "nessun file di test nomina questo modulo"})
                 continue
-            _sano, _uscita = base_e_verde(bersaglio)
-            if _sano is not True:
-                esiti.append({"file": percorso, "riga": m["riga"], "verdetto": "base_rossa",
+            scelti, _dedicato = scegli_sorveglianti(
+                sorveglianti, tetto_test, modulo,
+                indizi=indizi_della_riga(righe_testo, m["riga"]))
+            # Un file ALLA VOLTA, dal dedicato in giu', e ci si ferma al primo che uccide: la base
+            # di ogni file si misura una volta per giro, non una per ogni funzione cambiata.
+            _v, _uscita = "sopravvissuto", ""
+            for bersaglio in scelti:
+                _sano, _uscita = base_e_verde(bersaglio)
+                if _sano is not True:
+                    _v = "base_rossa"
+                    break
+                _apri_traccia(pieno, sorgente)
+                _riscrivi_intatto(pieno, applica_mutante(sorgente, m))
+                try:
+                    verde, _ = esegui(bersaglio, timeout=tetto_col_guasto(bersaglio))
+                finally:
+                    _riscrivi_intatto(pieno, sorgente)
+                    invalida_bytecode(pieno)
+                    _chiudi_traccia(pieno)      # SOLO il proprio biglietto (2026-08-14)
+                if verde is False:
+                    _v = "ucciso"
+                    break
+                if verde is None:
+                    # i test non hanno finito: non e' ne' ucciso ne' sopravvissuto, a meno che
+                    # un file dopo non lo uccida.
+                    _v = "non_determinabile"
+            if _v == "base_rossa":
+                esiti.append({"file": percorso, "riga": m["riga"], "verdetto": _v,
                               "danno": "i test killer non sono verdi sul codice sano",
                               "nota": (_uscita or "")[-200:]})
                 continue
-            _apri_traccia(pieno, sorgente)
-            _riscrivi_intatto(pieno, applica_mutante(sorgente, m))
-            try:
-                verde, _ = esegui(bersaglio, timeout=600)
-            finally:
-                _riscrivi_intatto(pieno, sorgente)
-                invalida_bytecode(pieno)
-                _chiudi_traccia(pieno)      # SOLO il proprio biglietto (2026-08-14)
-            # None = i test non hanno finito: non e' ne' ucciso ne' sopravvissuto.
-            _v = "non_determinabile" if verde is None else (
-                "sopravvissuto" if verde else "ucciso")
             esiti.append({"file": percorso, "riga": m["riga"], "verdetto": _v,
                           "danno": m["danno"],
                           "nota": "%s -> %s" % (m["vecchio"], m["nuovo"]),
@@ -2670,7 +2768,7 @@ if __name__ == "__main__":
                 testo.replace(orig, mut, 1))
             invalida_bytecode(percorso)       # il figlio deve vedere IL GUASTO, non la cache
             try:
-                verde, uscita = esegui(test)
+                verde, uscita = esegui(test, timeout=tetto_col_guasto(test))
             finally:
                 io.open(percorso, "w", encoding="utf-8", newline="\n").write(testo)
                 invalida_bytecode(percorso)   # ...e il mutante dopo non deve vedere QUESTA
@@ -2703,7 +2801,7 @@ if __name__ == "__main__":
                 riverifiche = []
                 for _ in range(2):
                     time.sleep(2)
-                    riverifiche.append(esegui(test)[0])
+                    riverifiche.append(esegui(test, timeout=tetto_col_guasto(test))[0])
                 esito = classifica_mutante(True, riverifiche)
                 if esito == "sopravvissuto":
                     sopravvissuti.append((percorso, danno, test))

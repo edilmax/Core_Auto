@@ -200,3 +200,32 @@ jobs:
           fi
 
           echo "OK: il sito risponde e il Guardiano dei soldi e' vivo."
+
+  # SECONDA RETE (23/12/2026). Parte solo se la prima non e' verde e dice quale dei due casi e':
+  # il sito non risponde a nessuna delle due reti, oppure risponde e a mancare e' la strada da una
+  # macchina di GitHub (21 e 22/12: rossa da macchine Amazon, col sito vivo). NON cancella il rosso
+  # della prima: una rete che non arriva puo' toccare ospiti veri e resta un allarme.
+  # Windows apposta: solo le macchine Linux possono stare su Amazon (GitHub Changelog, 28/10/2026,
+  # «multi-cloud compute»). Guardia: test_pipeline_ci.TestLaSentinellaEsterna.
+  da-un-altra-rete:
+    needs: il-sito-risponde-e-la-sentinella-e-viva
+    if: always() && needs.il-sito-risponde-e-la-sentinella-e-viva.result != 'success'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Il sito risponde da un'altra rete?
+        shell: bash
+        env:
+          SALUTE: https://bookinvip.com/api/health
+        run: |
+          for n in 1 2 3; do
+            ALTRA="$(curl -sS -m 20 -o risposta.json -w '%{http_code}' "$SALUTE")" || ALTRA=000
+            echo "tentativo $n/3 da un'altra rete: HTTP $ALTRA"
+            if [ "$ALTRA" = "200" ]; then break; fi
+            if [ "$n" -lt 3 ]; then sleep 20; fi
+          done
+          if [ "$ALTRA" != "200" ]; then
+            echo "::error::SITO GIU' (HTTP $ALTRA): non risponde nemmeno da una seconda rete."
+            exit 1
+          fi
+          echo "::warning::IL SITO RISPONDE ADESSO ($(date -u +%H:%M:%S) UTC) da un'altra rete. Il rosso del job di prima puo' essere: una rete di GitHub che non arriva al server, un guasto breve gia' finito, o la salute che dichiara un problema. Si confronta l'ora di quel job con UptimeRobot e col registro di nginx."
