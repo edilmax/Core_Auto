@@ -2,33 +2,33 @@
  "0d33183e3804": {
   "blocco": 3,
   "comando": "python collaudi/esame_accessi.py --casella sonde --scrivi",
-  "commit": "5b1e578",
+  "commit": "80b2891",
   "condizione": "ogni sonda negativa interroga un indirizzo che risponde diverso da 404",
   "denominatore": 96,
   "esito": true,
-  "impronta": "9957833e4ed0",
+  "impronta": "f78974c4a9e8",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "1874274e9e12",
+   "fase180_bunker": "9aa3eb2f9c17",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-22T12:16:03"
+  "quando": "2026-12-23T03:45:48"
  },
  "0d485cbbe89e": {
   "blocco": 8,
   "comando": "python collaudi/esame_deploy.py --da-file <letture> --scrivi",
-  "commit": "3b6f744",
+  "commit": "80b2891",
   "condizione": "il deploy passa sempre dal protocollo D17, mai a mano",
-  "denominatore": 244,
+  "denominatore": 248,
   "esito": true,
-  "impronta": "09b0b0a4f9fa",
+  "impronta": "9f9bc7c8f03d",
   "impronte_moduli": {
    "fase13_protocollo_finale": "2dce22f058cc",
    "fase16_outbox": "a47de5874653",
@@ -42,11 +42,11 @@
    "fase42_observability": "a557645447a7",
    "fase60_mcp_server": "56ffc4364819",
    "fase81_bootstrap_casavip": "755840ed917e",
-   "fase83_server": "764514a9bef2",
+   "fase83_server": "8e03ad607861",
    "fase86_email": "71ba17ea5775"
   },
   "motivo": "",
-  "quando": "2026-12-20T15:53:39"
+  "quando": "2026-12-23T03:45:49"
  },
  "0f42c4387710": {
   "blocco": 1,
@@ -345,11 +345,11 @@
  "3a547df3a743": {
   "blocco": 8,
   "comando": "python collaudi/esame_backup.py --giro <cartella> --manifest <MANIFEST.txt> --scrivi",
-  "commit": "3b6f744",
+  "commit": "80b2891",
   "condizione": "il salvataggio e' stato RIPRISTINATO e letto, non solo prodotto",
   "denominatore": 379,
   "esito": true,
-  "impronta": "09b0b0a4f9fa",
+  "impronta": "9f9bc7c8f03d",
   "impronte_moduli": {
    "fase13_protocollo_finale": "2dce22f058cc",
    "fase16_outbox": "a47de5874653",
@@ -363,11 +363,11 @@
    "fase42_observability": "a557645447a7",
    "fase60_mcp_server": "56ffc4364819",
    "fase81_bootstrap_casavip": "755840ed917e",
-   "fase83_server": "764514a9bef2",
+   "fase83_server": "8e03ad607861",
    "fase86_email": "71ba17ea5775"
   },
   "motivo": "",
-  "quando": "2026-12-20T15:53:39"
+  "quando": "2026-12-23T03:45:48"
  },
  "3d96f822d5b5": {
   "blocco": 1,
@@ -616,24 +616,24 @@
  "6bb68f1abf5b": {
   "blocco": 3,
   "comando": "python collaudi/esame_accessi.py --casella matrice --scrivi",
-  "commit": "5b1e578",
+  "commit": "80b2891",
   "condizione": "la matrice dei permessi e' verde su ogni rotta riservata, provata SUL SITO VERO",
   "denominatore": 183,
   "esito": true,
-  "impronta": "9957833e4ed0",
+  "impronta": "f78974c4a9e8",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "1874274e9e12",
+   "fase180_bunker": "9aa3eb2f9c17",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-22T12:15:21"
+  "quando": "2026-12-23T03:45:48"
  },
  "6ede8f323461": {
   "blocco": 1,
@@ -931,11 +931,11 @@
  "a36e3373da1d": {
   "blocco": 8,
   "comando": "python collaudi/esame_sentinella.py --arrivi <registro nginx 24h> --scrivi",
-  "commit": "3b6f744",
+  "commit": "80b2891",
   "condizione": "una sentinella ESTERNA (non nostra) si accorge se il sito muore",
   "denominatore": 10,
   "esito": true,
-  "impronta": "09b0b0a4f9fa",
+  "impronta": "9f9bc7c8f03d",
   "impronte_moduli": {
    "fase13_protocollo_finale": "2dce22f058cc",
    "fase16_outbox": "a47de5874653",
@@ -949,11 +949,11 @@
    "fase42_observability": "a557645447a7",
    "fase60_mcp_server": "56ffc4364819",
    "fase81_bootstrap_casavip": "755840ed917e",
-   "fase83_server": "764514a9bef2",
+   "fase83_server": "8e03ad607861",
    "fase86_email": "71ba17ea5775"
   },
   "motivo": "",
-  "quando": "2026-12-20T15:53:45"
+  "quando": "2026-12-23T03:46:10"
  },
  "a5c77ac6c76a": {
   "blocco": 5,
@@ -1284,24 +1284,24 @@
  "d22022c687dd": {
   "blocco": 3,
   "comando": "python collaudi/esame_catene_admin.py --scrivi",
-  "commit": "5b1e578",
+  "commit": "80b2891",
   "condizione": "ogni gesto del pannello admin -- rotte, bottoni e campi CONTATI dalla pagina a ogni giro, non da un elenco scritto a mano -- ha le sue tre colonne dichiarate (cosa deve succedere e dove finisce il dato · quali importi si muovono e cosa deve coincidere al centesimo · in quale archivio si scrive, se ci resta, se si cancella e per quale legge) e la catena PERCORSA anello per anello, dove ogni anello e' una differenza fra prima e dopo; una voce nuova senza catena e' rossa lo stesso giorno",
   "denominatore": 126,
   "esito": false,
-  "impronta": "9957833e4ed0",
+  "impronta": "f78974c4a9e8",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "1874274e9e12",
+   "fase180_bunker": "9aa3eb2f9c17",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "13 rotte del pannello su 23 non hanno ancora una catena percorsa (debito dichiarato, tetto 13): /api/admin/audit, /api/admin/cancella_attivita, /api/admin/messaggi, /api/admin/prenotazioni, /api/admin/search, /api/admin/verifica_stato, /api/admin/verifiche, /api/admin/verifiche/dettaglio, /api/admin/verifiche/fascicolo, /api/bunker/login, /api/bunker/logout, /api/gate/logout, /api/marketing/campagna",
-  "quando": "2026-12-22T12:16:09"
+  "quando": "2026-12-23T03:45:56"
  },
  "d4e612aafcd1": {
   "blocco": 9,
