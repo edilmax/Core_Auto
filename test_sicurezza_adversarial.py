@@ -63,6 +63,8 @@ class TestRuoloSupportoNonScala(unittest.TestCase):
             db_payout=self.d + "/p.db", db_finanza=self.d + "/f.db",
             db_admin_accounts=self.d + "/a.db"))
         self.r = crea_router(self.sis, host_key="hk", admin_key="ak", base_url="https://x")
+        #  i canali social si leggono dall'ambiente: qui si tolgono, una prova non pubblica mai
+        self.sis.marketing._canali, self.sis.marketing._gen._pool = {}, None
         self.sis.admin_accounts.crea("sup@x.it", "password123", "supporto")
         self.sis.admin_accounts.crea("boss@x.it", "password123", "admin")
 
@@ -85,6 +87,10 @@ class TestRuoloSupportoNonScala(unittest.TestCase):
          {"riferimento": "r_x", "percentuale_ospite": 100}),
         # R1 (21/10): «Lo pago io a mano» toglie un bonifico dai giri automatici: soldi veri
         ("pagato_a_mano", "POST", "/api/admin/payout/pagato_a_mano", {"riferimento": "r_x"}),
+        # 23/12: «Revoca» ferma i bonifici di un host, la campagna parla in pubblico a nome nostro.
+        ("verifica_host", "POST", "/api/admin/verifica_stato",
+         {"host_id": "h_x", "stato": "revocato", "motivo": "prova"}),
+        ("campagna", "POST", "/api/marketing/campagna", {"lingue": ["it"]}),
     )
 
     def test_ogni_azione_solo_admin_e_coperta_da_una_rotta(self):

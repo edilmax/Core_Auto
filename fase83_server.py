@@ -3844,7 +3844,12 @@ class RouterHTTP:
                 r = reg.cerca_host(q, limit=limit, offset=off)
                 out["host"], out["totali"]["host"] = r["host"], r["totale"]
             if pp is not None and hasattr(pp, "cerca_prenotazioni"):
-                r = pp.cerca_prenotazioni(q, limit=limit, offset=off)
+                # Ospite e host dettano BVIP-XXXX-XXXX: sono le prime 8 cifre del riferimento,
+                # lette come le legge la scheda audit. Prima: «Nessun risultato» (23/12).
+                from fase181_audit_console import _RE_BVIP
+                m = _RE_BVIP.match(q)
+                r = pp.cerca_prenotazioni((m.group(1) + m.group(2)).lower() if m else q,
+                                          limit=limit, offset=off)
                 out["prenotazioni"] = r["prenotazioni"]
                 out["totali"]["prenotazioni"] = r["totale"]
         except Exception:
@@ -4124,6 +4129,8 @@ class RouterHTTP:
             return 401, {"errore": "unauthorized"}
         if not self._bunker_ok_o_field(headers, azione="verifica_host"):
             return 403, {"errore": "bunker_richiesto"}
+        if not self._puo_azione(headers, "verifica_host"):   # 'supporto' non ferma i bonifici
+            return 403, {"errore": "permesso_negato_ruolo"}
         dati = self._json(body)
         if dati is None:
             return 400, {"errore": "json_non_valido"}
@@ -11634,16 +11641,25 @@ class RouterHTTP:
         Admin-only. Senza canali -> report con tutti saltati (niente rete)."""
         if not self._auth_admin(headers):
             return 401, {"errore": "unauthorized"}
+        if not self._puo_azione(headers, "campagna"):   # 'supporto' non parla a nome nostro
+            return 403, {"errore": "permesso_negato_ruolo"}
         mk = getattr(self._sys, "marketing", None)
         if mk is None:
             return 503, {"errore": "marketing_non_attivo"}
         d = self._json(body) or {}
         lingue = d.get("lingue") if isinstance(d.get("lingue"), list) else ["it", "en"]
+        lingue = [str(l) for l in lingue][:5]
+        rep = {}
         try:
-            rep = mk.esegui_campagna([str(l) for l in lingue][:5])
+            rep = mk.esegui_campagna(lingue)
         except Exception:
             logger.error("marketing campagna: eccezione ISOLATA", exc_info=True)
             return 503, {"errore": "service_unavailable"}
+        finally:
+            # Nel `finally`: se si rompe a meta', qualcosa puo' essere gia' uscito (catena 12).
+            logger.warning("ADMIN_ACTION | OGGETTO: %s | AZIONE: Campagna marketing | "
+                           "PUBBLICATI: %s | IP: %s", _testo_per_registro(",".join(lingue)),
+                           rep.get("pubblicati", "sconosciuto"), self._client_ip(headers))
         return 200, rep
 
     # --- motori: tassa di soggiorno (66) + split-payment (65) ---

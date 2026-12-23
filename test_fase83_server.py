@@ -677,6 +677,35 @@ class TestMarketing(unittest.TestCase):
         self.assertEqual(c["post_generati"], 6)        # 3 temi x 2 lingue
         self.assertEqual(c["pubblicati"], 6)
 
+    def test_campagna_lascia_la_sua_riga_anche_quando_si_rompe(self):
+        """23/12 (catena 12 di esame_catene_admin, anello [traccia]): messaggi pubblici a nome di
+        BookinVIP, e il registro non diceva chi li aveva mandati ne' quanti. La riga serve
+        soprattutto quando la campagna si rompe a meta': qualcosa puo' essere gia' uscito."""
+        from fase90_marketing import CanaleStub
+        self.sys.marketing._canali = {"telegram": CanaleStub()}
+
+        def riga():
+            with self.assertLogs("core_auto.server", level="WARNING") as reg:
+                s, _ = self.r.gestisci("POST", "/api/marketing/campagna",
+                                       headers={"X-Admin-Key": "adm", "X-Forwarded-For": "203.0.113.9"},
+                                       body=json.dumps({"lingue": ["it", "x\ny"]}))
+            righe = [r.getMessage() for r in reg.records if "ADMIN_ACTION" in r.getMessage()]
+            self.assertEqual(len(righe), 1, reg.output)
+            self.assertNotIn("\n", righe[0])
+            self.assertIn("Campagna marketing", righe[0])
+            self.assertIn("IP: 203.0.113.9", righe[0])
+            return s, righe[0]
+        s, r = riga()
+        self.assertEqual(s, 200)
+        self.assertIn("PUBBLICATI: %d" % len(self.sys.marketing._canali["telegram"].pubblicati), r)
+
+        def rotta(_lingue):
+            raise RuntimeError("guasto di prova")
+        self.sys.marketing.esegui_campagna = rotta
+        s, r = riga()
+        self.assertEqual(s, 503)
+        self.assertIn("PUBBLICATI: sconosciuto", r)
+
     def test_campagna_auth(self):
         s, _ = self.r.gestisci("POST", "/api/marketing/campagna", body="{}")
         self.assertEqual(s, 401)

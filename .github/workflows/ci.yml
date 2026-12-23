@@ -1152,6 +1152,14 @@ jobs:
           BASE_VISIVO: http://127.0.0.1:8095
         run: node collaudi/admin_operatore_browser.js
 
+      # «🗑️ CANCELLA E VERIFICA» DAL PANNELLO ADMIN (23/12): su un host con un ospite pagato in
+      # arrivo la pagina scriveva «Residui rimasti:» vuoto; deve dire che e' bloccata, perche' e
+      # quanti soldi ci sono in ballo. Su un host pulito dice cosa resta per legge.
+      - name: Cancella attivita' dal pannello admin (la pagina dice il vero)
+        env:
+          BASE_VISIVO: http://127.0.0.1:8095
+        run: node collaudi/admin_cancella_browser.js
+
       - name: Spegni il terzo banco
         if: always()
         run: kill "$(cat server_pin.pid)" 2>/dev/null || true
@@ -1177,6 +1185,7 @@ jobs:
             server_percorso.log
             server_pin.log
             storna_guasto.png
+            cancella_guasto.png
           retention-days: 14
 
   # ATHERIS: fuzzing coverage-guided sui motori-soldi. Un invariante rotto = job ROSSO

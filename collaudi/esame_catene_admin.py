@@ -6,7 +6,7 @@ PERCORSA anello per anello.
     python collaudi/esame_catene_admin.py                 misura e MOSTRA (tutto in-process)
     python collaudi/esame_catene_admin.py --scrivi        misura e SCRIVE la casella
     python collaudi/esame_catene_admin.py --perimetro     solo il conteggio dalla pagina, con le identita'
-    python collaudi/esame_catene_admin.py --con-guasto    due guasti dentro: deve gridare, NON scrive
+    python collaudi/esame_catene_admin.py --con-guasto    i guasti dentro: ogni catena deve gridare, NON scrive
     python collaudi/esame_catene_admin.py --autoprova     il giudizio nelle due direzioni, senza banco
 
 PERCHE' ESISTE (RIPRENDI_QUI, 10 settembre sera, parole del fondatore: «fare gli incroci
@@ -77,6 +77,8 @@ preventivo E con la conferma, e con un preventivo firmato PRIMA della sospension
       garanzia e' chiusa (l'anello [garanzia] della catena 2 deve gridare), la riga del bonifico
       dell'host non scende alla sua quota dopo la decisione dell'arbitro (l'anello [soldi] della
       catena 3 deve gridare) e la pagina nomina una rotta in piu' (il perimetro deve gridare);
+      dalla catena 4 in poi ogni catena porta i SUOI guasti, almeno uno per rotta, e quali anelli
+      devono gridare lo tiene la guardia (`GUASTI_ATTESI` in `test_pipeline_ci`);
       `--autoprova` giudica perimetri e passi costruiti, senza banco;
    3. dichiara cosa NON ha esaminato: `NON_GUARDA`, stampato a ogni giro;
    4. e' sotto guardia: `test_pipeline_ci.TestLEsameDelleCateneAdminNonPuoBARARE`.
@@ -84,12 +86,14 @@ preventivo E con la conferma, e con un preventivo firmato PRIMA della sospension
 ⛔ AMBIENTE INTATTO: il banco e' quello di `esame_percorso_ruoli` (salva e rimette `UPLOAD_DIR`
    e il fetch di Stripe); il guasto sul concierge sta sull'ISTANZA del banco, mai sulla classe.
 """
+import hashlib
 import io
 import json
 import logging
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 from urllib.parse import unquote
@@ -127,9 +131,18 @@ NON_GUARDA = (
     "le rotte che il pannello NON nomina ma il server espone (es. `/api/admin/partner`): un "
     "perimetro letto dalla pagina vede i gesti di una persona, non l'API intera -- quella la "
     "enumera dal codice `esame_accessi` (Blocco 3, caselle 1-3)",
-    "le rotte del pannello che non hanno ancora una catena (l'elenco `CATENE` dice quali ce l'hanno; "
-    "il numero lo stampa il verdetto della casella): risultano ROSSE per costruzione, non per un "
-    "guasto -- e' lo stato vero",
+    "nella catena 7 l'approvazione di un host con Stripe che rifiuta o non risponde: lo Stripe del "
+    "banco accetta (il rifiuto e l'esito sconosciuto li provano le guardie dei bonifici di "
+    "`test_fase83_server`); e il FASCICOLO coi dati fiscali pieni si apre col secondo fattore senza "
+    "guardare il ruolo: e' una lettura, e il bunker lo sblocca solo chi ha chiave e password",
+    "nella catena 8 il semaforo STRIPE della scheda audit: il banco non ha rete, quindi resta grigio "
+    "(«non verificabile») e qui si pretende solo che non diventi verde",
+    "nella catena 10 che la PAGINA mostri data e ora dei messaggi: la rotta li manda (anello [vede]), "
+    "la pagina non li stampa -- voce 306 di RIPRENDI_QUI",
+    "nella catena 12 i canali social VERI (Facebook, Instagram, Telegram...): un esame non pubblica; "
+    "qui i canali sono finti e si misura che il rapporto conti il vero",
+    "nella catena 13 la cancellazione FORZATA (`forza`), che la pagina non offre, e una cancellazione "
+    "riuscita a meta' per un archivio rotto",
     "nella catena 3 la controversia aperta dalla BANCA (motivo 'chargeback:', decide la banca), la "
     "divisione al 100% all'ospite e quella in euro esatti: qui si percorre la divisione in "
     "percentuale aperta dall'ospite; gli altri rami li provano le guardie di `test_fase83_server`",
@@ -1573,8 +1586,1006 @@ CATENA_6 = Catena(
     percorre=percorre_catena_6,
 )
 
+# --------------------------------------------------------------------------------------
+# LE ULTIME TREDICI ROTTE (2026-12-23): catene 7-13. Attrezzi comuni a tutte.
+# --------------------------------------------------------------------------------------
+def _registro_di(fare):
+    """Esegue `fare()` e rende (esito, righe scritte nel registro del server durante il gesto)."""
+    righe = []
+
+    class _Presa(logging.Handler):
+        def emit(self, record):
+            try:
+                righe.append(record.getMessage())
+            except Exception:
+                righe.append(str(record.msg))
+    presa = _Presa()
+    log_server = logging.getLogger("core_auto.server")
+    livello_prima = log_server.level
+    log_server.addHandler(presa)
+    log_server.setLevel(logging.DEBUG)
+    try:
+        esito = fare()
+    finally:
+        log_server.removeHandler(presa)
+        log_server.setLevel(livello_prima)
+    return esito, righe
+
+
+def _supporto(b, BH, email):
+    """Gli header di un operatore col ruolo 'supporto' che ha anche la sessione del bunker, SENZA la
+    chiave principale (con quella sarebbe 'admin' per costruzione: vedi l'anello [porta] della catena
+    1). Se l'operatore non nasce o non entra l'esame e' FERMO, non verde (S7)."""
+    b.g("POST", "/api/bunker/admin_accounts", {"azione": "crea", "email": email,
+                                               "password": "password123", "ruolo": "supporto"}, BH)
+    s, c = b.g("POST", "/api/admin/login", {"email": email, "password": "password123"})
+    if s != 200 or not (c or {}).get("op_token"):
+        raise RuntimeError("l'operatore 'supporto' del banco non entra: %s %s" % (s, c))
+    return {"X-Admin-Op": c["op_token"], "X-Bunker-Session": BH.get("X-Bunker-Session", ""),
+            "X-Forwarded-For": IP["X-Forwarded-For"]}
+
+
+def _impronta_archivi(cartella):
+    """L'impronta del CONTENUTO di ogni archivio `.db` del banco (le righe, non i byte del file: SQLite
+    ne cambia alcuni anche solo leggendo). Serve a dire «questa rotta legge e basta»."""
+    fuori = {}
+    for radice, _sotto, nomi in os.walk(cartella):
+        for nome in sorted(nomi):
+            if nome.endswith(".db"):
+                cx = sqlite3.connect(os.path.join(radice, nome))
+                try:
+                    fuori[nome] = hashlib.sha256("\n".join(cx.iterdump()).encode("utf-8")).hexdigest()
+                finally:
+                    cx.close()
+    if not fuori:
+        raise RuntimeError("nessun archivio .db nel banco: confrontare due vuoti non e' una misura (S1)")
+    return fuori
+
+
+def _funzione_della_pagina(nome, pagina=PAGINA):
+    """Il testo di UNA funzione di `deploy/admin.html`, dalla sua riga alla funzione dopo."""
+    with io.open(pagina, encoding="utf-8") as f:
+        testo = f.read()
+    m = re.search(r"^(?:async )?function %s\(.*?(?=^(?:async )?function |^document\.|^window\.)" % re.escape(nome),
+                  testo, re.S | re.M)
+    if not m:
+        raise RuntimeError("la pagina non ha piu' la funzione %s: l'anello non avrebbe guardato niente" % nome)
+    return m.group(0)
+
+
+class _StripeCheAccetta(object):
+    """Lo Stripe del banco che i bonifici li FA partire e se li ricorda: chi li rilegge li ritrova, come
+    su Stripe vera. Sta sull'ISTANZA del banco (`b.sis.connect`), mai sulla classe."""
+
+    def __init__(self):
+        self.partiti = []
+        self.inattesi = []
+
+    def di(self, rif):
+        return [t for t in self.partiti if t["metadata"]["riferimento"] == rif]
+
+    def post(self, url, body, headers):
+        from urllib.parse import parse_qsl
+        if body is None:
+            return self.get(url, headers)
+        if url != "https://api.stripe.com/v1/transfers":
+            self.inattesi.append(("POST", url))
+            return {}
+        q = dict(parse_qsl(body.decode("utf-8")))
+        t = {"id": "tr_catena%04d" % (len(self.partiti) + 1), "object": "transfer",
+             "amount": int(q["amount"]), "amount_reversed": 0, "reversed": False,
+             "currency": q["currency"], "destination": q["destination"],
+             "metadata": {"riferimento": q.get("metadata[riferimento]", "")}}
+        self.partiti.append(t)
+        return t
+
+    def get(self, url, headers):
+        from urllib.parse import parse_qs, urlsplit
+        u = urlsplit(url)
+        if u.path != "/v1/transfers":
+            self.inattesi.append(("GET", url))
+            return {}
+        conto = (parse_qs(u.query).get("destination") or [""])[0]
+        return {"object": "list", "has_more": False,
+                "data": [t for t in self.partiti if t["destination"] == conto]}
+
+
+# ---------------------------------------------------------------- CATENA 7: Verifiche & Legale
+ANELLI_CATENA_7 = ("porta", "vede", "dettaglio", "pagina", "fascicolo", "revoca", "approva", "traccia")
+
+
+def percorre_catena_7(b, BH, con_guasto=False):
+    """La voce «Verifiche & Legale»: l'elenco degli host coi documenti, il dettaglio, il fascicolo, e i
+    due pulsanti che valgono i soldi: «Revoca» ferma i bonifici, «Approva» li fa ripartire."""
+    from collaudi.gare_estreme import _host_pubblica
+    from fase101_stripe_connect import ProviderConnect
+    print("\n--- CATENA 7, «Verifiche & Legale»: elenco -> dettaglio -> fascicolo -> revoca -> approva ---")
+    lista, dett = "/api/admin/verifiche", "/api/admin/verifiche/dettaglio"
+    fasc, rotta = "/api/admin/verifiche/fascicolo", "/api/admin/verifica_stato"
+    email, conto = "host-verifiche@esame.it", "acct_CATENA7"
+    CF, IBAN = "RSSMRA80A01H501U", "IT60X0542811101000000123456"
+    stripe = _StripeCheAccetta()
+    connect_prima = b.sis.connect
+    b.sis.connect = ProviderConnect("sk_test_catena", fetch=stripe.post, fetch_get=stripe.get)
+    hid = ""
+    try:
+        def elenco(q=""):
+            s, c = _chiedi(b, "GET", lista + q, None, dict(ADMIN, **IP))
+            return (c or {}) if s == 200 else {}
+
+        def mia(c):
+            return [h for h in (c.get("host") or []) if h.get("email") == email]
+
+        prima = elenco()
+        tk, hid = b.registra_host(email)
+        if not b.sis.registro_host.imposta_dati_fiscali(hid, {
+                "codice_fiscale": CF, "indirizzo_fiscale": "Via Roma 1", "paese": "IT", "iban": IBAN,
+                "tipo_soggetto": "individuo"}):
+            raise RuntimeError("il banco non ha scritto i dati fiscali dell'host")
+        b.sis.registro_host.imposta_stripe_account(hid, conto)
+        slug = _host_pubblica(b.g, tk, "casa-catena-sette", 3, 10000, "2027-11-01", "2027-11-30")
+        rif, _v1 = b.pagata(slug, "2027-11-05", "2027-11-07")
+        rif_ap, _v2 = b.pagata(slug, "2027-11-12", "2027-11-14")
+        netto = int((b.sis.payout.info(rif) or {}).get("minori") or 0)
+        dopo = elenco()
+        #  LA PREMESSA, che NON e' un anello: se manca l'esame e' FERMO, non verde (S7).
+        if not (rif and rif_ap and netto > 0 and not mia(prima) and "host" in prima and not stripe.partiti):
+            raise RuntimeError("premessa della catena 7 mancante: rif=%s/%s netto=%s prima=%d partiti=%d"
+                               % (bool(rif), bool(rif_ap), netto, len(mia(prima)), len(stripe.partiti)))
+
+        if con_guasto:
+            # QUATTRO GUASTI, uno per rotta, sull'ISTANZA del router e mai sul codice: l'elenco dice «in
+            # regola» senza guardare i documenti, il dettaglio smette di mascherare l'IBAN, il fascicolo
+            # esce senza il secondo fattore, e la revoca non ferma piu' i bonifici (l'anello dei soldi).
+            _bunker_vero = b.router._bunker_ok_o_field
+            _doc_veri = b.router._stato_documenti_host
+            b.router._stato_documenti_host = lambda h: dict(_doc_veri(h), in_regola=True)
+            b.router._maschera = lambda v, visibili=4: str(v or "")
+            b.router._bunker_ok_o_field = lambda h, *, azione: (azione == "fascicolo_host"
+                                                                or _bunker_vero(h, azione=azione))
+            b.router._verifica_payout_bloccato = lambda _h: False
+
+        # -- la porta: tre letture e un gesto, senza chiave, senza secondo fattore, da 'supporto' --
+        q_h = "?host_id=" + hid
+        corpo = {"host_id": hid, "stato": "revocato", "motivo": "documenti non validi"}
+        senza = [_chiedi(b, "GET", p + q_h, None, {})[0] for p in (lista, dett, fasc)]
+        s_senza, _ = b.g("POST", rotta, corpo, {})
+        s_solo, c_solo = b.g("POST", rotta, corpo, dict(ADMIN, **IP))
+        s_supp, c_supp = b.g("POST", rotta, corpo, _supporto(b, BH, "supporto7@esame.it"))
+        passo("porta", "senza chiave le quattro rotte rispondono 401 · «Revoca» con la sola chiave 403 "
+                       "'bunker_richiesto' · col ruolo 'supporto' (anche dietro il bunker) 403 "
+                       "'permesso_negato_ruolo': fermare e far ripartire i bonifici e' un gesto sui soldi",
+              senza == [401, 401, 401] and s_senza == 401 and s_solo == 403
+              and (c_solo or {}).get("errore") == "bunker_richiesto"
+              and s_supp == 403 and (c_supp or {}).get("errore") == "permesso_negato_ruolo",
+              "letture_senza=%s senza=%s solo_admin=%s/%s supporto=%s/%s"
+              % (senza, s_senza, s_solo, (c_solo or {}).get("errore"), s_supp, (c_supp or {}).get("errore")))
+        #  l'host torna com'era anche se una porta era aperta: gli anelli dopo misurano loro stessi
+        b.sis.registro_host.imposta_verifica(hid, "", note="", da="esame")
+
+        # -- vede: l'host compare, coi documenti che ha davvero, e i contatori seguono -------------
+        c0, c1 = prima.get("contatori") or {}, dopo.get("contatori") or {}
+        r1 = (mia(elenco()) or [{}])[0]
+        d1 = r1.get("documenti") or {}
+        solo_rev = mia(elenco("?stato=revocati"))
+        passo("vede", "l'host registrato COMPARE (prima non c'era) col contratto firmato, i dati fiscali e il "
+                      "conto Stripe che ha davvero, NON «in regola» finche' nessuno l'ha verificato; i "
+                      "contatori salgono di uno e il filtro «revocati» non lo mostra",
+              len(mia(dopo)) == 1 and r1.get("host_id") == hid and d1.get("contratto") is True
+              and d1.get("fiscale") is True and d1.get("stripe") is True and d1.get("verifica") == ""
+              and d1.get("in_regola") is False and not solo_rev
+              and sum(c1.get(k, 0) for k in ("in_regola", "incompleti", "revocati"))
+              == sum(c0.get(k, 0) for k in ("in_regola", "incompleti", "revocati")) + 1,
+              "righe=%d documenti=%s revocati=%d contatori %s->%s" % (len(mia(dopo)), d1, len(solo_rev), c0, c1))
+
+        # -- dettaglio: le prove del contratto e i dati fiscali MASCHERATI ----------------------
+        (s_d, c_d), reg_d = _registro_di(lambda: _chiedi(b, "GET", dett + q_h, None, dict(ADMIN, **IP)))
+        c_d = c_d or {}
+        f = c_d.get("fiscale") or {}
+        prove = c_d.get("contratto_prove") or []
+        passo("dettaglio", "il dettaglio mostra la prova del contratto firmato e integra, nessun dato fiscale "
+                           "mancante, e di IBAN e codice fiscale SOLO le ultime quattro cifre",
+              s_d == 200 and c_d.get("host_id") == hid and len(prove) >= 1
+              and all(p.get("integra") is True for p in prove) and f.get("mancanti") == []
+              and str(f.get("iban_maschera") or "").endswith(IBAN[-4:])
+              and str(f.get("cf_maschera") or "").endswith(CF[-4:])
+              and IBAN not in json.dumps(c_d) and CF not in json.dumps(c_d),
+              "http=%s prove=%s iban=%s cf=%s" % (s_d, prove, f.get("iban_maschera"), f.get("cf_maschera")))
+
+        # -- pagina: cio' che la pagina STAMPA della prova, il server lo manda davvero ------------
+        letti = sorted(set(re.findall(r"\bp\.([a-z_0-9]+)", _funzione_della_pagina("verDettaglio"))))
+        mancano = [k for k in letti if any(k not in p for p in prove)]
+        passo("pagina", "ogni campo della prova del contratto che la pagina stampa, il server lo manda (se no "
+                        "l'admin legge «01/01/1970 · IP» su un contratto firmato oggi)",
+              bool(letti) and bool(prove) and not mancano, "la pagina legge %s, mancano %s" % (letti, mancano))
+
+        # -- fascicolo: i dati PIENI, solo col secondo fattore -----------------------------------
+        s_fs, c_fs = _chiedi(b, "GET", fasc + q_h, None, dict(ADMIN, **IP))
+        (s_f, c_f), reg_f = _registro_di(lambda: _chiedi(b, "GET", fasc + q_h, None, BH))
+        fa = (c_f or {}).get("fascicolo") or {}
+        passo("fascicolo", "con la sola chiave 403 e nessun dato; col secondo fattore i dati fiscali PIENI "
+                           "uguali a quelli dell'archivio, le prove del contratto e il conto Stripe di QUESTO host",
+              s_fs == 403 and (c_fs or {}).get("errore") == "bunker_richiesto" and IBAN not in json.dumps(c_fs)
+              and s_f == 200 and fa.get("host_id") == hid and (fa.get("fiscale") or {}).get("iban") == IBAN
+              and (fa.get("fiscale") or {}).get("codice_fiscale") == CF
+              and (fa.get("identita") or {}).get("email") == email
+              and len(fa.get("contratto_prove") or []) == len(prove) and fa.get("stripe_account") == conto,
+              "sola_chiave=%s/%s bunker=%s host=%s iban_pieno=%s" % (
+                  s_fs, (c_fs or {}).get("errore"), s_f, fa.get("host_id") == hid,
+                  (fa.get("fiscale") or {}).get("iban") == IBAN))
+
+        # -- revoca: senza motivo no; col motivo i bonifici si FERMANO ------------------------------
+        s_nm, c_nm = b.g("POST", rotta, {"host_id": hid, "stato": "revocato"}, BH)
+        dopo_nm = ((mia(elenco()) or [{}])[0].get("documenti") or {}).get("verifica")
+        (s_r, _c_r), reg_r = _registro_di(lambda: b.g("POST", rotta, corpo, BH))
+        dopo_r = ((mia(elenco("?stato=revocati")) or [{}])[0].get("documenti") or {}).get("verifica")
+        if not b.sis.garanzia.conferma_ospite(rif).get("ok"):
+            raise RuntimeError("il banco non ha chiuso la garanzia della prima prenotazione")
+        b.router._ritenta_bonifici_fermi()               # il giro orario prova a pagare
+        passo("revoca", "«Revoca» senza un motivo risponde 422 e non cambia niente; col motivo l'host passa a "
+                        "'revocato', e il giro dei bonifici NON manda i suoi soldi a Stripe: restano "
+                        "'maturato', cioe' dovuti e non persi",
+              s_nm == 422 and (c_nm or {}).get("errore") == "motivo_obbligatorio" and dopo_nm == ""
+              and s_r == 200 and dopo_r == "revocato" and not stripe.di(rif)
+              and b.sis.payout.stato_di(rif) == "maturato",
+              "senza_motivo=%s/%s stato=%r revoca=%s stato=%r bonifici=%d registro=%s"
+              % (s_nm, (c_nm or {}).get("errore"), dopo_nm, s_r, dopo_r, len(stripe.di(rif)),
+                 b.sis.payout.stato_di(rif)))
+
+        # -- approva: ripartono UNA volta, al centesimo, e solo quelli gia' dell'host --------------
+        s_a, c_a = b.g("POST", rotta, {"host_id": hid, "stato": "verificato"}, BH)
+        s_a2, c_a2 = b.g("POST", rotta, {"host_id": hid, "stato": "verificato"}, BH)
+        righe_ph = [m for m in b.sis.finanza.movimenti(rif) if m.get("tipo") == "payout_host"]
+        d3 = (mia(elenco("?stato=in_regola")) or [{}])[0].get("documenti") or {}
+        passo("approva", "«Approva» fa ripartire UN bonifico, esattamente il netto del registro, sul conto di "
+                         "quell'host, e scrive UNA riga nel giornale; premuto due volte non paga due volte; "
+                         "quello col soggiorno non ancora confermato resta fermo; l'host e' «in regola»",
+              s_a == 200 and (c_a or {}).get("payout_riprovati") == 1 and s_a2 == 200
+              and (c_a2 or {}).get("payout_riprovati") == 0
+              and [(t["amount"], t["currency"], t["destination"]) for t in stripe.di(rif)] == [(netto, "eur", conto)]
+              and len(righe_ph) == 1 and int(righe_ph[0].get("importo_cents") or 0) == netto
+              and b.sis.payout.stato_di(rif) == "in_transito" and not stripe.di(rif_ap)
+              and b.sis.payout.stato_di(rif_ap) == "maturato" and d3.get("in_regola") is True
+              and stripe.inattesi == [],
+              "http=%s/%s riprovati=%s/%s bonifici=%s netto=%s giornale=%d stato=%s non_confermato=%d inattesi=%s"
+              % (s_a, s_a2, (c_a or {}).get("payout_riprovati"), (c_a2 or {}).get("payout_riprovati"),
+                 [(t["amount"], t["destination"]) for t in stripe.di(rif)], netto, len(righe_ph),
+                 b.sis.payout.stato_di(rif), len(stripe.di(rif_ap)), stripe.inattesi))
+
+        def con_ip(righe, *pezzi):
+            return [r for r in righe if "ADMIN_ACTION" in r and all(p in r for p in pezzi)
+                    and IP["X-Forwarded-For"] in r]
+        passo("traccia", "chi guarda il dettaglio, chi scarica il fascicolo e chi revoca lasciano ognuno UNA "
+                         "riga con CHI (ip), COSA e SU COSA (l'host); la revoca porta anche il motivo",
+              len(con_ip(reg_d, "Visualizzazione", hid)) == 1
+              and len(con_ip(reg_f, "Download fascicolo", hid)) == 1
+              and len(con_ip(reg_r, "revocato", hid, "documenti non validi")) == 1
+              and not any(IBAN in r or CF in r for r in reg_d + reg_f + reg_r),
+              "dettaglio=%d fascicolo=%d revoca=%d" % (len(con_ip(reg_d, "Visualizzazione", hid)),
+                                                      len(con_ip(reg_f, "Download fascicolo", hid)),
+                                                      len(con_ip(reg_r, "revocato", hid))))
+    finally:
+        b.sis.connect = connect_prima
+        for nome in ("_stato_documenti_host", "_maschera", "_bunker_ok_o_field", "_verifica_payout_bloccato"):
+            b.router.__dict__.pop(nome, None)
+        if hid:
+            #  come nella catena 2: senza conto, una catena dopo non chiede un bonifico alla rete vera
+            b.sis.registro_host.imposta_stripe_account(hid, "")
+
+
+CATENA_7 = Catena(
+    voce="Verifiche & Legale: elenco, dettaglio, fascicolo, Approva / Revoca",
+    rotte=("/api/admin/verifiche", "/api/admin/verifiche/dettaglio", "/api/admin/verifiche/fascicolo",
+           "/api/admin/verifica_stato"),
+    anelli=ANELLI_CATENA_7,
+    bottone="premo «Verifiche» e leggo ogni host con contratto, dati fiscali, Stripe e verifica; «Dettaglio» "
+            "apre le prove, «Fascicolo» le scarica intere, «Revoca» (col motivo) e «Approva» cambiano lo stato "
+            "di quell'host, e l'elenco lo rilegge cambiato",
+    soldi="«Revoca» FERMA i bonifici di quell'host: restano 'maturato', dovuti e non persi. «Approva» li fa "
+          "ripartire una volta sola, al centesimo del registro, e mai per un soggiorno non ancora confermato: "
+          "quei soldi possono ancora tornare all'ospite",
+    archivio="scrive stato, motivo, data e autore della verifica nella riga dell'host (registro host); «Approva» "
+             "scrive anche `payout.stato` e la riga `payout_host` del giornale, che non si cancella. Il motivo "
+             "della revoca parla di una persona: va via con la cancellazione dell'host (catena 13). Dettaglio, "
+             "fascicolo e cambio di stato lasciano la loro riga nel registro del server, anello [traccia]",
+    percorre=percorre_catena_7,
+)
+
+
+# ---------------------------------------------------------------- CATENA 8: Cerca e scheda audit
+ANELLI_CATENA_8 = ("porta", "corto", "cerca", "codice", "riservatezza", "scheda", "conti", "legge", "traccia")
+
+
+def percorre_catena_8(b, BH, con_guasto=False):
+    """Le voci «Cerca» e «Audit»: una barra trova annunci, host e prenotazioni; la scheda mette in fila
+    i soldi di una prenotazione e il semaforo dice se i libri tornano. Leggono e basta."""
+    import dataclasses
+    from collaudi.gare_estreme import _host_pubblica
+    from fase59_concierge import codice_prenotazione
+    print("\n--- CATENA 8, «Cerca» e «Audit»: niente -> trovato -> scheda -> semaforo, senza scrivere ---")
+    email = "host-cerca@esame.it"
+    CF, IBAN = "VRDLGU75B02F205X", "IT40S0542811101000000654321"
+    cfg = b.sis.config
+    #  la scheda audit rilegge Stripe con la chiave della configurazione (rete VERA): per il banco si toglie
+    #  sull'ISTANZA, come nella catena 2. Il semaforo Stripe resta grigio, «non verificabile», non verde.
+    b.sis.config = dataclasses.replace(cfg, stripe_secret_key="")
+    H = dict(ADMIN, **IP)
+    try:
+        def cerca(q, extra=""):
+            s, c = _chiedi(b, "GET", "/api/admin/search?q=" + q + extra, None, H)
+            return s, (c or {})
+
+        def audit(i):
+            s, c = _chiedi(b, "GET", "/api/admin/audit?id=" + i, None, H)
+            return s, (c or {})
+
+        prima = [cerca(q)[1].get("totale") for q in ("villa-catena-otto", email)]
+        tk, hid = b.registra_host(email)
+        b.sis.registro_host.imposta_dati_fiscali(hid, {
+            "codice_fiscale": CF, "indirizzo_fiscale": "Via Po 2", "paese": "IT", "iban": IBAN,
+            "tipo_soggetto": "individuo"})
+        slug = _host_pubblica(b.g, tk, "villa-catena-otto", 2, 10000, "2028-01-01", "2028-01-31")
+        rif, _vt = b.pagata(slug, "2028-01-05", "2028-01-07")
+        if not rif or prima != [0, 0]:
+            raise RuntimeError("premessa della catena 8 mancante: rif=%s prima=%s" % (bool(rif), prima))
+        bvip = codice_prenotazione(rif)
+
+        if con_guasto:
+            # DUE GUASTI, uno per rotta, sulle ISTANZE del banco: la ricerca degli host restituisce la riga
+            # intera dell'archivio (coi dati fiscali), e il giornale perde la riga dell'incasso.
+            _cerca_vera = b.sis.registro_host.cerca_host
+            _mov_veri = b.sis.finanza.movimenti
+            b.sis.registro_host.cerca_host = lambda t, **k: (lambda r: dict(r, host=[
+                dict(b.sis.registro_host.info_host(h["host_id"]) or {}, **h) for h in r["host"]]))(_cerca_vera(t, **k))
+            b.sis.finanza.movimenti = lambda r: [m for m in _mov_veri(r) if m.get("tipo") != "incasso"]
+
+        senza = [_chiedi(b, "GET", p, None, {})[0] for p in ("/api/admin/search?q=villa", "/api/admin/audit?id=" + rif)]
+        passo("porta", "senza chiave la ricerca e la scheda rispondono 401", senza == [401, 401], "%s" % senza)
+
+        s_v, _ = _chiedi(b, "GET", "/api/admin/search?q=a", None, H)
+        s_av, _ = _chiedi(b, "GET", "/api/admin/audit?id=", None, H)
+        s_jolly, c_jolly = cerca("%25%25")
+        s_n, c_n = audit("codice-che-non-esiste")
+        passo("corto", "un termine di una lettera e un id vuoto rispondono 422; due «%» non sono un jolly che "
+                       "svuota l'archivio; un codice sconosciuto risponde «id_non_riconosciuto», mai una scheda vuota",
+              s_v == 422 and s_av == 422 and s_jolly == 200 and c_jolly.get("totale") == 0
+              and s_n == 200 and c_n.get("errore") == "id_non_riconosciuto" and not c_n.get("prenotazione"),
+              "lettera=%s vuoto=%s jolly=%s sconosciuto=%s/%s"
+              % (s_v, s_av, c_jolly.get("totale"), s_n, c_n.get("errore")))
+
+        # -- legge: da qui in giu' ogni chiamata e' una lettura: l'archivio non deve cambiare ------
+        impronta = _impronta_archivi(b.d)
+        (_s1, c_a), reg_s = _registro_di(lambda: cerca("villa-catena-otto"))
+        _s2, c_h = cerca(email)
+        _s3, c_p = cerca(rif[:12])
+        passo("cerca", "la barra trova l'annuncio, l'host per email e la prenotazione per riferimento (prima non "
+                       "c'erano), ognuno UNA volta e coi suoi dati, e i totali dicono lo stesso numero",
+              [x.get("slug") for x in c_a.get("annunci") or []] == [slug]
+              and (c_a.get("totali") or {}).get("annunci") == 1
+              and [x.get("host_id") for x in c_h.get("host") or []] == [hid]
+              and [(x.get("riferimento"), x.get("host_id"), x.get("stato")) for x in c_p.get("prenotazioni") or []]
+              == [(rif, hid, "pagato")] and (c_p.get("totali") or {}).get("prenotazioni") == 1,
+              "annunci=%s host=%d prenotazioni=%d" % ([x.get("slug") for x in c_a.get("annunci") or []],
+                                                     len(c_h.get("host") or []), len(c_p.get("prenotazioni") or [])))
+
+        # -- codice: quello che ospite e host leggono e' BVIP-XXXX-XXXX, ed e' quello che dettano ----
+        _s4, c_b = cerca(bvip)
+        s_ab, a_b = audit(bvip)
+        passo("codice", "col codice che ospite e host hanno in mano (BVIP-...) la prenotazione si trova dalla "
+                        "scheda audit E dalla barra di ricerca: «Nessun risultato» su una prenotazione che c'e' "
+                        "e' un falso vuoto",
+              s_ab == 200 and a_b.get("riferimento") == rif
+              and [x.get("riferimento") for x in c_b.get("prenotazioni") or []] == [rif],
+              "audit=%s barra=%s" % (a_b.get("riferimento") == rif, (c_b.get("totali") or {}).get("prenotazioni")))
+
+        (_s5, a_r), reg_a = _registro_di(lambda: audit(rif))
+        _s6, a_h = audit(hid)
+        testo = json.dumps([c_a, c_h, c_p, c_b, a_r, a_b, a_h])
+        passo("riservatezza", "ne' la ricerca ne' la scheda fanno uscire codice fiscale, IBAN, indirizzo fiscale, "
+                              "corpo della prenotazione o chiavi interne: quelli stanno dietro il secondo fattore",
+              not [x for x in (CF, IBAN, "Via Po 2", "corpo_json", "voucher_token", "password") if x in testo],
+              "usciti=%s" % [x for x in (CF, IBAN, "Via Po 2", "corpo_json", "voucher_token", "password") if x in testo])
+
+        pay, gar, mov = a_r.get("payout") or {}, a_r.get("garanzia") or {}, a_r.get("movimenti") or []
+        incasso = [int(m.get("importo_cents") or 0) for m in mov if m.get("tipo") == "incasso"]
+        vero = b.sis.payout.info(rif) or {}
+        passo("scheda", "la scheda di una prenotazione mette in fila le STESSE cifre degli archivi: bonifico, "
+                        "garanzia e incasso; e la scheda dell'host porta la sua email, senza debiti",
+              a_r.get("tipo") == "riferimento" and (a_r.get("prenotazione") or {}).get("host_id") == hid
+              and int(pay.get("minori") or -1) == int(vero.get("minori") or 0) and pay.get("stato") == vero.get("stato")
+              and gar.get("importo_host_cents") == (b.sis.garanzia.stato(rif) or {}).get("importo_host_cents")
+              and a_h.get("tipo") == "host" and (a_h.get("identita") or {}).get("email") == email
+              and a_h.get("debiti_aperti") == [],
+              "payout=%s vero=%s/%s garanzia=%s" % (pay, vero.get("stato"), vero.get("minori"), gar.get("importo_host_cents")))
+
+        sem = a_r.get("semaforo") or {}
+        passo("conti", "su una prenotazione pagata e sana il semaforo dei libri e' VERDE, l'incasso compare UNA "
+                       "volta e vale almeno il netto dell'host; Stripe non interrogata e' grigia, mai verde",
+              (sem.get("coerenza") or {}).get("colore") == "verde" and sem.get("complessivo") == "verde"
+              and len(incasso) == 1 and incasso[0] >= int(pay.get("minori") or 0) > 0
+              and (sem.get("stripe") or {}).get("colore") == "grigio",
+              "semaforo=%s incasso=%s netto=%s" % (sem, incasso, pay.get("minori")))
+
+        dopo = _impronta_archivi(b.d)
+        passo("legge", "ricerca e scheda LEGGONO e basta: nessuna riga di nessun archivio e' cambiata",
+              dopo == impronta, "archivi=%d cambiati=%s" % (len(impronta), [k for k in impronta if dopo.get(k) != impronta[k]]))
+
+        def con_ip(righe, *pezzi):
+            return [r for r in righe if "AUDIT" in r and all(p in r for p in pezzi) and IP["X-Forwarded-For"] in r]
+        passo("traccia", "ogni ricerca e ogni scheda aperta lasciano UNA riga con CHI (ip) e COSA ha cercato",
+              len(con_ip(reg_s, "villa-catena-otto")) == 1 and len(con_ip(reg_a, rif[:20])) == 1,
+              "ricerca=%d scheda=%d" % (len(con_ip(reg_s, "villa-catena-otto")), len(con_ip(reg_a, rif[:20]))))
+    finally:
+        b.sis.config = cfg
+        b.sis.registro_host.__dict__.pop("cerca_host", None)
+        b.sis.finanza.__dict__.pop("movimenti", None)
+
+
+CATENA_8 = Catena(
+    voce="Ricerca operativa e Scheda audit",
+    rotte=("/api/admin/search", "/api/admin/audit"),
+    anelli=ANELLI_CATENA_8,
+    bottone="scrivo nella barra un annuncio, un host o una prenotazione e compaiono le righe trovate; premo "
+            "«Audit» (o la lente su una riga) e si apre la scheda con stato, bonifico, garanzia, movimenti, note "
+            "e il semaforo dei libri",
+    soldi="non muove denaro: lo MOSTRA. Le cifre della scheda sono quelle degli archivi al centesimo, e il "
+          "semaforo diventa rosso se una prenotazione risulta pagata senza l'incasso nel giornale",
+    archivio="non scrive in nessun archivio, anello [legge] (impronta di ogni riga prima e dopo). Fa vedere email "
+             "di ospiti e host, mai i dati fiscali. Chi ha cercato cosa resta nel registro del server, anello "
+             "[traccia]",
+    percorre=percorre_catena_8,
+)
+
+
+# ---------------------------------------------------------------- CATENA 9: Prenotazioni, elenco e pagine
+ANELLI_CATENA_9 = ("porta", "vede", "stati", "pagine", "voucher")
+
+
+def percorre_catena_9(b, BH, con_guasto=False):
+    """L'elenco delle prenotazioni: ogni riga dice lo stato VERO del pagamento, «Rimborsa» si offre solo
+    dove c'e' qualcosa da rimborsare, e sfogliando le pagine non ne sparisce nessuna."""
+    from collaudi.gare_estreme import _quote
+    print("\n--- CATENA 9, «Prenotazioni»: elenco -> stati -> pagine -> voucher ---")
+    rotta = "/api/admin/prenotazioni"
+    try:
+        slug = b.alloggio("casa-catena-nove", 5, "2028-02-01", "2028-02-28")
+
+        def leggi(q=""):
+            s, c = _chiedi(b, "GET", rotta + q, None, ADMIN)
+            return s, (c or {})
+
+        s0, c0 = leggi("?alloggio=" + slug)
+        rif, vt = b.pagata(slug, "2028-02-05", "2028-02-07")
+        rif_c, vt_c = b.pagata(slug, "2028-02-12", "2028-02-14")
+        s_b, c_b = b.g("POST", "/api/concierge/book", {
+            "quote_token": _quote(b.g, slug, "2028-02-19", "2028-02-21"), "email": "senzapagare@esame.it"})
+        rif_n = (c_b or {}).get("riferimento")
+        s_canc, _ = b.g("POST", "/api/concierge/cancella", {"voucher_token": vt_c})
+        if not (rif and rif_c and s_b == 201 and rif_n and s_canc == 200 and s0 == 200 and c0.get("totale") == 0):
+            raise RuntimeError("premessa della catena 9 mancante: %s %s %s %s/%s"
+                               % (bool(rif), bool(rif_c), s_b, s0, c0.get("totale")))
+
+        def riga(c, r):
+            x = [p for p in (c.get("prenotazioni") or []) if str(p.get("idem_key") or "").startswith(r)]
+            return x[0] if len(x) == 1 else {}
+
+        s_s, _ = _chiedi(b, "GET", rotta, None, {})
+        passo("porta", "senza chiave l'elenco risponde 401", s_s == 401, "senza=%s" % s_s)
+
+        _s, c1 = leggi("?alloggio=" + slug)
+        p1 = riga(c1, rif)
+        passo("vede", "la prenotazione pagata COMPARE (prima zero righe su quell'annuncio) con le sue date, e il "
+                      "totale conta quello che c'e'",
+              c1.get("totale") == len(c1.get("prenotazioni") or []) == 3
+              and (p1.get("check_in"), p1.get("check_out")) == ("2028-02-05", "2028-02-07"),
+              "prima=%s dopo=%s date=%s/%s" % (c0.get("totale"), c1.get("totale"), p1.get("check_in"), p1.get("check_out")))
+
+        pc, pn = riga(c1, rif_c), riga(c1, rif_n)
+        passo("stati", "pagata: «Rimborsa» c'e'; cancellata dall'ospite: 'rimborsata' e niente pulsante; mai "
+                       "pagata: niente «pagata» e niente pulsante (non c'e' niente da restituire)",
+              p1.get("stato") == "pagata" and p1.get("rimborsabile") is True
+              and pc.get("stato") == "rimborsata" and pc.get("rimborsabile") is False
+              and bool(pn.get("stato")) and pn.get("stato") not in ("pagata", "attiva", "rimborsata")
+              and pn.get("rimborsabile") is False,
+              "pagata=%s/%s cancellata=%s/%s mai_pagata=%s/%s"
+              % (p1.get("stato"), p1.get("rimborsabile"), pc.get("stato"), pc.get("rimborsabile"),
+                 pn.get("stato"), pn.get("rimborsabile")))
+
+        if con_guasto:
+            # IL GUASTO, sull'ISTANZA dell'inventario: l'archivio smette di saltare le righe delle pagine
+            # prima (il difetto D16 della prova vera: dalla 101esima le prenotazioni sparivano).
+            _vero = b.sis.inventario.elenco_prenotazioni
+            b.sis.inventario.elenco_prenotazioni = lambda *, alloggio_id=None, limit=50, offset=0: _vero(
+                alloggio_id=alloggio_id, limit=limit, offset=0)
+        _s, tutte = leggi("?limit=100")
+        totale = int(tutte.get("totale") or 0)
+        viste = []
+        for n in range(1, (totale + 1) // 2 + 1):
+            viste += [p.get("idem_key") for p in (leggi("?limit=2&page=%d" % n)[1].get("prenotazioni") or [])]
+        oltre = leggi("?limit=2&page=%d" % (totale + 5))[1]
+        s_x, c_x = leggi("?page=due")
+        passo("pagine", "sfogliando a due a due si vedono TUTTE le prenotazioni, ognuna una volta; oltre l'ultima "
+                        "pagina l'elenco e' vuoto ma il totale resta vero; una pagina che non e' un numero e' 422",
+              totale > 4 and len(viste) == len(set(viste)) == totale
+              and set(viste) == {p.get("idem_key") for p in tutte.get("prenotazioni") or []}
+              and oltre.get("prenotazioni") == [] and oltre.get("totale") == totale
+              and s_x == 422 and (c_x or {}).get("errore") == "pagina_non_valida",
+              "totale=%s viste=%d diverse=%d oltre=%s/%s pagina_storta=%s"
+              % (totale, len(viste), len(set(viste)), len(oltre.get("prenotazioni") or []), oltre.get("totale"), s_x))
+
+        gettone = str(p1.get("voucher_url") or "").rsplit("/voucher/", 1)[-1]
+        letto = b.router._voucher_valido(gettone) or {}
+        passo("voucher", "il collegamento al voucher che l'admin puo' mandare a mano apre QUELLA prenotazione, ed "
+                         "e' lo stesso gettone che ha ricevuto l'ospite",
+              gettone == vt and letto.get("riferimento") == rif and letto.get("alloggio_id") == slug,
+              "stesso_gettone=%s riferimento_giusto=%s" % (gettone == vt, letto.get("riferimento") == rif))
+    finally:
+        b.sis.inventario.__dict__.pop("elenco_prenotazioni", None)
+
+
+CATENA_9 = Catena(
+    voce="Prenotazioni: elenco, stati e pagine",
+    rotte=("/api/admin/prenotazioni",),
+    anelli=ANELLI_CATENA_9,
+    bottone="scrivo la chiave (o premo «Carica») e leggo le prenotazioni a venti per pagina, con lo stato vero "
+            "del pagamento, «Rimborsa» solo dove ha senso e il collegamento al voucher; Avanti e Indietro le "
+            "sfogliano tutte",
+    soldi="non muove denaro, ma decide dove compare «Rimborsa»: su una prenotazione mai pagata o gia' "
+          "rimborsata quel pulsante non si offre. Il rimborso vero e' la catena 5",
+    archivio="non scrive niente: legge il calendario delle prenotazioni e il registro dei pagamenti. Il "
+             "collegamento al voucher e' un gettone firmato dell'ospite: chi lo ha puo' cancellare la "
+             "prenotazione, quindi esce solo verso chi ha la chiave admin",
+    percorre=percorre_catena_9,
+)
+
+
+# ---------------------------------------------------------------- CATENA 10: la chat della controversia
+ANELLI_CATENA_10 = ("porta", "vede", "estranea", "prova")
+
+
+def percorre_catena_10(b, BH, con_guasto=False):
+    """Il pulsante «conversazione + prove» di una controversia: l'arbitro legge quello che si sono scritti
+    ospite e host di QUELLA prenotazione, e apre le foto che l'ospite ha caricato come prova."""
+    import base64
+    import time
+    print("\n--- CATENA 10, «conversazione + prove»: vuota -> scritta -> solo la sua -> foto ---")
+    rotta = "/api/admin/messaggi"
+    PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"\x00" * 40).decode("ascii")
+    try:
+        slug = b.alloggio("casa-catena-dieci", 3, "2028-03-01", "2028-03-31")
+        rif, vt = b.pagata(slug, "2028-03-05", "2028-03-07")
+        rif2, vt2 = b.pagata(slug, "2028-03-12", "2028-03-14")
+
+        def chat(r, h=None):
+            s, c = _chiedi(b, "GET", rotta + "?riferimento=" + r, None, ADMIN if h is None else h)
+            return s, ((c or {}).get("messaggi") if isinstance(c, dict) else None)
+
+        s0, vuota = chat(rif)
+        s1, _ = b.g("POST", "/api/voucher/messaggio", {"voucher_token": vt, "testo": "La doccia non funziona"})
+        s2, _ = b.g("POST", "/api/messaggi", {"prenotazione_id": rif, "guest_id": "ospite",
+                                              "testo": "Mando subito il tecnico"}, b.tk)
+        s3, foto = b.g("POST", "/api/voucher/prova", {"voucher_token": vt, "image_base64": PNG})
+        url = str((foto or {}).get("url") or "")
+        #  l'altra prenotazione cita la foto di questa: non deve ricevere la firma che la apre
+        s4, _ = b.g("POST", "/api/voucher/messaggio", {"voucher_token": vt2, "testo": "Guardate %s" % url})
+        if not (rif and rif2 and s0 == 200 and [s1, s2, s3, s4] == [201, 201, 201, 201] and url):
+            raise RuntimeError("premessa della catena 10 mancante: %s %s" % (s0, [s1, s2, s3, s4]))
+
+        if con_guasto:
+            # IL GUASTO, sull'ISTANZA dell'archivio dei messaggi: la lettura mescola due prenotazioni.
+            _vero = b.sis.messaggistica.thread
+            b.sis.messaggistica.thread = lambda r, chi: _vero(r, chi) + (_vero(rif2, chi) if r == rif else [])
+
+        s_s, _ = chat(rif, {})
+        s_n, _ = _chiedi(b, "GET", rotta, None, ADMIN)
+        passo("porta", "senza chiave 401; senza dire quale prenotazione 422", s_s == 401 and s_n == 422,
+              "senza=%s senza_riferimento=%s" % (s_s, s_n))
+
+        _s, m = chat(rif)
+        m = m or []
+        passo("vede", "prima la conversazione era vuota; dopo l'arbitro legge i messaggi dei due, nell'ordine in "
+                      "cui sono stati scritti, con chi li ha scritti e quando",
+              vuota == [] and [x.get("mittente") == "ospite" for x in m[:3]] == [True, False, True]
+              and [x.get("testo") for x in m[:2]] == ["La doccia non funziona", "Mando subito il tecnico"]
+              and all(isinstance(x.get("ts"), int) and abs(x["ts"] - time.time()) < 3600 for x in m)
+              and [x["ts"] for x in m] == sorted(x["ts"] for x in m),
+              "prima=%s mittenti=%s" % (vuota, [x.get("mittente") for x in m]))
+
+        _s, altra = chat(rif2)
+        s_i, ignota = chat("riferimento-che-non-esiste")
+        passo("estranea", "nella conversazione di questa prenotazione ci sono SOLO i suoi tre messaggi, "
+                          "nell'altra solo il suo, e una prenotazione che non esiste non ne ha",
+              len(m) == 3 and len(altra or []) == 1 and s_i == 200 and ignota == []
+              and not any("Guardate" in str(x.get("testo")) for x in m),
+              "questa=%d altra=%d ignota=%s" % (len(m), len(altra or []), ignota))
+
+        def gettone(testo):
+            t = re.search(r"/uploads/[0-9a-f]{32}\.png\?t=([A-Za-z0-9_.=-]+)", str(testo))
+            return (b.sis.firma.decodifica(t.group(1)) or {}) if t else {}
+        g_sua = gettone(m[2].get("testo")) if len(m) > 2 else {}
+        g_altra = gettone((altra or [{}])[0].get("testo"))
+        passo("prova", "la foto caricata dall'ospite arriva all'arbitro col collegamento firmato di QUEL file e a "
+                       "scadenza; chi la cita nella chat di un'altra prenotazione non riceve la firma",
+              g_sua.get("nome") == url.rsplit("/", 1)[-1] and int(g_sua.get("exp") or 0) > time.time()
+              and url in str((altra or [{}])[0].get("testo")) and not g_altra,
+              "firmata=%s altra_firmata=%s" % (bool(g_sua), bool(g_altra)))
+    finally:
+        b.sis.messaggistica.__dict__.pop("thread", None)
+
+
+CATENA_10 = Catena(
+    voce="Controversie: conversazione e prove",
+    rotte=("/api/admin/messaggi",),
+    anelli=ANELLI_CATENA_10,
+    bottone="su una controversia premo «conversazione + prove» e si apre il riquadro coi messaggi di ospite e "
+            "host di quella prenotazione, in ordine, e le foto della prova che si aprono con un clic",
+    soldi="non muove denaro, ma e' cio' su cui l'arbitro decide quanto torna all'ospite (catena 3): un messaggio "
+          "di un'altra prenotazione, o una prova che non si apre, sposta la decisione",
+    archivio="non scrive niente: legge l'archivio dei messaggi. Sono conversazioni private di due persone: escono "
+             "solo con la chiave admin, le foto solo col collegamento firmato a scadenza, e se ne vanno con la "
+             "cancellazione dell'host o col giro di conservazione",
+    percorre=percorre_catena_10,
+)
+
+
+# ---------------------------------------------------------------- CATENA 11: il bunker e l'uscita
+ANELLI_CATENA_11 = ("porta", "entra", "indirizzo", "esci", "biglietto", "raffica", "traccia")
+
+
+def percorre_catena_11(b, BH, con_guasto=False):
+    """«Sblocca il Bunker» ed «Esci»: il secondo fattore apre una sessione di quindici minuti legata
+    all'indirizzo, e l'uscita la uccide sul SERVER, insieme al biglietto dell'operatore.
+
+    ⛔ UN INDIRIZZO SUO: l'«Esci» dallo stesso indirizzo chiude TUTTE le sessioni del bunker (voci
+       286-288), e i tentativi sbagliati bloccano l'indirizzo. In fondo la catena rifa' la sessione
+       del banco (`BH`), se no le catene dopo sarebbero misurate con una porta chiusa."""
+    print("\n--- CATENA 11, «Sblocca» ed «Esci»: chiuso -> dentro -> fuori, per davvero ---")
+    entra, esci, gate = "/api/bunker/login", "/api/bunker/logout", "/api/gate/logout"
+    QUI_, ALTROVE, RAFFICA = "198.51.100.11", "198.51.100.12", "198.51.100.13"
+    PW = {"codice": ruoli.PASSWORD_BUNKER}
+
+    def h(ip=QUI_, **altro):
+        return dict(ADMIN, **dict({"X-Forwarded-For": ip}, **altro))
+
+    def stato(sess, ip=QUI_):
+        return b.g("GET", "/api/bunker/stato", None, h(ip, **{"X-Bunker-Session": sess} if sess else {}))[0]
+    try:
+        #  il biglietto dell'operatore si fa adesso, finche' la sessione del banco e' viva
+        op = _supporto(b, BH, "supporto11@esame.it")
+        if con_guasto:
+            # TRE GUASTI, uno per rotta, sulle ISTANZE del banco: il secondo fattore accetta qualunque
+            # codice; «Esci» dal bunker dice di aver chiuso e non chiude; quello dell'operatore pure.
+            b.sis.bunker.verifica_secondo_fattore = lambda _c: "password"
+            b.sis.bunker.revoca = lambda _t, _ip=None: "tutte"
+            b.sis.admin_accounts.annulla_biglietto = lambda _n, _e: True
+
+        s_k, c_k = b.g("POST", entra, PW, {"X-Admin-Key": "sbagliata", "X-Forwarded-For": QUI_})
+        s_op, c_op = b.g("POST", entra, PW, {"X-Admin-Op": op["X-Admin-Op"], "X-Forwarded-For": QUI_})
+        (s_p, c_p), reg_no = _registro_di(lambda: b.g("POST", entra, {"codice": "sbagliata"}, h()))
+        s_chiuso = stato("")
+        passo("porta", "chiave sbagliata 401 · il biglietto di un operatore non apre il bunker (401) · password "
+                       "sbagliata 403 '2fa_non_valido' · e in nessuno dei tre casi esce una sessione",
+              s_k == 401 and s_op == 401 and s_p == 403 and (c_p or {}).get("errore") == "2fa_non_valido"
+              and not any((c or {}).get("sessione") for c in (c_k, c_op, c_p)) and s_chiuso == 403,
+              "chiave=%s operatore=%s password=%s/%s sala=%s" % (s_k, s_op, s_p, (c_p or {}).get("errore"), s_chiuso))
+
+        (s_e, c_e), reg_si = _registro_di(lambda: b.g("POST", entra, PW, h()))
+        c_e = c_e or {}
+        sess = c_e.get("sessione") or ""
+        s_dentro = stato(sess)
+        passo("entra", "con chiave e password giuste esce una sessione di 15 minuti e la Sala di controllo, che "
+                       "prima rispondeva 403, si apre",
+              s_e == 200 and bool(sess) and c_e.get("scade_tra_sec") == 900 and s_chiuso == 403 and s_dentro == 200
+              and [(k[0], bool(k[1])) for k in c_e.get("_cookie") or []] == [("bv_bunker", True)],
+              "http=%s scade=%s sala %s->%s" % (s_e, c_e.get("scade_tra_sec"), s_chiuso, s_dentro))
+
+        s_altrove, s_storta = stato(sess, ALTROVE), stato(sess[:-3] + "abc")
+        passo("indirizzo", "la stessa sessione da un altro indirizzo non vale, e nemmeno ritoccata: rubarla non basta",
+              s_dentro == 200 and s_altrove == 403 and s_storta == 403,
+              "da_qui=%s da_altrove=%s ritoccata=%s" % (s_dentro, s_altrove, s_storta))
+
+        # -- esci: due schede aperte, un «Esci» solo ------------------------------------------------
+        sess2 = (b.g("POST", entra, PW, h())[1] or {}).get("sessione") or ""
+        due_vive = (stato(sess), stato(sess2))
+        (s_x, c_x), reg_x = _registro_di(lambda: b.g("POST", esci, {}, h(**{"X-Bunker-Session": sess})))
+        c_x = c_x or {}
+        morte = (stato(sess), stato(sess2))
+        c_x2 = b.g("POST", esci, {}, h(**{"X-Bunker-Session": sess}))[1] or {}
+        passo("esci", "«Esci» uccide la sessione sul SERVER, non solo nel browser: con due schede aperte dallo "
+                      "stesso indirizzo muoiono tutt'e due, il cookie si svuota, e premerlo ancora risponde 200",
+              due_vive == (200, 200) and s_x == 200 and c_x.get("revocata") is True and c_x.get("chiuse") == "tutte"
+              and morte == (403, 403) and [k[1:] for k in c_x.get("_cookie") or []] == [("", 0)]
+              and c_x2.get("chiuse") == "gia_chiusa",
+              "vive=%s chiuse=%s dopo=%s ancora=%s" % (due_vive, c_x.get("chiuse"), morte, c_x2.get("chiuse")))
+
+        # -- biglietto: l'operatore esce, e il suo biglietto non apre piu' niente --------------------
+        solo_op = {"X-Admin-Op": op["X-Admin-Op"], "X-Forwarded-For": QUI_}
+        prima = b.g("GET", "/api/admin/verifiche", None, solo_op)[0]
+        s_g, c_g = b.g("POST", gate, {}, solo_op)
+        dopo = b.g("GET", "/api/admin/verifiche", None, solo_op)[0]
+        s_root = b.g("GET", "/api/admin/verifiche", None, h())[0]
+        s_g0, _ = b.g("POST", gate, {}, {"X-Forwarded-For": QUI_})
+        passo("biglietto", "l'operatore che esce annulla il suo biglietto sul server (prima apriva, dopo 401), i tre "
+                           "cookie di pagina si svuotano, il fondatore resta dentro, e uscire senza biglietto non "
+                           "e' un errore",
+              prima == 200 and s_g == 200 and dopo == 401 and s_root == 200 and s_g0 == 200
+              and sorted(k[0] for k in (c_g or {}).get("_cookie") or []) == ["bv_admin", "bv_bunker", "bv_host"]
+              and all(k[1:] == ("", 0) for k in (c_g or {}).get("_cookie") or []),
+              "prima=%s esci=%s dopo=%s fondatore=%s senza=%s" % (prima, s_g, dopo, s_root, s_g0))
+
+        # -- raffica: chi prova a indovinare viene fermato, da SOLO ----------------------------------
+        esiti = [b.g("POST", entra, {"codice": "tentativo-%d" % i}, h(RAFFICA))[0] for i in range(12)]
+        s_giusta = b.g("POST", entra, PW, h(RAFFICA))[0]
+        s_io = b.g("POST", entra, PW, h())[0]
+        passo("raffica", "dopo otto password sbagliate quell'indirizzo e' fermo (429) anche con quella giusta, e "
+                         "un altro indirizzo entra lo stesso",
+              esiti[:8] == [403] * 8 and set(esiti[8:]) == {429} and s_giusta == 429 and s_io == 200,
+              "tentativi=%s giusta=%s altro_indirizzo=%s" % (esiti, s_giusta, s_io))
+
+        def con_ip(righe, pezzo):
+            return [r for r in righe if pezzo in r and QUI_ in r]
+        passo("traccia", "ingresso riuscito, password sbagliata e uscita lasciano ognuno la sua riga con l'indirizzo, "
+                         "e la password tentata non finisce mai nel registro",
+              len(con_ip(reg_si, "ingresso OK")) == 1 and len(con_ip(reg_no, "2FA FALLITO")) == 1
+              and len(con_ip(reg_x, "logout chiuse=tutte")) == 1
+              and not any(ruoli.PASSWORD_BUNKER in r for r in reg_si + reg_no + reg_x),
+              "ingresso=%d sbagliata=%d uscita=%d" % (len(con_ip(reg_si, "ingresso OK")),
+                                                     len(con_ip(reg_no, "2FA FALLITO")),
+                                                     len(con_ip(reg_x, "logout chiuse=tutte"))))
+    finally:
+        for nome in ("verifica_secondo_fattore", "revoca"):
+            b.sis.bunker.__dict__.pop(nome, None)
+        b.sis.admin_accounts.__dict__.pop("annulla_biglietto", None)
+        s_nuova, nuovi = b.bunker_headers()
+        if s_nuova != 200:
+            raise RuntimeError("il bunker del banco non si riapre dopo la catena 11: http=%s" % s_nuova)
+        BH.clear()
+        BH.update(nuovi)
+
+
+CATENA_11 = Catena(
+    voce="Sblocca il Bunker, Esci",
+    rotte=("/api/bunker/login", "/api/bunker/logout", "/api/gate/logout"),
+    anelli=ANELLI_CATENA_11,
+    bottone="scrivo la password super-admin e premo «Sblocca»: si apre la Sala di controllo e per quindici minuti "
+            "le operazioni delicate sono armate; premo «Esci» e la sessione, il biglietto dell'operatore e i "
+            "cookie di pagina muoiono sul server",
+    soldi="non muove denaro, ma e' la porta di ogni gesto che lo muove (rimborsi, bonifici a mano, storni, "
+          "controversie, cancellazioni): una sessione che sopravvive all'«Esci» e' chi muove i soldi al posto mio",
+    archivio="le sessioni del bunker vivono in memoria e muoiono a ogni riavvio; il biglietto annullato "
+             "dell'operatore si scrive nell'archivio degli operatori fino alla sua scadenza. Nessun dato di ospiti "
+             "o host. Ingressi, errori e uscite restano nel registro del server con l'indirizzo, anello [traccia]",
+    percorre=percorre_catena_11,
+)
+
+
+# ---------------------------------------------------------------- CATENA 12: la campagna marketing
+ANELLI_CATENA_12 = ("porta", "muta", "pubblica", "lingue", "onesta", "traccia")
+
+
+def percorre_catena_12(b, BH, con_guasto=False):
+    """Il pulsante «Pubblica campagna»: scrive a nome di BookinVIP sui canali social configurati, e il
+    rapporto deve dire quanti messaggi sono usciti DAVVERO.
+
+    ⛔ NIENTE DI VERO: i canali (che il sistema legge dalle variabili d'ambiente di questa macchina) e
+       chi scrive i testi si tolgono sull'ISTANZA prima del primo gesto. Un esame non pubblica."""
+    from fase90_marketing import CanalePubblicazione, CanaleStub, LINGUE
+    print("\n--- CATENA 12, «Pubblica campagna»: nessun canale -> uno buono -> uno rotto ---")
+    rotta = "/api/marketing/campagna"
+    mk = b.sis.marketing
+    canali_prima, testi_prima = mk._canali, mk._gen._pool
+    mk._canali, mk._gen._pool = {}, None
+
+    class _Rotto(CanalePubblicazione):
+        nome = "rotto"
+
+        def pubblica(self, post):
+            raise RuntimeError("canale irraggiungibile")
+    H = dict(ADMIN, **IP)
+    try:
+        if con_guasto:
+            # IL GUASTO, sull'ISTANZA: il rapporto conta come usciti anche i messaggi mai partiti.
+            _vero = mk.pubblica_piano
+
+            def _bugiardo(piano):
+                r = _vero(piano)
+                return dict(r, pubblicati=r["totale"], saltati=0)
+            mk.pubblica_piano = _bugiardo
+
+        buono = CanaleStub()
+        mk._canali = {"stub": buono}
+        s_s, _ = b.g("POST", rotta, {"lingue": ["it"]}, {})
+        s_o, c_o = b.g("POST", rotta, {"lingue": ["it"]}, _supporto(b, BH, "supporto12@esame.it"))
+        usciti = len(buono.pubblicati)
+        passo("porta", "senza chiave 401 · col ruolo 'supporto' 403 'permesso_negato_ruolo': parlare in pubblico a "
+                       "nome di BookinVIP non e' assistenza · e non e' uscito nessun messaggio",
+              s_s == 401 and s_o == 403 and (c_o or {}).get("errore") == "permesso_negato_ruolo" and usciti == 0,
+              "senza=%s supporto=%s/%s usciti=%d" % (s_s, s_o, (c_o or {}).get("errore"), usciti))
+
+        mk._canali = {}
+        s_m, r_m = b.g("POST", rotta, {"lingue": ["it", "en"]}, H)
+        r_m = r_m or {}
+        passo("muta", "senza canali configurati lo dice: zero pubblicati, tutti saltati, elenco dei canali vuoto",
+              s_m == 200 and r_m.get("pubblicati") == 0 and r_m.get("saltati") == r_m.get("totale")
+              and int(r_m.get("post_generati") or 0) > 0 and r_m.get("canali_configurati") == [],
+              "http=%s rapporto=%s" % (s_m, {k: r_m.get(k) for k in ("post_generati", "pubblicati", "saltati")}))
+
+        buono = CanaleStub()
+        mk._canali = {"stub": buono}
+        (s_p, r_p), reg = _registro_di(lambda: b.g("POST", rotta, {"lingue": ["it", "de"]}, H))
+        r_p = r_p or {}
+        passo("pubblica", "con un canale il numero dei pubblicati e' quello dei messaggi arrivati al canale, uno "
+                          "per tema e per lingua, senza doppioni",
+              s_p == 200 and r_p.get("pubblicati") == len(buono.pubblicati) == r_p.get("post_generati") == 6
+              and len({(x.tema, x.lingua) for x in buono.pubblicati}) == 6 and r_p.get("saltati") == 0,
+              "pubblicati=%s arrivati=%d generati=%s" % (r_p.get("pubblicati"), len(buono.pubblicati), r_p.get("post_generati")))
+
+        with io.open(PAGINA, encoding="utf-8") as f:
+            spunte = re.findall(r'<input[^>]*class="lng"[^>]*value="([a-z]{2})"', f.read())
+        passo("lingue", "escono SOLO le lingue spuntate, e ogni spunta della pagina e' una lingua che il motore sa "
+                        "scrivere",
+              {x.lingua for x in buono.pubblicati} == {"it", "de"} and len(spunte) == 5 and set(spunte) <= set(LINGUE),
+              "uscite=%s spunte=%s" % (sorted({x.lingua for x in buono.pubblicati}), spunte))
+
+        mk._canali = {"rotto": _Rotto()}
+        s_r, r_r = b.g("POST", rotta, {"lingue": ["it"]}, H)
+        r_r = r_r or {}
+        passo("onesta", "con un canale che non risponde il rapporto dice zero pubblicati e tutti saltati: mai "
+                        "«pubblicato» su un messaggio che non e' uscito",
+              s_r == 200 and r_r.get("pubblicati") == 0 and r_r.get("saltati") == r_r.get("totale") == 3,
+              "pubblicati=%s saltati=%s totale=%s" % (r_r.get("pubblicati"), r_r.get("saltati"), r_r.get("totale")))
+
+        righe = [r for r in reg if "ADMIN_ACTION" in r and IP["X-Forwarded-For"] in r]
+        passo("traccia", "la pubblicazione lascia UNA riga con CHI (ip), COSA e quanti messaggi sono usciti, come "
+                         "gli altri gesti dell'admin",
+              len(righe) == 1 and "ampagna" in righe[0] and "6" in righe[0],
+              "righe durante il gesto=%d, ADMIN_ACTION con ip=%d" % (len(reg), len(righe)))
+    finally:
+        mk.__dict__.pop("pubblica_piano", None)
+        mk._canali, mk._gen._pool = canali_prima, testi_prima
+
+
+CATENA_12 = Catena(
+    voce="Pubblica campagna",
+    rotte=("/api/marketing/campagna",),
+    anelli=ANELLI_CATENA_12,
+    bottone="spunto le lingue e premo «Pubblica»: il motore scrive un messaggio per tema e per lingua, lo manda "
+            "ai canali social configurati e la pagina dice quanti sono stati generati, pubblicati e saltati",
+    soldi="non muove denaro, ma promette commissioni e condizioni a nome di BookinVIP su canali pubblici: le "
+          "cifre dei testi le confronta col motore l'audit dei testi, non questa catena",
+    archivio="non scrive in nessun archivio nostro: i messaggi restano sui canali social, dove si cancellano a "
+             "mano. Nessun dato di ospiti o host. Chi ha pubblicato va nel registro del server, anello [traccia]",
+    percorre=percorre_catena_12,
+)
+
+
+# ---------------------------------------------------------------- CATENA 13: cancella tutto di un host
+ANELLI_CATENA_13 = ("porta", "obblighi", "cancella", "altri", "trattenuti", "traccia")
+
+
+def percorre_catena_13(b, BH, con_guasto=False):
+    """Il riquadro rosso «Cancella attivita'»: un host sparisce da OGNI archivio, ma solo se non ha ospiti
+    in arrivo ne' soldi in ballo, e il rapporto dice cosa resta per legge."""
+    from collaudi.gare_estreme import _host_pubblica
+    print("\n--- CATENA 13, «Cancella attivita'»: ospite in arrivo -> rifiuto; host pulito -> sparito ovunque ---")
+    rotta = "/api/admin/cancella_attivita"
+    tk_o, hid_o = b.registra_host("host-occupato@esame.it")
+    tk_p, hid_p = b.registra_host("host-pulito@esame.it")
+    slug_o = _host_pubblica(b.g, tk_o, "casa-occupata", 2, 10000, "2028-04-01", "2028-04-30")
+    slug_p = _host_pubblica(b.g, tk_p, "casa-pulita", 2, 10000, "2028-04-01", "2028-04-30")
+    rif, _vt = b.pagata(slug_o, "2028-04-05", "2028-04-07")
+
+    def tracce_di(hid, slug, email):
+        """Dove si vede ancora quell'host: ricerca, verifiche, vetrina, ingresso."""
+        s1, c1 = _chiedi(b, "GET", "/api/admin/search?q=" + email, None, dict(ADMIN, **IP))
+        s2, c2 = _chiedi(b, "GET", "/api/admin/verifiche", None, dict(ADMIN, **IP))
+        s3, _ = b.g("GET", "/api/catalogo/" + slug, None, {})
+        s4, _ = b.g("POST", "/api/host/login", {"email": email, "password": ruoli.PASSWORD_HOST})
+        if (s1, s2) != (200, 200):
+            raise RuntimeError("le letture della catena 13 non rispondono: %s %s" % (s1, s2))
+        return (len(c1.get("host") or []), len([h for h in c2.get("host") or [] if h.get("host_id") == hid]), s3, s4)
+
+    presente, sparito = (1, 1, 200, 200), (0, 0, 404, 401)
+    prima_o = tracce_di(hid_o, slug_o, "host-occupato@esame.it")
+    prima_p = tracce_di(hid_p, slug_p, "host-pulito@esame.it")
+    if not (rif and prima_o == prima_p == presente):
+        raise RuntimeError("premessa della catena 13 mancante: rif=%s occupato=%s pulito=%s"
+                           % (bool(rif), prima_o, prima_p))
+
+    corpo = {"host_id": hid_p}
+    s_s, _ = b.g("POST", rotta, corpo, {})
+    s_c, c_c = b.g("POST", rotta, corpo, dict(ADMIN, **IP))
+    s_o, c_o = b.g("POST", rotta, corpo, _supporto(b, BH, "supporto13@esame.it"))
+    s_v, c_v = b.g("POST", rotta, {}, BH)
+    ancora = tracce_di(hid_p, slug_p, "host-pulito@esame.it")
+    passo("porta", "senza chiave 401 · con la sola chiave 403 'bunker_richiesto' · col ruolo 'supporto' 403 "
+                   "'permesso_negato_ruolo' · senza dire chi, 422 · e l'host e' ancora tutto li'",
+          s_s == 401 and s_c == 403 and (c_c or {}).get("errore") == "bunker_richiesto"
+          and s_o == 403 and (c_o or {}).get("errore") == "permesso_negato_ruolo"
+          and s_v == 422 and ancora == presente,
+          "senza=%s solo_admin=%s/%s supporto=%s/%s vuoto=%s host=%s"
+          % (s_s, s_c, (c_c or {}).get("errore"), s_o, (c_o or {}).get("errore"), s_v, ancora))
+
+    import fase156_erasure
+    veri = fase156_erasure.obblighi_pendenti
+    try:
+        if con_guasto:
+            # IL GUASTO: la cancellazione smette di guardare se c'e' un ospite che ha pagato. Il motore e' una
+            # funzione di modulo, non ha un'istanza: si cambia per il tempo del gesto e si rimette subito.
+            fase156_erasure.obblighi_pendenti = lambda _s, _h: {}
+        (s_b, c_b), reg_no = _registro_di(lambda: b.g("POST", rotta, {"host_id": hid_o}, BH))
+    finally:
+        fase156_erasure.obblighi_pendenti = veri
+    c_b = c_b or {}
+    ob = c_b.get("obblighi") or {}
+    netto = int((b.sis.payout.info(rif) or {}).get("minori") or 0)
+    dopo_o = tracce_di(hid_o, slug_o, "host-occupato@esame.it")
+    passo("obblighi", "un host con un ospite pagato in arrivo NON si cancella: 409 'obblighi_pendenti' con quante "
+                      "prenotazioni e quanti soldi, al centesimo, e l'host resta intero",
+          s_b == 409 and c_b.get("errore") == "obblighi_pendenti" and ob.get("prenotazioni_attive") == 1
+          and netto > 0 and ob.get("payout_dovuto") == {"EUR": netto} and ob.get("escrow_aperto") == 1
+          and c_b.get("cancellati") == {} and dopo_o == presente,
+          "http=%s errore=%s obblighi=%s netto=%s host=%s" % (s_b, c_b.get("errore"), ob, netto, dopo_o))
+
+    if not con_guasto and dopo_o != presente:
+        raise RuntimeError("l'host occupato e' sparito: gli anelli dopo non misurerebbero gli altri host")
+    ospiti_prima = b.sis.inventario.conta_elenco_prenotazioni(alloggio_id=slug_o)
+    (s_x, c_x), reg_si = _registro_di(lambda: b.g("POST", rotta, corpo, BH))
+    c_x = c_x or {}
+    dopo_p = tracce_di(hid_p, slug_p, "host-pulito@esame.it")
+    passo("cancella", "l'host pulito sparisce DAPPERTUTTO: ricerca, verifiche, vetrina (404) e ingresso (401); il "
+                      "rapporto dice cosa ha tolto e che non e' rimasto niente",
+          s_x == 200 and c_x.get("ok") is True and dopo_p == sparito
+          and bool(c_x.get("residui")) and all(v == 0 for v in c_x["residui"].values())
+          and (c_x.get("cancellati") or {}).get("host") == 1 and (c_x.get("cancellati") or {}).get("alloggi") == 1,
+          "http=%s cancellati=%s residui=%s tracce %s->%s"
+          % (s_x, c_x.get("cancellati"), c_x.get("residui"), prima_p, dopo_p))
+
+    passo("altri", "cancellare un host non tocca gli altri: quello con l'ospite in arrivo e' ancora li' con la sua "
+                   "prenotazione e il suo bonifico dovuto",
+          tracce_di(hid_o, slug_o, "host-occupato@esame.it") == presente and ospiti_prima == 1
+          and b.sis.inventario.conta_elenco_prenotazioni(alloggio_id=slug_o) == 1
+          and int((b.sis.payout.info(rif) or {}).get("minori") or 0) == netto > 0,
+          "tracce=%s prenotazioni=%s" % (tracce_di(hid_o, slug_o, "host-occupato@esame.it"), ospiti_prima))
+
+    tratt = c_x.get("trattenuti_per_legge") or {}
+    passo("trattenuti", "gli archivi veri vengono riletti uno per uno: quello che resta e' SOLO cio' che una legge fa "
+                        "conservare, scritto col suo perche', e nessun archivio lo tiene senza dirlo",
+          int(c_x.get("archivi_totali") or 0) >= 5 and c_x.get("sporchi_non_dichiarati") == {}
+          and "scansione_non_eseguita" not in c_x and bool(tratt)
+          and all(str(perche).strip() for t in tratt.values() for perche in t.values()),
+          "archivi=%s trattenuti=%s non_dichiarati=%s" % (c_x.get("archivi_totali"),
+                                                         {k: sorted(v) for k, v in tratt.items()},
+                                                         c_x.get("sporchi_non_dichiarati")))
+
+    def con_ip(righe, *pezzi):
+        return [r for r in righe if "ADMIN_ACTION" in r and all(p in r for p in pezzi) and IP["X-Forwarded-For"] in r]
+    passo("traccia", "la cancellazione riuscita e quella RIFIUTATA lasciano ognuna una riga con CHI (ip), l'host e "
+                     "l'esito",
+          len(con_ip(reg_si, "Cancella attivita", hid_p, "ok")) == 1
+          and len(con_ip(reg_no, "Cancella attivita", hid_o, "obblighi_pendenti")) == 1,
+          "riuscita=%d rifiutata=%d" % (len(con_ip(reg_si, "Cancella attivita", hid_p)),
+                                       len(con_ip(reg_no, "Cancella attivita", hid_o))))
+
+
+CATENA_13 = Catena(
+    voce="Cancella attivita' di un host",
+    rotte=("/api/admin/cancella_attivita",),
+    anelli=ANELLI_CATENA_13,
+    bottone="nel riquadro rosso scrivo l'id dell'host (o lo scelgo da un annuncio), premo «Cancella» e confermo: "
+            "l'host sparisce da ogni archivio e la pagina dice cosa e' stato tolto; se ha un ospite in arrivo o "
+            "soldi in ballo non si cancella niente",
+    soldi="non muove denaro, e protegge quello in ballo: con un bonifico dovuto, una garanzia aperta o un ospite "
+          "pagato in arrivo la cancellazione si ferma, perche' quei soldi resterebbero senza padrone",
+    archivio="toglie l'host da registro, catalogo, calendario, messaggi e calendari esterni, poi rilegge OGNI "
+             "archivio vero; resta solo cio' che una legge fa conservare (giornale dei soldi, prove del contratto), "
+             "dichiarato nel rapporto col suo perche'. La traccia del gesto va nel registro, anello [traccia]",
+    percorre=percorre_catena_13,
+)
+
 #  ⛔ Una rotta qui che la pagina non nomina piu' e' ROSSA (dichiarazione invecchiata).
-CATENE = {rotta: cat for cat in (CATENA_1, CATENA_2, CATENA_3, CATENA_4, CATENA_5, CATENA_6)
+CATENE = {rotta: cat for cat in (CATENA_1, CATENA_2, CATENA_3, CATENA_4, CATENA_5, CATENA_6, CATENA_7,
+                                 CATENA_8, CATENA_9, CATENA_10, CATENA_11, CATENA_12, CATENA_13)
           for rotta in cat.rotte}
 
 #  Ogni BOTTONE e ogni CAMPO della pagina va attribuito: alla rotta che il gesto attraversa
@@ -1662,7 +2673,11 @@ CAMPI = {
 #     della voce (porta · vede · cieco · cifra · rimborsa · doppio · divergenza · traccia).
 #     ✅ A 13 IL 2026-11-07: la CATENA 5 («Prenotazioni: Rimborsa») e la CATENA 6 («Scheda audit:
 #     Storna la penale») percorrono una rotta ciascuna.
-ROTTE_SENZA_CATENA_TETTO = 13
+#     ✅ A ZERO IL 2026-12-23: le catene 7-13 percorrono le ultime tredici rotte (verifiche e
+#     Approva/Revoca · ricerca e scheda audit · elenco prenotazioni · chat della controversia ·
+#     bunker ed Esci · campagna · cancella attivita'). Da qui in poi OGNI voce nuova del pannello
+#     e' rossa finche' non ha la sua catena.
+ROTTE_SENZA_CATENA_TETTO = 0
 
 
 # --------------------------------------------------------------------------------------
