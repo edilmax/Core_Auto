@@ -14328,6 +14328,8 @@ class TestIlCricchettoDiceQUALEGuastoHaAvuto(unittest.TestCase):
             "lettura fallita": self._codice_col_lettore_rotto(
                 lambda _m: ValueError("json rotto")),
             "fotografia mancante": self._codice_senza_fotografia(),
+            "non ha guardato tutto": self._codice_col_lettore_rotto(
+                lambda m: m.NonHaGuardatoTutto(["file.py: mai aperto"])),
         }
         riservati = {"ok": self.OK, "segnalazioni nuove": self.SEGNALAZIONI_NUOVE,
                      "errore d'uso (argparse)": self.ERRORE_D_USO}
@@ -14379,6 +14381,188 @@ class TestIlCricchettoDiceQUALEGuastoHaAvuto(unittest.TestCase):
         self.assertEqual(nuovo, self.SEGNALAZIONI_NUOVE,
                          "una segnalazione NUOVA deve restare 1: se cambiasse, il gate "
                          "smetterebbe di dire cio' che ha sempre detto")
+
+
+class TestIlCricchettoNonAssolveCioCheNonHaGuardato(unittest.TestCase):
+    """⛔ IL DIFETTO (voce 312, 23/12/2026): `semgrep` salta IN SILENZIO i file sopra 1.000.000 di
+    byte, e il cricchetto diceva «NESSUNA SEGNALAZIONE NUOVA» senza aver mai aperto
+    `fase83_server.py`, dal 13/11. Misurati lo stesso giorno, stesso verde finto: una regola a tempo
+    scaduto (stampata, non bloccava), un file che semgrep non sa leggere (l'errore c'era e nessuno lo
+    guardava), le regole non scaricate (zero regole = zero rilievi = verde), e i file che `bandit` e i
+    pacchetti che `pip-audit` dichiarano di non aver guardato.
+
+    Il semgrep di queste prove e' FINTO e fa quello che fa il vero (misurato con la 1.136.0): salta i
+    file sopra `--max-target-bytes`, e senza quella opzione il tetto e' 1.000.000. Cosi' la prova vale
+    anche dove semgrep o la rete non ci sono; il semgrep vero lo giudica il passo della CI."""
+
+    OK = 0
+    SEGNALAZIONI_NUOVE = 1
+    CIECO = 6
+    TETTO_DI_FABBRICA = 1000000
+    _cricchetto = staticmethod(TestIlCricchettoDiceQUALEGuastoHaAvuto._cricchetto)
+    _muto = staticmethod(TestIlCricchettoDiceQUALEGuastoHaAvuto._muto)
+
+    def setUp(self):
+        cartella = tempfile.TemporaryDirectory()
+        self.addCleanup(cartella.cleanup)
+        self.radice = cartella.name
+        for nome, byte in (("piccolo.py", 10), ("grosso.py", self.TETTO_DI_FABBRICA + 1)):
+            with open(os.path.join(self.radice, nome), "wb") as f:
+                f.truncate(byte)
+
+    #  Cio' che risponde git: i due file, uno in una cartella esclusa apposta, e uno cancellato
+    #  dal disco ma non ancora da git (li elenca lo stesso).
+    GIT = (0, "piccolo.py\0grosso.py\0deploy/pagina.py\0cancellato.py\0", "")
+
+    def _giudizio(self, strumento="semgrep", errori=(), saltati=(), rilievi=(), scritto=None,
+                  azzera=False, git=GIT, tempi=None, detto=""):
+        """(codice d'uscita, cio' che ha stampato, fotografie scritte) con l'attrezzo finto.
+        `scritto` = il JSON che l'attrezzo lascia; `False` = muore senza scrivere niente.
+        `detto` = le righe che l'attrezzo stampa mentre lavora."""
+        m = self._cricchetto()
+        fotografie = []
+
+        def _finto(comando, timeout=0):
+            if comando[0] == "git":
+                return git
+            dove = next(o for o in ("--output", "--report-path", "-o") if o in comando)
+            uscita = comando[comando.index(dove) + 1]
+            tetto = (int(comando[comando.index("--max-target-bytes") + 1])
+                     if "--max-target-bytes" in comando else self.TETTO_DI_FABBRICA)
+            aperti = [n for n in ("piccolo.py", "grosso.py") if n not in saltati and
+                      (tetto <= 0 or os.path.getsize(os.path.join(self.radice, n)) <= tetto)]
+            dati = scritto if scritto is not None else {
+                "paths": {"scanned": aperti}, "errors": list(errori), "time": tempi or {},
+                "results": [{"path": n, "check_id": "x.regola-finta"} for n in rilievi if n in aperti]}
+            if dati is not False:
+                with open(uscita, "w", encoding="utf-8") as f:
+                    json.dump(dati, f)
+            return 0, "", detto
+        m.RADICE, m.QUI, m._esegui = self.radice, self.radice, _finto
+        m.carica_baseline = lambda _nome: {"totale": 0, "chiavi": 0, "voci": {}}
+        m.scrivi_baseline = lambda nome, _voci: fotografie.append(nome) or nome
+        from unittest import mock
+        with mock.patch.object(shutil, "which", lambda nome: nome):
+            esito, stampato = self._muto(lambda: m.giudica(strumento, azzera=azzera))
+        return esito, stampato, fotografie
+
+    def test_UN_FILE_SOPRA_IL_TETTO_DI_FABBRICA_VIENE_GUARDATO(self):
+        esito, stampato, _f = self._giudizio(rilievi=("grosso.py",))
+        self.assertEqual(esito, self.SEGNALAZIONI_NUOVE,
+                         "c'e' un rilievo in un file sopra 1.000.000 di byte e il cricchetto non lo "
+                         "vede: semgrep lo salta in silenzio, come faceva col server:\n%s" % stampato)
+        self.assertIn("grosso.py|regola-finta", stampato)
+
+    def test_UN_FILE_MAI_APERTO_E_ROSSO_E_SI_DICE_QUALE(self):
+        esito, stampato, _f = self._giudizio(saltati=("grosso.py",))
+        self.assertEqual(esito, self.CIECO, "un file del progetto mai aperto passa per pulito:\n%s"
+                         % stampato)
+        self.assertIn("grosso.py", stampato)
+        self.assertNotIn("piccolo.py", stampato, "accusa anche un file che ha guardato")
+        self.assertNotIn("deploy/pagina.py", stampato, "accusa una cartella esclusa apposta")
+
+    def test_OGNI_ERRORE_DI_SEMGREP_E_ROSSO(self):
+        """I quattro errori veri, nella forma in cui li scrive semgrep 1.136.0: in tutti il file
+        risulta fra i guardati, quindi contare i file non basta."""
+        casi = {
+            "tempo scaduto": {"type": "Timeout", "path": "grosso.py", "rule_id": "r.lenta",
+                              "message": "Timeout when running r.lenta on grosso.py"},
+            "file illeggibile": {"type": "Syntax error", "path": "grosso.py",
+                                 "message": "Syntax error at line grosso.py:1744"},
+            "letto a meta'": {"type": ["PartialParsing", [{"path": "grosso.py"}]],
+                              "path": "grosso.py", "message": "Syntax error at line grosso.py:2"},
+            "regole non scaricate": {"type": "SemgrepError",
+                                     "message": "Failed to download configuration HTTP 404"},
+        }
+        for nome, errore in casi.items():
+            with self.subTest(nome):
+                esito, stampato, _f = self._giudizio(errori=(errore,))
+                self.assertEqual(esito, self.CIECO, "«%s» passa per pulito:\n%s" % (nome, stampato))
+                self.assertIn(errore["message"], stampato)
+
+    def test_ANCHE_BANDIT_E_PIP_AUDIT_DICONO_COSA_NON_HANNO_GUARDATO(self):
+        casi = {
+            "bandit": {"results": [], "errors": [
+                {"filename": "./saltato.py", "reason": "syntax error while parsing AST from file"}]},
+            "pip-audit": {"dependencies": [
+                {"name": "saltato", "skip_reason": "Dependency not found on PyPI"}]},
+        }
+        for strumento, scritto in casi.items():
+            with self.subTest(strumento):
+                esito, stampato, _f = self._giudizio(strumento, scritto=scritto)
+                self.assertEqual(esito, self.CIECO, "%s passa per pulito:\n%s" % (strumento, stampato))
+                self.assertIn("saltato", stampato)
+
+    #  Cio' che stampa gitleaks 8.30.1 a cose sane.
+    LETTA = "8:42PM INF 1533 commits scanned.\n8:42PM INF no leaks found\n"
+
+    def test_GITLEAKS_CHE_NON_LEGGE_LA_STORIA_NON_DICE_PULITO(self):
+        """Misurato con gitleaks 8.30.1: se git non gli risponde esce 0 e scrive `[]`, cioe'
+        «nessuna chiave segreta» senza aver letto un commit di un repository pubblico."""
+        rotto = "8:43PM ERR [git] fatal: unable to read tree (c26ea8c4)\n"
+        casi = {"storia illeggibile": rotto + "8:43PM INF 0 commits scanned.\n",
+                "letta solo in parte": rotto + "8:43PM INF 12 commits scanned.\n",
+                "zero commit": "8:43PM INF 0 commits scanned.\n",
+                "non dice quanti": "8:43PM INF no leaks found\n"}
+        for nome, detto in casi.items():
+            with self.subTest(nome):
+                esito, stampato, _f = self._giudizio("gitleaks", scritto=[], detto=detto)
+                self.assertEqual(esito, self.CIECO, "«%s» passa per pulito:\n%s" % (nome, stampato))
+        esito, stampato, _f = self._giudizio("gitleaks", scritto=[], detto=self.LETTA)
+        self.assertEqual(esito, self.OK, "grida anche a storia letta:\n%s" % stampato)
+
+    def test_I_LIMITI_CHE_NON_DIPENDONO_DAL_CODICE_SI_DICONO_E_NON_BLOCCANO(self):
+        """Una regola scritta per un semgrep piu' nuovo del nostro (le regole si scaricano a ogni
+        giro) e una funzione troppo lunga per la sua analisi interna: bloccare fermerebbe tutti
+        senza niente da riparare, tacere farebbe credere che abbia guardato."""
+        nuova = {"level": "info", "rule_id": "r.nuova", "path": "regole.yml",
+                 "type": ["IncompatibleRule", {"rule_id": "r.nuova"}],
+                 "message": "This rule requires upgrading Semgrep"}
+        meta = {"error_type": "Fixpoint timeout", "severity": "warn",
+                "message": "Fixpoint timeout while performing taint analysis at grosso.py:1:0"}
+        esito, stampato, _f = self._giudizio(errori=(nuova,), tempi={"fixpoint_timeouts": [meta]})
+        self.assertEqual(esito, self.OK, stampato)
+        self.assertIn(nuova["message"], stampato)
+        self.assertIn(meta["message"], stampato)
+
+    def test_L_ESITO_DEL_GIRO_PRIMA_NON_SI_RILEGGE(self):
+        """L'attrezzo muore senza scrivere niente: il file rimasto dal giro prima non e' il suo esito."""
+        puliti = {"semgrep": {"paths": {"scanned": ["piccolo.py", "grosso.py"]}},
+                  "bandit": {"results": []}, "pip-audit": {"dependencies": []}, "gitleaks": []}
+        for strumento, pulito in puliti.items():
+            with self.subTest(strumento):
+                self.assertEqual(self._giudizio(strumento, scritto=pulito, detto=self.LETTA)[0],
+                                 self.OK, "premessa: il giro prima dev'essere verde")
+                esito, stampato, _f = self._giudizio(strumento, scritto=False)
+                self.assertEqual(esito, self._cricchetto().ATTREZZO_ASSENTE,
+                                 "riletto l'esito del giro prima come se fosse di adesso:\n%s" % stampato)
+
+    def test_UN_GIRO_CIECO_NON_RIFA_LA_FOTOGRAFIA(self):
+        """Azzerare con un file mai aperto cancellerebbe dal debito i rilievi di quel file."""
+        esito, _s, fotografie = self._giudizio(saltati=("grosso.py",), azzera=True)
+        self.assertEqual((esito, fotografie), (self.CIECO, []))
+
+    def test_A_MACCHINA_SANA_TACE(self):
+        esito, stampato, _f = self._giudizio()
+        self.assertEqual(esito, self.OK, stampato)
+        self.assertNotIn("⛔", stampato)
+
+    def test_SENZA_L_ELENCO_DI_GIT_NON_C_E_VERDE(self):
+        """Senza l'elenco non si sa cosa manca: vuoto o monco, «nessuno manca» non vale."""
+        for nome, git in (("git fallito", (128, "piccolo.py\0grosso.py\0", "fatal: rotto")),
+                          ("elenco vuoto", (0, "", ""))):
+            with self.subTest(nome):
+                esito, stampato, _f = self._giudizio(git=git)
+                self.assertEqual(esito, self._cricchetto().ATTREZZO_ASSENTE, stampato)
+
+    def test_L_ELENCO_DEI_FILE_VERI_COMPRENDE_IL_SERVER(self):
+        """L'elenco contro cui si confronta semgrep lo da' git: se fosse vuoto o monco, «nessuno
+        manca» sarebbe vero per forza (S1)."""
+        elenco = self._cricchetto()._file_python()
+        for nome in ("fase83_server.py", "test_fase83_server.py", "test_pipeline_ci.py",
+                     "collaudi/cricchetto_statico.py"):
+            self.assertIn(nome, elenco)
+        self.assertEqual([f for f in elenco if f.startswith(("deploy/", "_archivio/"))], [])
 
 
 class TestLEsameDeiSoldiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
@@ -16393,7 +16577,7 @@ class TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA(_GuardieSugliAttrezziDelLa
             del_sistema = os.path.join(bin_, nome)
             with open(del_sistema, "w") as f:
                 f.write("")
-            os.chmod(del_sistema, 0o700)    # eseguibile: `shutil.which` su Linux lo pretende
+            os.chmod(del_sistema, 0o500)    # eseguibile: `shutil.which` su Linux lo pretende
             casa_env = {"HOME": casa, "USERPROFILE": casa, "PATH": bin_}
             with mock.patch.dict(os.environ, casa_env):
                 esame = self._carica("esame_carico.py", "_esame_carico_locust_del_sistema")

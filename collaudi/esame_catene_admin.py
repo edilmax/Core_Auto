@@ -1741,8 +1741,8 @@ def percorre_catena_7(b, BH, con_guasto=False):
             _doc_veri = b.router._stato_documenti_host
             b.router._stato_documenti_host = lambda h: dict(_doc_veri(h), in_regola=True)
             b.router._maschera = lambda v, visibili=4: str(v or "")
-            b.router._bunker_ok_o_field = lambda h, *, azione: (azione == "fascicolo_host"
-                                                                or _bunker_vero(h, azione=azione))
+            b.router._bunker_ok_o_field = lambda h, azione: (azione == "fascicolo_host"
+                                                             or _bunker_vero(h, azione=azione))
             b.router._verifica_payout_bloccato = lambda _h: False
 
         # -- la porta: tre letture e un gesto, senza chiave, senza secondo fattore, da 'supporto' --
@@ -2095,7 +2095,7 @@ def percorre_catena_9(b, BH, con_guasto=False):
             # IL GUASTO, sull'ISTANZA dell'inventario: l'archivio smette di saltare le righe delle pagine
             # prima (il difetto D16 della prova vera: dalla 101esima le prenotazioni sparivano).
             _vero = b.sis.inventario.elenco_prenotazioni
-            b.sis.inventario.elenco_prenotazioni = lambda *, alloggio_id=None, limit=50, offset=0: _vero(
+            b.sis.inventario.elenco_prenotazioni = lambda alloggio_id=None, limit=50, offset=0: _vero(
                 alloggio_id=alloggio_id, limit=limit, offset=0)
         _s, tutte = leggi("?limit=100")
         totale = int(tutte.get("totale") or 0)
