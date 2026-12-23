@@ -508,7 +508,16 @@ BLOCCHI = (
             "sposta al massimo un centesimo, la commissione tocca solo l'host, il credito viene per "
             "ultimo e non lo paga l'host, la tassa cresce esatta con paganti e notti e un esente in "
             "piu' non la cambia",
-            "da noi costa SEMPRE meno che sulle OTA, e l'host non puo' mentire sul prezzo",
+            # ⛔ RISCRITTA IL 23/12/2026 (fondatore: «autorizzato, togli le due frasi e riscrivi la
+            #    casella»). Diceva «da noi costa SEMPRE meno che sulle OTA, e l'host non puo' mentire
+            #    sul prezzo»: a parita' di prezzo dell'host costa UGUALE, e obbligarlo per contratto
+            #    e' vietato (L. 124/2017 art. 1 c. 166, Reg. UE 2022/720 art. 5). Quello che si puo'
+            #    fare e' non promettere numeri inventati e accorgersi di chi da noi mette di piu'.
+            "il sito non mostra mai un risparmio sulle OTA che non venga da un prezzo visto davvero; "
+            "chi paga online paga il prezzo dell'host e la tassa di soggiorno, niente altro; e nel "
+            "pannello admin il controllo a campione sceglie annunci e date, confronta il nostro prezzo "
+            "con quello che una persona ha visto sulle OTA, avvisa se da noi costa di piu' e non da' "
+            "mai per a posto un annuncio non controllato",
             # ⛔ IN CODA (6/12/2026, chat e4ebed04): i costi fissi mensili di Stripe per host pagato
             # (Connect, Radar, versamento) visti sui movimenti veri del conto LIVE il 6/12 e assenti
             # dal conto dei costi. La scrive `collaudi/conti_stripe.py --scrivi`.

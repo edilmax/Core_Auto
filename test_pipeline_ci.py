@@ -16890,16 +16890,12 @@ class TestLEsameDeiPrezziNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
 
 
 class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
-    """⛔ D18 PUNTO 4 PER `collaudi/esame_parita.py`, l'attrezzo della casella «da noi costa SEMPRE
-    meno che sulle OTA, e l'host non puo' mentire sul prezzo» (Blocco 4).
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_parita.py`, l'attrezzo della casella dei prezzi contro le
+    OTA (Blocco 4), riscritta il 23/12/2026: niente risparmi inventati, niente aggiunte al prezzo
+    dell'host, controllo a campione nel pannello admin.
 
-    ⛔ IL RILIEVO che questa guardia tiene fermo (2026-09-07, chat A): la casella NON e' misurabile
-    dal codice. `fase125` non legge nessuna OTA (stima con percentuali fisse sul NOSTRO prezzo, quindi
-    «costa meno» e' vero per costruzione), `fase190` -- l'unico posto in cui un prezzo OTA vero
-    entrerebbe -- e' dormiente (nessuna rotta lo chiama), e il contratto host non nomina la parita'.
-    L'esame misura cio' che il codice sa fare (l'aritmetica del confronto, i confini della violazione,
-    lo store) e resta ROSSO per «NON MISURABILE» finche' i tre fatti non cambiano: questa guardia
-    pretende che NON possa diventare verde con tre NO, e che con tre SI' e relazioni sane lo diventi.
+    Il controllo a campione non c'e' ancora: questa guardia pretende che la casella NON possa
+    diventare verde finche' la relazione P5 manca, e che con tutto sano lo diventi.
     """
 
     def _esame(self):
@@ -16909,44 +16905,57 @@ class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         esame = self._esame()
         self.assertIn(esame.MARCA, esame.condizione())
         c, v, p, g = esame.moduli_veri()
-        r = c(10000)
-        self.assertEqual(r["nostro_totale_cents"], 10000)
-        self.assertGreater(r["ota_totale_cents"], 10000)
+        self.assertEqual(c(10000, notti=3)["prezzo_guest_cents"], 30000)
         self.assertTrue(v(10300, 10000), "3% sopra l'OTA e' una violazione")
         self.assertFalse(v(10200, 10000), "2% esatto no")
         ges = g()
         self.assertIsNotNone(ges.segnala(alloggio_slug="x", ota_nome="o", ota_prezzo_cents=100, nostro_prezzo_cents=200))
 
-    def test_CON_TRE_NO_LA_CASELLA_NON_PUO_ESSERE_VERDE(self):
+    SANE = [("P1 x", 10, []), ("P2 y", 10, []), ("P3 z", 10, []), ("P5 w", 10, [])]
+    SI = [("a", True, ""), ("b", True, "")]
+
+    def test_SENZA_IL_CONTROLLO_A_CAMPIONE_LA_CASELLA_NON_PUO_ESSERE_VERDE(self):
         esame = self._esame()
-        sani = [("P1 x", 10, []), ("P2 y", 10, []), ("P3 z", 10, [])]
-        no = [("a", False, "0"), ("b", False, "0"), ("c", False, "0")]
-        verde, _p, motivi, den = esame.giudica(sani, no)
+        self.assertTrue(esame.giudica(self.SANE, self.SI)[0], "tutto sano e' verde")
+        verde, _p, motivi, den = esame.giudica(self.SANE[:3], self.SI)
         self.assertFalse(verde)
         self.assertEqual(den, 30)
-        self.assertTrue(any(m.startswith("NON MISURABILE") for m in motivi), motivi)
-        si = [("a", True, ""), ("b", True, ""), ("c", True, "")]
-        self.assertTrue(esame.giudica(sani, si)[0], "con tre SI' e relazioni sane e' verde")
-        self.assertFalse(esame.giudica([("P1 x", 10, ["k -> ko"])], si)[0], "una relazione rotta resta rossa")
+        self.assertEqual([m.split(" (")[0] for m in motivi], ["P5 NON ESEGUITA"])
+        for nome, relazioni, fatti in (
+                ("manca una relazione", self.SANE[1:], self.SI),
+                ("una relazione rotta", [("P1 x", 10, ["k -> ko"])] + self.SANE[1:], self.SI),
+                ("zero casi", [("P1 x", 0, [])] + self.SANE[1:], self.SI),
+                ("un fatto e' NO", self.SANE, [("a", False, "1"), ("b", True, "")]),
+                ("nessun fatto letto", self.SANE, [])):
+            with self.subTest(nome):
+                self.assertFalse(esame.giudica(relazioni, fatti)[0])
 
-    def test_OGGI_I_TRE_FATTI_SONO_NO_LETTI_DAI_FILE(self):
-        """Se un giorno fase190 viene cablato, o il contratto nomina la parita', questa guardia
-        diventa rossa: e' il segnale che la casella va RIMISURATA, non un difetto."""
+    def test_I_FATTI_SI_LEGGONO_DAI_FILE_E_UN_FILE_CHE_MANCA_NON_E_UN_SI(self):
         esame = self._esame()
-        misure = esame.misurabilita(self.RADICE)
-        self.assertEqual(len(misure), 3)
-        for nome, ok, dett in misure:
-            self.assertFalse(ok, "«%s» e' diventato SI' (%s): rimisurare la casella" % (nome, dett))
+        self.assertEqual([ok for _n, ok, _d in esame.misurabilita(self.RADICE)], [True, True],
+                         esame.misurabilita(self.RADICE))
+        with tempfile.TemporaryDirectory() as vuota:
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(vuota)], [False, False])
+        with tempfile.TemporaryDirectory() as finta:
+            os.mkdir(os.path.join(finta, "deploy"))
+            for nome, testo in (("fase83_server.py", "from fase125_confronto_guest import confronta_guest"),
+                                (os.path.join("deploy", "index.html"), "<html>"),
+                                (os.path.join("deploy", "commissioni.html"), "l'ospite paga €105–117"),
+                                ("fase163_accettazioni.py", "L'Host garantisce la parità dei prezzi")):
+                with open(os.path.join(finta, nome), "w", encoding="utf-8") as h:
+                    h.write(testo)
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(finta)], [False, False])
 
     def test_LE_RELAZIONI_DICONO_ROSSO_SOLO_DOVE_C_E_IL_GUASTO(self):
         esame = self._esame()
-        si = [("a", True, ""), ("b", True, ""), ("c", True, "")]
 
         def rosse(guasto):
             c, v, p, g = esame.moduli_finti(guasto)
-            return set(m.split(" ")[0] for m in esame.giudica(esame.relazioni(c, v, p, g, casi=20, seme=2), si)[2])
+            esiti = esame.relazioni(c, v, p, g, casi=20, seme=2) + self.SANE[3:]
+            return set(m.split(" ")[0] for m in esame.giudica(esiti, self.SI)[2])
         self.assertEqual(rosse(None), set())
-        self.assertEqual(rosse("ota_costa_meno"), {"P1"})
+        self.assertEqual(rosse("prezzo_gonfiato"), {"P1"})
+        self.assertEqual(rosse("voce_in_piu"), {"P1"})
         self.assertEqual(rosse("confine_sbagliato"), {"P2"})
         self.assertEqual(rosse("niente_penalita"), {"P3"})
 

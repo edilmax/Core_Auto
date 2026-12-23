@@ -301,13 +301,13 @@ class ChatbotGuest:
 
     def _chisiamo_home(self, it: bool) -> Dict[str, Any]:
         risposta = (
-            "Bookin VIP e' un portale di alloggi nato per una cosa sola: le commissioni "
-            "piu' basse del mercato. L'OSPITE non paga commissioni (0%), il prezzo che "
+            "Bookin VIP e' un portale di alloggi nato per una cosa sola: niente costi "
+            "nascosti. L'OSPITE non paga commissioni (0%), il prezzo che "
             "vede e' garantito e il denaro resta protetto fino al check-in. Noi ci "
             "guadagniamo con commissioni piccole sugli host, non con sorprese su di te."
             if it else
-            "Bookin VIP is a stay marketplace built around one thing: the lowest fees "
-            "in the market. GUESTS pay 0% commission, the price you see is guaranteed, "
+            "Bookin VIP is a stay marketplace built around one thing: no hidden "
+            "costs. GUESTS pay 0% commission, the price you see is guaranteed, "
             "and your money stays protected until check-in. We earn small host fees, "
             "not surprises on you.")
         return self._out("chisiamo", risposta, "motore")

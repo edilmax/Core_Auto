@@ -460,7 +460,6 @@ ETICHETTE_UI: Dict[str, Dict[str, str]] = {
     "prev_inviato": {"it": "Preventivo inviato! Controlla la posta", "en": "Quote sent! Check your inbox", "es": "¡Presupuesto enviado! Revisa tu correo", "fr": "Devis envoyé ! Vérifiez vos e-mails", "de": "Angebot gesendet! Prüfe dein Postfach", "pt": "Orçamento enviado! Verifique seu e-mail", "ja": "送信しました！メールをご確認ください", "zh": "已发送！请查收邮件"},
     "prev_errore": {"it": "Invio non riuscito, riprova", "en": "Sending failed, try again", "es": "Error de envío, reintenta", "fr": "Échec de l'envoi, réessayez", "de": "Senden fehlgeschlagen, bitte erneut versuchen", "pt": "Falha no envio, tente novamente", "ja": "送信に失敗しました。もう一度お試しください", "zh": "发送失败，请重试"},
     "indicativo": {"it": "indicativo · la tua banca applica il suo cambio", "en": "approx. · your bank applies its own rate", "es": "aprox. · tu banco aplica su cambio", "fr": "indicatif · votre banque applique son taux", "de": "ca. · deine Bank nutzt ihren Kurs", "pt": "aprox. · seu banco aplica o câmbio dele", "ja": "目安 · 実際のレートは銀行によります", "zh": "约 · 以银行汇率为准"},
-    "ota_pre": {"it": "Su un OTA pagheresti ~", "en": "On an OTA you'd pay ~", "es": "En una OTA pagarías ~", "fr": "Sur une OTA vous paieriez ~", "de": "Bei einem OTA zahltest du ~", "pt": "Numa OTA você pagaria ~", "ja": "OTAなら約", "zh": "在OTA上你要付约"},
     "risparmi": {"it": "risparmi", "en": "you save", "es": "ahorras", "fr": "vous économisez", "de": "du sparst", "pt": "você economiza", "ja": "お得", "zh": "省下"},
     # --- hero / slogan ---
     "hero_titolo": {"it": "Per noi,", "en": "For us,", "es": "Para nosotros,", "fr": "Pour nous,", "de": "Bei uns,", "pt": "Para nós,", "ja": "私たちには、", "zh": "对我们来说，"},
@@ -11421,26 +11420,10 @@ class RouterHTTP:
         }
 
     def _concierge_quote(self, body):
-        """Preventivo firmato (fase59) + CONFRONTO OTA lato ospite (fase125): a parita' di
-        soggiorno, quanto pagherebbe su un OTA (markup host + guest fee + DCC). Voce 'risparmio'
-        per piu' conversioni. Isolato e fail-safe: se salta, la quote resta intatta."""
+        """Preventivo firmato (fase59) + l'alternativa «paga in struttura» (fase188). NIENTE
+        confronto con le OTA: nessuno ne legge il prezzo vero (23/12/2026)."""
         status, corpo = self._concierge(self._sys.concierge.quota, body)
         if status == 200 and isinstance(corpo, dict):
-            try:
-                from fase125_confronto_guest import confronta_guest
-                base = corpo.get("prezzo_guest_cents")
-                if isinstance(base, int) and not isinstance(base, bool) and base > 0:
-                    valuta = corpo.get("valuta", "EUR")
-                    vi = corpo.get("valuta_indicativa") or ""
-                    c = confronta_guest(base, valuta_diversa=bool(vi and vi != valuta))
-                    if c.get("risparmio_guest_cents", 0) > 0:
-                        corpo["confronto_ota"] = {
-                            "ota_totale_cents": c["ota_totale_cents"],
-                            "nostro_totale_cents": c["nostro_totale_cents"],
-                            "risparmio_guest_cents": c["risparmio_guest_cents"],
-                            "risparmio_bps": c["risparmio_bps"]}
-            except Exception:
-                logger.warning("confronto OTA quote fallito (ignorato)", exc_info=True)
             # PAGA IN STRUTTURA (fase188): se l'annuncio lo accetta, aggiunge l'alternativa
             # (anticipo ONLINE + saldo di persona all'host + fee 1.50/notte a carico ospite).
             # Solo display: l'addebito vero (Fase 2) resta ancorato alla valuta dell'alloggio.
