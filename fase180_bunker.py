@@ -64,7 +64,7 @@ def verifica_totp(segreto: str, codice: Any, *, ora: Optional[float] = None,
     if not (isinstance(segreto, str) and segreto and isinstance(codice, str)):
         return False
     c = codice.strip()
-    if len(c) != _CIFRE or not c.isdigit():
+    if len(c) != _CIFRE or not (c.isascii() and c.isdigit()):   # isdigit() da solo accetta anche le cifre arabe (voce 301)
         return False
     t = int((ora if ora is not None else time.time()) // _PASSO)
     valido = False
@@ -190,8 +190,10 @@ class Bunker:
         scaduto non chiude niente (chi e' entrato dopo resta dentro): e' morto.
         Risponde cosa ha chiuso (22/12, perche' il registro dell'«Esci» lo possa dire): "tutte",
         "una" (sessione VIVA chiusa da chi non e' al suo indirizzo: il caso da allarme),
-        "mai_emessa" (`_non_nostra`: da allarme anche questa), "gia_chiusa" (anche scaduta), oppure ""
-        (falso) se il token non e' una sessione del bunker."""
+        "mai_emessa" (`_non_nostra`: da allarme anche questa), "gia_chiusa" (anche scaduta), "gia_una"
+        (gia' chiusa, chiesta da un altro indirizzo, e qualche altra e' ancora aperta: chi riprova perche'
+        la risposta «una» si e' persa per strada lo deve sapere; 23/12, voce 296), oppure "" (falso) se
+        il token non e' una sessione del bunker."""
         if self._firma is None:
             return ""
         dati = self._firma.decodifica(token) if token else None
@@ -208,7 +210,10 @@ class Bunker:
                 self._chiuse[dati["nonce"]] = self._vive.pop(dati["nonce"])
                 return "una"
             chiusa = dati["nonce"] in self._chiuse
-        return "mai_emessa" if not chiusa and self._non_nostra(dati) else "gia_chiusa"
+            altre = any(e > ora for e in self._vive.values())
+        if not chiusa and self._non_nostra(dati):
+            return "mai_emessa"
+        return "gia_una" if altre and not stesso_ip else "gia_chiusa"
 
 
 def crea_bunker(firma: Any, *, totp_secret: str = "", password: str = "",

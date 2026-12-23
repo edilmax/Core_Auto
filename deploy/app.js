@@ -160,12 +160,20 @@
      abort -> 'rete_lenta'. __TEMPO_MAX_MS = override per i test di caos.
      getJson/post NON sollevano MAI: ogni esito e' un oggetto che il chiamante sa
      leggere (.errore / .status). Guardia !Array.isArray: un array JSON valido e'
-     typeof 'object' e senza guardia diventava un "falso vuoto" nei chiamanti. */
+     typeof 'object' e senza guardia diventava un "falso vuoto" nei chiamanti.
+     Il tempo massimo vale due volte: per la risposta e per leggerne il corpo (voce 300). */
   BV.fetchTempo = async function(url, opts){
     const ctl = new AbortController();
-    const t = setTimeout(function(){ ctl.abort(); }, (window.__TEMPO_MAX_MS || 15000));
-    try{ return await fetch(url, Object.assign({}, opts, {signal:ctl.signal})); }
-    finally{ clearTimeout(t); }
+    const entro = async function(lavoro){
+      const t = setTimeout(function(){ ctl.abort(); }, (window.__TEMPO_MAX_MS || 15000));
+      try{ return await lavoro(); } finally{ clearTimeout(t); }
+    };
+    const r = await entro(async function(){ return await fetch(url, Object.assign({}, opts, {signal:ctl.signal})); });
+    ['json','text','blob'].forEach(function(come){
+      const leggi = r[come];
+      if(leggi) r[come] = function(){ return entro(function(){ return leggi.call(r); }); };
+    });
+    return r;
   };
   BV.codRete = function(e){ return (e && e.name==='AbortError') ? 'rete_lenta' : 'rete_non_raggiungibile'; };
   BV.getJson = async function(url, opts){

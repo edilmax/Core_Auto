@@ -267,13 +267,29 @@ async function provaChiaveDopoEsci(browser) {
       if (await salvata() || await p.inputValue('#adminkey')) difetti.push('ADMIN «Esci» aspetta il server: la chiave resta nel browser');
       viaUscita(); await p.waitForURL('**/entra-admin', { timeout: 8000 }).catch(() => difetti.push('ADMIN dopo «Esci» la pagina riservata resta aperta'));
       // il server non chiude la sessione del bunker aperta dal pannello: si avvisa e si puo' riprovare, come per il
-      // biglietto dell'operatore (una sessione che il server non conosce gli fa rispondere «revocata: false»)
-      await p.fill('#k', 'ak'); await Promise.all([p.waitForURL('**/admin.html', { timeout: 20000 }), p.click('#go')]);
-      await p.evaluate(() => { sessionStorage.setItem('bv_bunker_sess', 'non-valida'); sessionStorage.setItem('bv_bunker_exp', String(Date.now() + 600000)); });
+      // biglietto dell'operatore (la risposta e' quella vera del server quando la chiusura fallisce)
+      const USCITA_BUNKER = '**/api/bunker/logout';
+      const conBunker = async () => { await p.fill('#k', 'ak'); await Promise.all([p.waitForURL('**/admin.html', { timeout: 20000 }), p.click('#go')]);
+        await p.evaluate(() => { sessionStorage.setItem('bv_bunker_sess', 'non-valida'); sessionStorage.setItem('bv_bunker_exp', String(Date.now() + 600000)); }); };
+      await conBunker(); await p.route(USCITA_BUNKER, risponde(200, { ok: true, revocata: false, chiuse: 'errore' }));
       await p.click('#btnLogout');
       await p.waitForFunction(() => { const m = document.getElementById('msg'); return !!m && m.textContent.startsWith('⚠️'); }, null, { timeout: 4000 }).catch(() => difetti.push('ADMIN il server non ha chiuso la sessione del bunker e «Esci» non lo dice'));
       if (await p.evaluate(() => sessionStorage.getItem('bv_bunker_sess')).catch(() => null) !== 'non-valida') difetti.push('ADMIN «Esci» non riuscito sul bunker: la sessione si butta e non si puo\' riprovare');
       if (await p.inputValue('#adminkey').catch(() => '') !== 'ak' || !await salvata().catch(() => false)) difetti.push('ADMIN «Esci» non riuscito: il pannello torna senza la chiave e non funziona piu\'');
+      // il server VERO non riconosce quella sessione (chiave della firma cambiata): non c'e' niente da chiudere e si
+      // esce, come nel bunker; prima si restava dentro fino alla scadenza (voce 296)
+      await p.unroute(USCITA_BUNKER); await p.click('#btnLogout');
+      await p.waitForURL('**/entra-admin', { timeout: 8000 }).catch(() => difetti.push('ADMIN sessione del bunker non riconosciuta dal server: «Esci» non esce piu\''));
+      // «Esci» che chiude solo questa sessione (rete cambiata), anche al secondo tentativo dopo una risposta persa per
+      // strada: le altre restano aperte e si dice, come nel bunker; con «tutte» nessun avviso (voce 296)
+      for (const [chiuse, avvisa] of [['una', true], ['gia_una', true], ['tutte', false], ['gia_chiusa', false]]) {
+        await p.goto(BASE + '/entra-admin', { waitUntil: 'networkidle', timeout: 20000 }); await conBunker();
+        const avvisi = []; const segna = d => { avvisi.push(d.message()); d.accept(); }; p.on('dialog', segna);
+        await p.route(USCITA_BUNKER, risponde(200, { ok: true, revocata: true, chiuse }));
+        await p.click('#btnLogout'); await p.waitForURL('**/entra-admin', { timeout: 8000 }).catch(() => difetti.push(`ADMIN «Esci» che chiude ${chiuse}: la pagina non esce`));
+        if (avvisi.length !== (avvisa ? 1 : 0) || avvisi.some(m => m.length < 20)) difetti.push(`ADMIN «Esci» che chiude ${chiuse}: avvisi ${JSON.stringify(avvisi)}`);
+        p.off('dialog', segna); await p.unroute(USCITA_BUNKER);
+      }
     },
     async 'SUPER-ADMIN'(p, scopri, pulito) {
       // l'ingresso admin salva la chiave nella memoria del browser: anche da li' deve sparire con «Esci» dal bunker,
@@ -348,7 +364,42 @@ async function provaChiaveDopoEsci(browser) {
       await p.waitForTimeout(3000);
       if (!fermi) throw new Error('PREMESSA MANCANTE: con la rete bloccata il FREEZE non e\' partito');
       if (!letti.some(m => m.includes(nonConf))) difetti.push(`SUPER-ADMIN «ATTIVA FREEZE» con la rete bloccata: nessun avviso, la pagina scrive «${(await scritto()).slice(0, 60)}»`);
-      await p.evaluate(() => { delete window.__TEMPO_MAX_MS; }); await p.unroute(FREEZE);
+      await p.unroute(FREEZE);
+      // il server risponde 200 e il corpo si ferma a meta' (voce 300): anche qui «non confermato», non «…» per sempre
+      if (!await p.evaluate(() => !!SESS)) await rientra('prima del corpo fermo');
+      await p.evaluate(() => { window.__vera = window.fetch; window.fetch = (u, o) => !o || o.method !== 'POST' ? window.__vera(u, o)
+        : Promise.resolve(new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"imp')); o.signal.addEventListener('abort', () => c.error(o.signal.reason)); } }), { status: 200 })); });
+      letti = []; await p.click('#btnBlkOn'); await p.waitForTimeout(3500);
+      if (!letti.some(m => m.includes(nonConf))) difetti.push('SUPER-ADMIN «ATTIVA FREEZE», il server risponde 200 e il corpo si ferma: nessun avviso, la pagina aspetta per sempre');
+      await p.evaluate(() => { window.fetch = window.__vera; delete window.__TEMPO_MAX_MS; });
+      // le 12 letture della sala e gli operatori (voce 296): un 403 riporta all'ingresso, e la sessione che la pagina butta
+      // si chiude anche sul server (con la rete cambiata li' e' ancora viva); la pagina dice perche' si e' fuori
+      const viva = async s => (await p.context().request.get(BASE + '/api/bunker/integrita', { headers: { 'X-Admin-Key': 'ak', 'X-Bunker-Session': s } })).status() === 200;
+      const PORTE = [['aggiorna()', 'integrita'], ['scaricaEstratto()', 'export_contabile'], ['conformita()', 'dac7_conformita'], ['scaricaDac7()', 'dac7_report'],
+        ['riconcilia()', 'riconciliazione'], ['scaglioni()', 'scaglioni_host'], ['proveLegali()', 'prove_legali'], ['scaricaDossier("csv")', 'export_legale'],
+        ['costiTecnici()', 'costi_tecnici'], ['marche()', 'marche_temporali'], ['scaricaTsr("1")', 'marca.tsr'], ['marcaOra()', 'marca_ora'],
+        ['aaPost({azione:"revoca",email:"nessuno@visivo.it"})', 'admin_accounts']];
+      for (const [gesto, rotta] of PORTE) {
+        if (!await p.evaluate(() => !!SESS)) await rientra('prima di ' + gesto);
+        const url = u => u.pathname === '/api/bunker/' + rotta, buttata = await p.evaluate(() => SESS); let rifiuti = 0;
+        if (!await viva(buttata)) throw new Error(`PREMESSA MANCANTE: la sessione non e' viva prima di ${gesto}`);
+        await p.route(url, r => { rifiuti++; return risponde(403, { errore: 'bunker_richiesto' })(r); });
+        await p.evaluate(g => { document.getElementById('loginStat').textContent = ''; (0, eval)(g); }, gesto);
+        await p.waitForFunction(() => !SESS, null, { timeout: 8000 }).catch(() => {}); await p.waitForTimeout(600);
+        if (!rifiuti) throw new Error(`PREMESSA MANCANTE: ${gesto} non ha chiamato ${rotta}`);
+        if (await p.evaluate(() => !!SESS)) difetti.push(`SUPER-ADMIN ${gesto} rifiutato (403): la sala resta aperta`);
+        if (await viva(buttata)) difetti.push(`SUPER-ADMIN ${gesto} rifiutato (403): la sessione buttata dalla pagina resta VIVA sul server`);
+        if (!(await p.textContent('#loginStat')).includes(chiuso)) difetti.push(`SUPER-ADMIN ${gesto} rifiutato (403): si torna all'ingresso e nessuno dice perche'`);
+        await p.unroute(url);
+      }
+      // il rifiuto di una lettura arriva TARDI, quando si e' gia' rientrati: non butta fuori dalla sessione nuova
+      if (!await p.evaluate(() => !!SESS)) await rientra('prima della lettura in ritardo');
+      const viaLettura = await ferma(p, '**/api/bunker/export_contabile', risponde(403, {}));
+      await p.click('#btnEstratto'); await p.evaluate(() => esci()); await rientra('con la lettura ancora in viaggio');
+      const dopo = await p.evaluate(() => SESS), arrivata = p.waitForResponse('**/api/bunker/export_contabile', { timeout: 8000 });
+      viaLettura(); await arrivata; await p.waitForTimeout(600);
+      if (await p.evaluate(() => SESS) !== dopo) difetti.push('SUPER-ADMIN il rifiuto in ritardo di una lettura vecchia butta fuori dalla sessione nuova');
+      await p.unroute('**/api/bunker/export_contabile');
       // comando rifiutato (403, la rete e' cambiata): la sessione che la pagina butta si chiude anche sul server; se non
       // ci si riesce, resta scritto che il comando non e' partito e si puo' riprovare
       for (const [caso, esciVa] of [['«Esci» arriva', true], ['«Esci» non arriva', false]]) {
@@ -427,7 +478,7 @@ async function provaChiaveDopoEsci(browser) {
       }
       // «Esci» che chiude solo questa sessione (indirizzo cambiato: Wi-Fi e poi 4G): si dice che le altre restano aperte;
       // con «tutte» nessun avviso
-      for (const [chiuse, avvisa] of [['una', true], ['tutte', false]]) {
+      for (const [chiuse, avvisa] of [['una', true], ['gia_una', true], ['tutte', false]]) {   // «gia_una»: la prima risposta si e' persa (voce 296)
         await nelBunker('prima di «Esci» che chiude ' + chiuse);
         const avvisi = []; const segna = d => { avvisi.push(d.message()); d.accept(); }; p.on('dialog', segna);
         await p.route('**/api/bunker/logout', risponde(200, { ok: true, revocata: true, chiuse }));
@@ -499,14 +550,52 @@ async function provaChiaveDopoEsci(browser) {
       // chiave che il pannello ha rimesso per riprovare (quarta revisione)
       await apriAdmin();
       await a.evaluate(() => { sessionStorage.setItem('bv_bunker_sess', 'non-valida'); sessionStorage.setItem('bv_bunker_exp', String(Date.now() + 600000)); });
+      await a.route('**/api/bunker/logout', risponde(200, { ok: true, revocata: false, chiuse: 'errore' }));
       await a.click('#btnLogout');
       await a.waitForFunction(() => { const m = document.getElementById('msg'); return !!m && m.textContent.startsWith('⚠️'); }, null, { timeout: 4000 }).catch(() => { throw new Error('PREMESSA MANCANTE: l\'«Esci» admin non riuscito non avvisa'); });
       await p.waitForTimeout(1500);
       if (!p.url().endsWith('/bunker.html') || !await p.evaluate(() => !!SESS).catch(() => false)) difetti.push('SUPER-ADMIN «Esci» dal pannello admin non riuscito: il bunker esce lo stesso e puo\' togliere la chiave al «riprova»');
       if (await a.inputValue('#adminkey').catch(() => '') !== 'ak' || !await salvata()) difetti.push('SUPER-ADMIN «Esci» dal pannello admin non riuscito: il pannello resta senza la chiave per riprovare');
-      await a.evaluate(() => sessionStorage.clear());
+      await a.unroute('**/api/bunker/logout'); await a.evaluate(() => sessionStorage.clear());
       await apriAdmin(); await a.click('#btnLogout');
       await p.waitForURL('**/entra-bunker', { timeout: 8000 }).catch(() => difetti.push('SUPER-ADMIN dopo «Esci» dal pannello admin il bunker resta aperto'));
+      // «Esci» da una scheda admin SENZA sessione del bunker, mentre un'altra scheda admin ne ha una sua (voce 291): la
+      // scheda che la butta la chiude anche sul server; se non ci riesce lo dice, la tiene, e da li' si riprova.
+      // Qui nessuna scheda del bunker e' aperta: uscendo chiuderebbe lei tutte le sessioni e la prova non guarderebbe niente
+      const b = await p.context().newPage();
+      for (const [caso, arriva] of [['arriva', true], ['non arriva', false]]) {
+        const nome = `ADMIN «Esci» da un'altra scheda, la chiusura del bunker ${caso}`;
+        await apriAdmin(); await b.goto(BASE + '/admin.html', { waitUntil: 'networkidle', timeout: 20000 });
+        const mia = await a.evaluate(async () => {
+          const d = await (await fetch('/api/bunker/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Key': 'ak' }, body: JSON.stringify({ codice: 'SuperPw@1' }) })).json();
+          sessionStorage.setItem('bv_bunker_sess', d.sessione); sessionStorage.setItem('bv_bunker_exp', String(Date.now() + 600000)); return d.sessione; });
+        if (!mia || !await viva(mia)) throw new Error('PREMESSA MANCANTE: la scheda admin non ha una sessione del bunker viva');
+        if (await b.evaluate(() => sessionStorage.getItem('bv_bunker_sess'))) throw new Error('PREMESSA MANCANTE: anche la scheda che esce ha una sessione del bunker');
+        // un caricamento ancora in viaggio quando si esce: la sua risposta tardiva non deve coprire l'avviso
+        const elenco = u => u.pathname === '/api/admin/prenotazioni'; let viaElenco;
+        if (!arriva) { await a.route('**/api/bunker/logout', r => r.abort());
+          viaElenco = await ferma(a, elenco, r => risponde(200, { totale: 500, prenotazioni: [{ alloggio_id: 'x', check_in: '2027-01-01', check_out: '2027-01-02' }] })(r).catch(() => {}));
+          await a.evaluate(() => { caricaPrenotazioniAdmin(); }); }
+        await a.evaluate(() => { document.getElementById('sr_out').textContent = 'OSPITE IN VISTA'; });   // un dato gia' caricato
+        if (!await a.isVisible('text=OSPITE IN VISTA')) throw new Error('PREMESSA MANCANTE: il dato di prova non si vede nemmeno prima di uscire');
+        await b.click('#btnLogout'); await b.waitForURL('**/entra-admin', { timeout: 8000 });
+        // la scheda si ricarica: se il permesso di pagina non e' ancora tolto resta il pannello, ma vuoto e senza sessione
+        if (arriva) await a.waitForFunction(() => { const c = document.getElementById('adminkey'); return (!c || !c.value) && !sessionStorage.getItem('bv_bunker_sess'); }, null, { timeout: 8000 }).catch(() => difetti.push(`${nome}: la scheda tiene la chiave o la sessione`));
+        else {
+          await a.waitForFunction(() => { const m = document.getElementById('msg'); return !!m && m.textContent.startsWith('⚠️'); }, null, { timeout: 8000 }).catch(() => difetti.push(`${nome}: la sessione resta viva e nessuno lo dice`));
+          if (await a.inputValue('#adminkey').catch(() => '')) difetti.push(`${nome}: la chiave resta nel campo`);
+          // si e' usciti: restano in vista l'avviso e «Esci», non i dati gia' caricati ne' i campi per lavorare
+          if (await a.isVisible('text=OSPITE IN VISTA')) difetti.push(`${nome}: i dati gia' caricati restano in vista dopo «Esci»`);
+          for (const campo of ['#adminkey', '#btnCarica', '#bunkerpw']) if (await a.isVisible(campo)) difetti.push(`${nome}: ${campo} resta in vista dopo «Esci»`);
+          viaElenco(); await a.waitForTimeout(800); await a.unroute(elenco);
+          const avviso = await a.evaluate(() => (document.getElementById('msg') || {}).textContent || '').catch(() => '');
+          if (!avviso.startsWith('⚠️')) difetti.push(`${nome}: una risposta in ritardo copre l'avviso con «${avviso}»`);
+          if (await a.isVisible('#pr_pager')) difetti.push(`${nome}: una risposta in ritardo rimette in vista i tasti delle pagine`);
+          await a.unroute('**/api/bunker/logout'); await a.click('#btnLogout', { timeout: 4000 }).catch(() => {});
+          await a.waitForURL('**/entra-admin', { timeout: 8000 }).catch(() => difetti.push(`${nome}: riprovando la scheda non esce`));
+        }
+        if (await viva(mia)) difetti.push(`${nome}: la sessione buttata resta VIVA sul server`);
+      }
     },
   };
   const uno = async (nome, vpNome) => {

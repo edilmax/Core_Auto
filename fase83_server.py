@@ -5110,7 +5110,7 @@ class RouterHTTP:
                              exc_info=True)
         # gatekeeper: il cookie si toglie COMUNQUE (il browser non lo usa piu'), ma `revocata`
         # dice la verita' su cosa e' successo davvero lato server.
-        # `chiuse` dice QUANTE (22/12): «una» = le altre restano aperte, e la pagina lo scrive; vuoto = non
+        # `chiuse` dice QUANTE (22/12): «una» e «gia_una» = le altre restano aperte, e la pagina lo scrive; vuoto = non
         # c'era una sessione nostra da chiudere; «errore» = la chiusura e' fallita e si riprova.
         return 200, {"ok": True, "revocata": revocata, "chiuse": chiuse, "_cookie": [("bv_bunker", "", 0)]}
 

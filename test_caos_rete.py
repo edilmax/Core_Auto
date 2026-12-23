@@ -420,6 +420,40 @@ async function __main(){
 """
 
 
+SCENARI_CORPO_FERMO = r"""
+async function __main(){
+  const server = require('http').createServer(function(q, r){
+    if(q.url === '/lento'){   // intestazioni e corpo lenti, ma ognuno dentro il tempo: la risposta e' buona
+      setTimeout(function(){ r.writeHead(200); r.write('{"a":'); setTimeout(function(){ r.end('1}'); }, 350); }, 350); return; }
+    r.writeHead(q.url === '/no' ? 403 : 200); r.write('{"a":');   // il resto non arriva mai
+  });
+  await new Promise(function(ok){ server.listen(0, '127.0.0.1', ok); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  FETCH = function(u, o){ return globalThis.fetch(u, o); };
+  window.__TEMPO_MAX_MS = 600;
+  const entro = function(p){ return Promise.race([p, new Promise(function(ok){ setTimeout(function(){ ok('ANCORA IN ATTESA'); }, 3000); })]); };
+  for(const come of ['json', 'text', 'blob']){
+    const r = await BV.fetchTempo(base + '/fermo');
+    check(come + ': le intestazioni arrivano (premessa)', r.status === 200, r.status);
+    const e = await entro(r[come]().then(function(){ return 'LETTO'; }, function(x){ return x; }));
+    check(come + ': corpo fermo -> si smette di aspettare, rete lenta', e && e.name === 'AbortError', e);
+  }
+  const g = await entro(BV.getJson(base + '/no'));
+  check('getJson: corpo fermo -> il codice del server resta', g && g._http === 403 && g.ok === false, JSON.stringify(g));
+  const p = await entro(BV.post(base + '/fermo', {}));
+  check('post: corpo fermo -> errore, mai un successo', p && p.data && !!p.data.errore, JSON.stringify(p));
+  const buona = await BV.getJson(base + '/lento');
+  check('risposta lenta ma viva: si legge tutta', buona.a === 1, JSON.stringify(buona));
+  // l'ingresso nel bunker: 200 e corpo fermo e' rete lenta, non «password errata»
+  FETCH = function(u, o){ return globalThis.fetch(base + '/fermo', o); };
+  document.getElementById('adminkey').value = 'chiave'; document.getElementById('bunkerpw').value = 'giusta';
+  await entro(sbloccaBunker());
+  const st = document.getElementById('bunkerStat').textContent;
+  check('ingresso bunker: corpo fermo -> rete lenta, non password errata', st === '❌ ' + fraseErrore('rete_lenta') && st !== '❌ ' + T('bk_ko'), st);
+}
+"""
+
+
 class TestGuardieStatiche(unittest.TestCase):
     """Guardie senza Node (valgono anche nell'immagine prod): i pattern anti-caos
     non possono sparire in una modifica futura senza far diventare rossa la suite."""
@@ -533,6 +567,12 @@ class TestCaosRete(unittest.TestCase):
         """VOCE 32 + 254 (4/11, la 254 PERDE SOLDI): Audit e Controversie in yen e in euro.
         13 check: se uno sparisce in silenzio il denominatore lo dice."""
         self._esegui('admin.html', SCENARI_ADMIN_VALUTA, 13)
+
+    def test_il_tempo_massimo_copre_anche_il_corpo_della_risposta(self):
+        """VOCE 300 (22/12): il server risponde 200 e il corpo si ferma a meta'. `BV.fetchTempo` fermava
+        l'orologio all'arrivo delle intestazioni e la pagina restava su «…» per sempre. Server e `fetch`
+        VERI di Node, non quelli finti."""
+        self._esegui('admin.html', SCENARI_CORPO_FERMO, 10)
 
 
 if __name__ == '__main__':
