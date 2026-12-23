@@ -1313,13 +1313,13 @@ EQUIVALENTI_DICHIARATI = {
                    "v = self._firma.decodifica(token)\n"
                    "if not isinstance(v, dict) or v.get(\"tipo\") != \"credito_fondatore\":\n"
                    "return 0, \"\"",
-                   "if not isinstance(token, str) or token.count(\".\") != 1:\nreturn None"],
-        "impronta": "5303e803add23bca14bd7ac1d3f09a6092c35875af4c90eeeb6e9e16e0f8aac4",
+                   "if not isinstance(token, str) or token.count(\".\") != 1 or not token.isascii():\nreturn None"],
+        "impronta": "211204fc63034701ca8f5165fb51e000816a713cd66adde7d079401997d345fa",
         "metodo": "traccia",
         "dominio": "qualunque oggetto Python possa arrivare come `token` "
                    "(`richiesta.get(\"credito_token\")`, cioe' JSON dell'ospite: nessun "
                    "tipo garantito). Si divide in quattro classi sui due predicati.",
-        "data": "2026-08-24",
+        "data": "2026-12-22",
         "prova":
         "DIMOSTRATO PER CASI, sulle quattro combinazioni di A = isinstance(token, str) e "
         "B = bool(token). Con A e B veri, o con tutti e due falsi, `and` e `or` danno lo "
@@ -1328,8 +1328,11 @@ EQUIVALENTI_DICHIARATI = {
         "(1) token == \"\" (stringa ma falsa) e (2) token non-stringa ma vero (123, [1], "
         "un oggetto). In tutte e due arriva a `v = self._firma.decodifica(token)`. E "
         "`FirmaQuote.decodifica` e' TOTALE (ancora 3): la sua prima riga e' "
-        "`if not isinstance(token, str) or token.count(\".\") != 1: return None` -- per un "
-        "non-stringa torna None, e per \"\" torna None perche' \"\".count(\".\") == 0 != 1. "
+        "`if not isinstance(token, str) or token.count(\".\") != 1 or not token.isascii(): "
+        "return None` -- per un non-stringa torna None, e per \"\" torna None perche' "
+        "\"\".count(\".\") == 0 != 1; la terza condizione (22/12) si guarda solo quando le "
+        "prime due sono false, quindi non riguarda queste due classi (e le due versioni, "
+        "ESEGUITE quel giorno su 2826 token di ogni genere, hanno dato 0 differenze). "
         "Quindi v is None, la riga dopo trova `not isinstance(v, dict)` vero e fa "
         "`return 0, \"\"`: ESATTAMENTE il valore di ritorno dell'originale. Nessuna "
         "eccezione, nessuno stato toccato in mezzo (decodifica non scrive niente), nessun "
