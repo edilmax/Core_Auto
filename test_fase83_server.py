@@ -646,15 +646,28 @@ class TestConcierge(unittest.TestCase):
         self.assertEqual(s2, 201)
         self.assertEqual(c2["stato"], "confermata")
 
-    def test_quote_confronto_ota(self):
+    def test_il_preventivo_non_inventa_un_prezzo_delle_ota(self):
+        """Nessuno legge il prezzo vero di quell'alloggio su un'altra piattaforma: un «la'
+        pagheresti X» calcolato con percentuali fisse e' un vantaggio di prezzo inventato."""
         s, c = self.r.gestisci("POST", "/api/concierge/quote", body=json.dumps(
             {"alloggio_id": "casa", "check_in": "2026-09-01", "check_out": "2026-09-02"}))
         self.assertEqual(s, 200)
-        co = c.get("confronto_ota")
-        self.assertIsNotNone(co)                                  # confronto presente
-        self.assertEqual(co["nostro_totale_cents"], c["prezzo_guest_cents"])
-        self.assertGreater(co["ota_totale_cents"], co["nostro_totale_cents"])
-        self.assertGreater(co["risparmio_guest_cents"], 0)
+        self.assertGreater(c["prezzo_guest_cents"], 0)            # premessa: il preventivo c'e'
+        inventate = [k for k in c if re.search(r"(^|_)ota(_|$)", k)]
+        self.assertEqual(inventate, [], "il preventivo porta un prezzo OTA che nessuno ha letto")
+
+    def test_la_pagina_non_promette_un_risparmio_sulle_ota(self):
+        """La stessa cosa dal lato di chi legge: la pagina dell'ospite e i suoi testi in tutte
+        le lingue."""
+        qui = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(qui, "deploy", "index.html"), encoding="utf-8") as h:
+            pagina = h.read()
+        self.assertIn("prezzo_guest_cents", pagina)
+        self.assertNotRegex(pagina, r"confronto_ota|ota_pre")
+        self.assertIn("it", fase83_server.ETICHETTE_UI["totale"])   # premessa: sono i testi veri
+        col_confronto = [(chiave, lingua) for chiave, lingue in fase83_server.ETICHETTE_UI.items()
+                         for lingua, testo in lingue.items() if "OTA" in testo]
+        self.assertEqual(col_confronto, [], "testi che promettono un confronto con le OTA")
 
     def test_json_invalido(self):
         s, c = self.r.gestisci("POST", "/api/concierge/quote", body="{rotto")

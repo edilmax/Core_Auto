@@ -1,44 +1,36 @@
-"""L'ESAME DELLA CASELLA «costa SEMPRE meno che sulle OTA, e l'host non puo' mentire sul prezzo» (Blocco 4).
+"""L'ESAME DELLA CASELLA DEI PREZZI CONTRO LE OTA (Blocco 4): nessun risparmio inventato, nessuna
+aggiunta al prezzo dell'host, e un controllo a campione che si accorge di chi da noi mette di piu'.
 
-    python collaudi/esame_parita.py                 misura cio' che il codice sa misurare e MOSTRA
+    python collaudi/esame_parita.py                 misura e MOSTRA
     python collaudi/esame_parita.py --scrivi        ...e SCRIVE nella scheda (un rosso, col suo motivo,
-                                                    finche' la casella resta NON MISURABILE)
+                                                    finche' manca un pezzo)
     python collaudi/esame_parita.py --casi N        casi generati per relazione (di serie 300)
-    python collaudi/esame_parita.py --con-guasto    storce il confronto (l'OTA costa MENO): deve
+    python collaudi/esame_parita.py --con-guasto    aggiunge un centesimo al prezzo dell'host: deve
                                                     gridare, e NON scrive mai
     python collaudi/esame_parita.py --autoprova     si vede gridare e tacere su moduli finti (D18 punto 2)
 
 ⛔ IL TESTO DELLA CASELLA NON SI RICOPIA: si legge da `collaudi/piano.py` (Blocco 4) cercando la
-   sottostringa stabile «costa SEMPRE meno»: una e una sola.
+   sottostringa stabile `MARCA`: una e una sola.
 
-⛔ IL RILIEVO, PRIMA DI TUTTO (D10, misurato il 2026-09-07 con `grep`): LA CASELLA NON E' MISURABILE
-   DAL CODICE, e questo esame lo DICHIARA invece di dare un verde.
-   1. «da noi costa SEMPRE meno che sulle OTA»: il solo «prezzo OTA» che il codice conosce e' quello
-      di `fase125_confronto_guest.confronta_guest`, che NON legge nessuna OTA: applica al NOSTRO prezzo
-      un markup fisso (15% host + 14% guest fee + 4% DCC, `PoliticaConfrontoGuest`). E' una STIMA, e
-      per costruzione da' sempre un totale OTA >= al nostro: la relazione «costa meno» non puo' essere
-      falsa e quindi non misura niente sul mondo. L'unico posto in cui un prezzo OTA VERO entra nel
-      sistema e' la segnalazione dell'ospite in `fase190_rate_parity.segnala` — e fase190 e' DORMIENTE:
-      `grep -n "rate_parity\\|fase190" fase81_bootstrap_casavip.py fase83_server.py main_casavip.py` -> 0
-      righe (nessuna rotta lo chiama, nessun ranking lo legge).
-   2. «l'host non puo' mentire sul prezzo»: l'host NON dichiara nessun prezzo OTA da nessuna parte (la
-      quota non ha un campo per questo), quindi non c'e' una bugia possibile da rilevare; la clausola
-      contrattuale di parita' che fase190 presuppone NON sta nel contratto host:
-      `grep -i parit fase163_accettazioni.py deploy/*.html` -> 0 righe.
-   La memoria del progetto lo diceva gia' («il confronto e' acceso ma e' una stima; la leva vera e'
-   il contratto»): qui diventa una misura, con la guardia che la tiene ferma.
+⛔ LA CASELLA E' STATA RISCRITTA IL 23/12/2026. Prima prometteva «SEMPRE meno che sulle OTA»: questo
+   esame la dichiarava NON MISURABILE dal 2026-09-07, perche' il solo «prezzo OTA» del codice era la
+   stima a percentuali fisse di `fase125`, mostrata a ogni ospite come un risparmio. Quel giorno la
+   frase e' stata tolta dal sito e `fase125` e' rimasto senza chiamanti.
 
-COSA QUESTO ESAME MISURA LO STESSO (quello che il codice sa fare, con Hypothesis; denominatore = casi):
-  P1  il confronto mostrato all'ospite (fase125) non e' mai a NOSTRO sfavore e non nasconde una fee:
-      `nostro_totale == netto` (0% ospite), `ota_totale >= nostro_totale`, `risparmio = ota - nostro`,
-      `0 <= risparmio_bps < 10000`, e con valuta diversa l'OTA costa di piu', mai di meno;
+COSA MISURA (con Hypothesis; denominatore = casi):
+  P1  il preventivo VERO (`fase59.quota`, lo stesso motore di `esame_prezzi`) non chiede mai all'ospite
+      piu' del prezzo dell'host: senza sconti e' notte x notti esatto, con gli sconti e' di meno, e il
+      totale e' quel prezzo piu' la tassa di soggiorno, senza altre voci;
   P2  `fase190.e_violazione` e' giusta ai confini: nostro <= OTA*(1+2%) -> nessuna violazione, un
       centesimo sopra -> violazione; ingressi non validi -> mai violazione;
   P3  il gestore fase190 (in memoria): una segnalazione con OTA piu' basso oltre tolleranza nasce
       «aperto», una infondata nasce «respinto»; l'annuncio con una violazione verificata perde il badge
       e la penalita' scatta, chi non ne ha prende il bonus; il punteggio non scende mai sotto 0;
-  P4  la MISURABILITA': fase190 e' cablato in produzione? il contratto host nomina la parita'? la quota
-      porta un prezzo OTA osservato? Tre NO oggi -> la casella resta ROSSA con motivo «NON MISURABILE».
+  P4  due fatti letti dai file: il sito non calcola ne' mostra un prezzo OTA stimato, e il contratto
+      dell'host non impone la parita' (sarebbe nulla: L. 124/2017 art. 1 c. 166);
+  P5  il controllo a campione del pannello admin (sceglie annunci e date, confronta col prezzo che una
+      persona ha visto, avvisa, e un annuncio mai controllato non risulta a posto). ⛔ NON C'E' ANCORA:
+      finche' nessuno scrive la relazione P5 la casella resta ROSSA col motivo «NON ESEGUITA».
 
 ⛔ D18: precondizioni; --autoprova su moduli finti (sani e storti); NON_GUARDA; --con-guasto non scrive;
    guardia `TestLEsameDellaParitaNonPuoBARARE` in test_pipeline_ci.py.
@@ -64,28 +56,30 @@ import scheda  # noqa: E402
 from piano import BLOCCHI  # noqa: E402
 
 BLOCCO = 4
-MARCA = "costa SEMPRE meno"
+MARCA = "prezzo visto davvero"
 COMANDO = "python collaudi/esame_parita.py --scrivi"
 CASI_DI_SERIE = 300
-FILE_CABLAGGIO = ("fase81_bootstrap_casavip.py", "fase83_server.py", "main_casavip.py")
+FILE_DEL_SITO = ("fase83_server.py", "deploy/index.html", "deploy/commissioni.html")
 FILE_CONTRATTO = ("fase163_accettazioni.py",)
+RELAZIONI_RICHIESTE = ("P1", "P2", "P3", "P5")
 
 NON_GUARDA = (
-    "il prezzo VERO sulle OTA: nessun modulo lo legge (fase125 lo stima con percentuali fisse), quindi "
-    "questo esame non puo' dire se da noi costa meno DAVVERO; puo' solo dire che il confronto mostrato "
-    "non mente contro di noi e che la macchina che raccoglierebbe i prezzi veri (fase190) e' dormiente",
-    "il ranking: `punteggio_visibilita` e' un segnale puro che nessun motore di ricerca legge oggi "
-    "(fase173 non lo importa)",
-    "le percentuali di fase125 (15%, 14%, 4%): sono ipotesi sul mercato scritte nel codice, non misure; "
-    "qui si prova l'aritmetica, non la loro verita'",
-    "le pagine pubbliche che promettono «meno che su Booking»: le confronta audit_millimetrico/occhio_del_fondatore",
+    "il prezzo VERO sulle OTA: nessun modulo lo legge, quindi questo esame non dice se da noi costa meno; "
+    "a parita' di prezzo dell'host, per l'ospite costa UGUALE",
+    "«paga in struttura»: li' l'ospite paga anche la quota di servizio a notte, mostrata nel preventivo "
+    "(la guardano le prove di fase188 e la schermata di riferimento)",
+    "la tassa di soggiorno: in P1 vale zero, i suoi conti li fa `esame_prezzi.py`",
+    "il ranking: `punteggio_visibilita` e' un segnale puro che nessun motore di ricerca legge oggi, e "
+    "penalizzare chi non fa la parita' sarebbe un obbligo indiretto (Reg. UE 2022/720 art. 5)",
+    "le frasi pubbliche scritte con altre parole («conviene», «meno caro»): qui si cercano i nomi del "
+    "vecchio confronto; i testi li guardano test_fase83_server e audit_millimetrico",
 )
 
 
 # --------------------------------------------------------------------------------------
 # 1. LE RELAZIONI (pure: ricevono i moduli, rendono [(nome, casi, contro_esempi)])
 # --------------------------------------------------------------------------------------
-def relazioni(confronta, e_violazione, punteggio, crea_gestore, *, casi=CASI_DI_SERIE, seme=0):
+def relazioni(quota, e_violazione, punteggio, crea_gestore, *, casi=CASI_DI_SERIE, seme=0):
     from hypothesis import given, settings, strategies as st, HealthCheck, seed
     S = settings(max_examples=casi, deadline=None, database=None, suppress_health_check=list(HealthCheck))
     N = st.integers(min_value=1, max_value=50_000_000)
@@ -106,24 +100,20 @@ def relazioni(confronta, e_violazione, punteggio, crea_gestore, *, casi=CASI_DI_
             pass
         esiti.append((nome, contati["n"], contro[:3]))
 
-    def p1(netto, estera):
-        c = confronta(netto, valuta_diversa=estera)
-        if c["nostro_totale_cents"] != netto:
-            return "nostro_totale %d != netto %d: c'e' una fee nascosta all'ospite" % (c["nostro_totale_cents"], netto)
-        if c["ota_totale_cents"] < c["nostro_totale_cents"]:
-            return "il confronto dice che l'OTA costa MENO: %d < %d" % (c["ota_totale_cents"], c["nostro_totale_cents"])
-        if c["risparmio_guest_cents"] != c["ota_totale_cents"] - c["nostro_totale_cents"]:
-            return "risparmio %d != ota - nostro %d" % (c["risparmio_guest_cents"],
-                                                        c["ota_totale_cents"] - c["nostro_totale_cents"])
-        if not (0 <= c["risparmio_bps"] < 10000):
-            return "risparmio_bps fuori banda: %d" % c["risparmio_bps"]
-        if estera:
-            e = confronta(netto, valuta_diversa=False)
-            if c["ota_totale_cents"] < e["ota_totale_cents"]:
-                return "con valuta diversa l'OTA costa MENO (%d < %d)" % (c["ota_totale_cents"], e["ota_totale_cents"])
+    def p1(notte, notti, sconto, nr):
+        c = quota(notte, notti=notti, sconto_settimana_bps=sconto, sconto_mese_bps=sconto, non_rimborsabile=nr)
+        pieno, chiesto = notte * notti, c["prezzo_guest_cents"]
+        if chiesto > pieno:
+            return "si chiede %d all'ospite, l'host ha messo %d" % (chiesto, pieno)
+        if not sconto and not nr and chiesto != pieno:
+            return "senza sconti si chiede %d e non %d" % (chiesto, pieno)
+        if c["totale_cents"] != chiesto + c["tassa_soggiorno_cents"]:
+            return "nel totale %d c'e' una voce oltre al prezzo %d e alla tassa %d" % (
+                c["totale_cents"], chiesto, c["tassa_soggiorno_cents"])
         return ""
-    p1.strategie = dict(netto=N, estera=st.booleans())
-    corri("P1 il confronto mostrato all'ospite non mente contro di noi", p1)
+    p1.strategie = dict(notte=st.integers(min_value=100, max_value=300_000), notti=st.integers(min_value=1, max_value=40),
+                        sconto=st.sampled_from([0, 0, 500, 2000]), nr=st.booleans())
+    corri("P1 chi paga online paga il prezzo dell'host e la tassa, niente altro", p1)
 
     def p2(ota, delta):
         soglia = ota + ota * 200 // 10000
@@ -172,45 +162,43 @@ def relazioni(confronta, e_violazione, punteggio, crea_gestore, *, casi=CASI_DI_
 
 
 def misurabilita(radice=RADICE):
-    """P4: i tre fatti che renderebbero la casella misurabile, letti dai file (con `grep`, non a memoria)."""
-    def conta(files, pattern):
-        n = 0
+    """P4: i due fatti letti dai file. Un file che non si legge vale NO: zero trovati in un file mai
+    aperto non e' «non c'e'» (sbaglio S1)."""
+    def fatto(nome, files, pattern):
+        trovati = 0
         for f in files:
             try:
-                with io.open(os.path.join(radice, f), encoding="utf-8", errors="replace") as h:
-                    n += len(re.findall(pattern, h.read(), flags=re.IGNORECASE))
-            except OSError:
-                pass
-        return n
-    cablato = conta(FILE_CABLAGGIO, r"rate_parity|fase190")
-    clausola = conta(FILE_CONTRATTO, r"parit[aà]")
-    try:
-        with io.open(os.path.join(radice, "fase59_concierge.py"), encoding="utf-8", errors="replace") as h:
-            quota_ota = len(re.findall(r"ota_prezzo|prezzo_ota", h.read()))
-    except OSError:
-        quota_ota = 0
-    return [("fase190 (segnalazioni di prezzo piu' basso) e' cablato in produzione", cablato > 0,
-             "%d riferimenti in %s" % (cablato, ", ".join(FILE_CABLAGGIO))),
-            ("il contratto host nomina la parita' tariffaria", clausola > 0,
-             "%d occorrenze di «parita'» in %s" % (clausola, ", ".join(FILE_CONTRATTO))),
-            ("la quota porta un prezzo OTA osservato o dichiarato (non stimato)", quota_ota > 0,
-             "%d campi ota_prezzo/prezzo_ota in fase59_concierge.py" % quota_ota)]
+                with io.open(os.path.join(radice, f), encoding="utf-8") as h:
+                    testo = h.read()
+            except (OSError, UnicodeDecodeError) as e:
+                return nome, False, "non letto: %s (%s)" % (f, type(e).__name__)
+            if not testo.strip():
+                return nome, False, "vuoto: %s" % f
+            trovati += len(re.findall(pattern, testo, flags=re.IGNORECASE))
+        return nome, trovati == 0, "%d occorrenze in %s" % (trovati, ", ".join(files))
+    return [fatto("il sito non calcola ne' mostra un prezzo OTA stimato", FILE_DEL_SITO,
+                  r"confronta_guest|confronto_ota|ota_pre\b|€\s?1\d\d\s?[–〜~-]\s?1\d\d"),
+            fatto("il contratto dell'host non impone la parita' (sarebbe nulla)", FILE_CONTRATTO,
+                  r"parit[aà]\b")]
 
 
 def giudica(esiti, misure):
-    """(verde, passi, motivi, denominatore). La casella e' verde SOLO se le relazioni reggono E la
-    misurabilita' c'e': con tre NO su tre e' ROSSA per «NON MISURABILE», non per un guasto."""
+    """(verde, passi, motivi, denominatore). Verde SOLO se ogni relazione richiesta e' stata ESEGUITA e
+    regge, e i fatti sono SI': una relazione che manca e' NON ESEGUITA, non un successo (S7)."""
     passi, den = [], 0
     for nome, n, contro in esiti:
         den += n
         passi.append((nome + " (%d casi)" % n, n > 0 and not contro,
                       ("; ".join(contro)[:300]) if contro else ("" if n > 0 else "ZERO casi")))
+    for r in RELAZIONI_RICHIESTE:
+        if r not in [nome.split(" ")[0] for nome, _n, _c in esiti]:
+            passi.append((r + " NON ESEGUITA", False, "il controllo a campione nel pannello admin non c'e' ancora"
+                          if r == "P5" else "la relazione manca dall'esame"))
+    if not misure:
+        passi.append(("P4 NON ESEGUITA", False, "nessun fatto letto"))
     for nome, ok, dett in misure:
         passi.append(("P4 " + nome, ok, dett))
     motivi = ["%s (%s)" % (n_, d) if d else n_ for n_, ok, d in passi if not ok]
-    if any(not ok for n_, ok, _d in passi if n_.startswith("P4")):
-        motivi.append("NON MISURABILE: il codice non conosce nessun prezzo OTA vero e l'host non ne dichiara "
-                      "uno; fase125 e' una stima a percentuali fisse")
     return not motivi, passi, motivi, den
 
 
@@ -224,7 +212,7 @@ def condizione():
 
 
 def moduli_veri():
-    from fase125_confronto_guest import confronta_guest
+    from esame_prezzi import motore_vero
     from fase190_rate_parity import (GestoreRateParity, _ConnCondivisa, e_violazione,
                                      punteggio_visibilita)
 
@@ -236,7 +224,7 @@ def moduli_veri():
         # non lo usa (fase190:183-185). Qui si usa l'involucro del modulo, direttamente.
         con = sqlite3.connect(":memory:", check_same_thread=False)
         return GestoreRateParity(lambda: _ConnCondivisa(con))
-    return confronta_guest, e_violazione, punteggio_visibilita, gestore_in_memoria
+    return motore_vero, e_violazione, punteggio_visibilita, gestore_in_memoria
 
 
 def precondizioni():
@@ -252,12 +240,12 @@ def precondizioni():
         fuori.append(("il blocco ha un'impronta", False, str(e)))
     try:
         c, v, p, g = moduli_veri()
-        r = c(10000)
-        fuori.append(("fase125 e fase190 si importano e rispondono", isinstance(r, dict) and "ota_totale_cents" in r,
-                      "confronta_guest(10000) -> ota %s, nostro %s" % (r.get("ota_totale_cents"), r.get("nostro_totale_cents"))))
+        r = c(10000, notti=3)
+        fuori.append(("il preventivo vero e fase190 rispondono", r.get("prezzo_guest_cents") == 30000,
+                      "3 notti da 10000 -> %s" % r.get("prezzo_guest_cents")))
         g().segnala(alloggio_slug="x", ota_nome="o", ota_prezzo_cents=1, nostro_prezzo_cents=1)
     except Exception as e:
-        fuori.append(("fase125 e fase190 si importano e rispondono", False, "%s: %s" % (type(e).__name__, e)))
+        fuori.append(("il preventivo vero e fase190 rispondono", False, "%s: %s" % (type(e).__name__, e)))
     try:
         import hypothesis  # noqa: F401
         fuori.append(("hypothesis e' installata", True, hypothesis.__version__))
@@ -270,19 +258,13 @@ def precondizioni():
 # 2. L'AUTOPROVA (D18 punto 2): moduli finti, sani e storti
 # --------------------------------------------------------------------------------------
 def moduli_finti(guasto=None):
-    def confronta(netto, *, valuta_diversa=False):
-        ota = netto + netto * 1500 // 10000
-        ota += ota * 1400 // 10000
-        if valuta_diversa:
-            ota += ota * 400 // 10000
-        nostro = netto
-        if guasto == "fee_nascosta":
-            nostro = netto + 1
-        if guasto == "ota_costa_meno":
-            ota = netto - 1 if netto > 1 else 0
-        risp = max(0, ota - nostro)
-        return {"ota_totale_cents": ota, "nostro_totale_cents": nostro, "risparmio_guest_cents": risp,
-                "risparmio_bps": risp * 10000 // ota if ota else 0}
+    def quota(notte, *, notti, sconto_settimana_bps=0, sconto_mese_bps=0, non_rimborsabile=False):
+        prezzo = notte * notti
+        prezzo -= prezzo * (sconto_settimana_bps if notti >= 7 else 0) // 10000
+        if guasto == "prezzo_gonfiato":
+            prezzo = notte * notti + 1
+        return {"prezzo_guest_cents": prezzo, "tassa_soggiorno_cents": 0,
+                "totale_cents": prezzo + (1 if guasto == "voce_in_piu" else 0)}
 
     def e_viol(n, o, *, tolleranza_bps=200):
         try:
@@ -325,22 +307,24 @@ def moduli_finti(guasto=None):
             ve = sum(1 for x in self.r if x["stato"] == "verificato")
             return {"violazioni_aperte": ap, "violazioni_verificate": ve,
                     "badge_vip": ap == 0 and ve == 0, "penalita": ve > 0}
-    return confronta, e_viol, punteggio, _G
+    return quota, e_viol, punteggio, _G
 
 
 def autoprova():
-    misure_si = [("a", True, ""), ("b", True, ""), ("c", True, "")]
-    misure_no = [("a", False, "0"), ("b", False, "0"), ("c", False, "0")]
-    casi = (("moduli finti SANI + misurabilita' SI'", None, misure_si, set()),
-            ("moduli finti SANI + misurabilita' NO (tre NO)", None, misure_no, {"P4", "NON"}),
-            ("una fee nascosta all'ospite", "fee_nascosta", misure_si, {"P1"}),
-            ("il confronto dice che l'OTA costa meno", "ota_costa_meno", misure_si, {"P1"}),
-            ("la violazione scatta gia' sul confine (>=)", "confine_sbagliato", misure_si, {"P2"}),
-            ("la violazione verificata non penalizza", "niente_penalita", misure_si, {"P3"}))
+    si = [("a", True, ""), ("b", True, "")]
+    pannello = [("P5 finto", 1, [])]
+    casi = (("tutto sano, col controllo a campione", None, si, pannello, set()),
+            ("manca il controllo a campione (com'e' oggi)", None, si, [], {"P5"}),
+            ("il sito mostra ancora un prezzo OTA stimato", None, [("a", False, "1"), ("b", True, "")], pannello, {"P4"}),
+            ("nessun fatto letto dai file", None, [], pannello, {"P4"}),
+            ("un centesimo sopra il prezzo dell'host", "prezzo_gonfiato", si, pannello, {"P1"}),
+            ("una voce in piu' nel totale", "voce_in_piu", si, pannello, {"P1"}),
+            ("la violazione scatta gia' sul confine (>=)", "confine_sbagliato", si, pannello, {"P2"}),
+            ("la violazione verificata non penalizza", "niente_penalita", si, pannello, {"P3"}))
     righe, riuscita = [], True
-    for nome, guasto, misure, rosse_attese in casi:
+    for nome, guasto, misure, in_piu, rosse_attese in casi:
         c, v, p, g = moduli_finti(guasto)
-        verde, passi, motivi, den = giudica(relazioni(c, v, p, g, casi=40, seme=1), misure)
+        verde, passi, motivi, den = giudica(relazioni(c, v, p, g, casi=40, seme=1) + in_piu, misure)
         rosse = set(m.split(" ")[0] for m in motivi)
         ok = (rosse == rosse_attese)
         riuscita = riuscita and ok
@@ -355,7 +339,7 @@ def main(argv=None):
     os.chdir(RADICE)
     casi = int(argv[argv.index("--casi") + 1]) if "--casi" in argv else CASI_DI_SERIE
     print("=" * 86)
-    print("🧾 ESAME DEL BLOCCO 4 — casella «%s ...» (fase125 + fase190, %d casi per relazione)" % (MARCA, casi))
+    print("🧾 ESAME DEL BLOCCO 4 — casella «... %s ...» (preventivo vero + fase190, %d casi per relazione)" % (MARCA, casi))
     print("=" * 86)
     if "--autoprova" in argv:
         print("🔁 AUTOPROVA — l'esame si vede gridare e tacere su moduli finti (D18 punto 2)")
@@ -377,12 +361,13 @@ def main(argv=None):
         return 2
     c, v, p, g = moduli_veri()
     if "--con-guasto" in argv:
-        print("⚠️  PASSATA COL GUASTO DENTRO: il confronto dice che l'OTA costa un centesimo MENO di noi")
+        print("⚠️  PASSATA COL GUASTO DENTRO: all'ospite si chiede un centesimo piu' del prezzo dell'host")
         vero = c
 
-        def c(netto, **kw):
-            r = dict(vero(netto, **kw))
-            r["ota_totale_cents"] = r["nostro_totale_cents"] - 1
+        def c(notte, **kw):
+            r = dict(vero(notte, **kw))
+            r["prezzo_guest_cents"] += 1
+            r["totale_cents"] += 1
             return r
     esiti = relazioni(c, v, p, g, casi=casi)
     verde, passi, motivi, den = giudica(esiti, misurabilita())

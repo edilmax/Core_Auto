@@ -311,6 +311,18 @@ class TestIlDeskDellaHome(unittest.TestCase):
         self.assertIn("0%", str(c.get("risposta")),
                       "manca lo 0%% dell'ospite: %r" % (c,))
 
+    def test_il_desk_non_si_dice_il_piu_basso_del_mercato(self):
+        """Un primato su tutto il mercato non l'ha mai misurato nessuno: non si promette."""
+        for lingua, testo, premessa, primato in (
+                ("it", "chi siete? cosa e' Bookin VIP?", "commissioni", "del mercato"),
+                ("en", "who are you? what is Bookin VIP?", "commission", "in the market")):
+            with self.subTest(lingua=lingua):
+                s, c = self.g("POST", "/api/chatbot", {"testo": testo, "lang": lingua})
+                self.assertEqual((200, "chisiamo"), (s, c.get("intento")), c)
+                risposta = str(c.get("risposta"))
+                self.assertIn(premessa, risposta)
+                self.assertNotIn(primato, risposta)
+
     def test_il_desk_spiega_come_funziona(self):
         s, c = self.g("POST", "/api/chatbot",
                       {"testo": "come funziona? come pago?", "lang": "it"})

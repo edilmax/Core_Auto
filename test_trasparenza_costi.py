@@ -233,8 +233,10 @@ class TestNessunaCifraOrfana(unittest.TestCase):
 
     def test_pagine_utente_solo_cifre_del_motore(self):
         bps = _psp_bps_default()
+        # la tariffa tecnica degli annunci NON in euro e' una cifra del motore come le altre
+        estera = int(re.search(r'PAGAMENTO_BPS_ESTERA", "(\d+)"', _leggi("main_casavip.py")).group(1))
         ammesse = {0, BPS_DIRETTO // 100, LANCIO_BPS_FASE1 // 100,
-                   LANCIO_BPS_REGIME // 100, bps // 100, 100}
+                   LANCIO_BPS_REGIME // 100, bps // 100, estera // 100, 100}
         anomalie = []
         for nome in sorted(os.listdir(os.path.join(BASE, "deploy"))):
             if not nome.endswith(".html"):
@@ -754,6 +756,66 @@ class TestNessunaPromessaDiMargineZero(unittest.TestCase):
             "(ammesse dal codice: %s). Un host reclutato con una cifra e addebitato con "
             "un'altra la scopre dopo aver firmato. Casi: %s"
             % (sorted(ammesse), "; ".join(sbagliate)))
+
+
+class TestLEsempioDelleCommissioniDiceINumeriDelMotore(unittest.TestCase):
+    """L'esempio «ospite 100, l'host incassa X» di commissioni.html, nel testo scritto nella
+    pagina E nelle otto lingue che il browser ci mette sopra. Trovato il 23/12/2026: il testo
+    della pagina era giusto, le otto traduzioni no, e il visitatore legge quelle."""
+
+    def _testi(self, chiave="sim_p"):
+        pagina = _leggi("deploy/commissioni.html")
+        return (re.findall(r'data-i18n="%s">([^<]*)<' % chiave, pagina)
+                + re.findall(r'\b%s:"([^"]*)"' % chiave, pagina))
+
+    def test_chi_dice_la_commissione_dice_anche_la_tariffa_tecnica(self):
+        """«Paghi solo 5%, copre i costi di pagamento» era falso: la tariffa tecnica si aggiunge."""
+        for chiave in ("hero_p", "cta_p", "sim_p"):
+            testi = self._testi(chiave)
+            self.assertEqual(len(testi), 9, chiave)
+            for testo in testi:
+                with self.subTest(chiave, testo=testo[:40]):
+                    self.assertRegex(testo, r"5%\s?[+＋]\s?€?\s?0[.,]25")
+
+    def test_nessuna_lingua_promette_di_stare_sempre_sotto_gli_altri(self):
+        """Nessuno l'ha misurato, e la tabella della stessa pagina porta un portale piu' basso."""
+        sempre_sotto = re.compile(r"sotto (?:il mercato|i colossi)|below (?:the )?(?:market|giants)|"
+                                  r"debajo de(?:l mercado| los gigantes)|sous (?:le marché|les géants)|"
+                                  r"unter (?:Markt|den (?:Riesen|Großen))|abaixo d(?:o mercado|os gigantes)|市場より|大手より|低于", re.I)
+        for chiave in ("cta_p", "cta_note"):
+            testi = self._testi(chiave)
+            self.assertEqual(len(testi), 9, chiave)
+            for testo in testi:
+                with self.subTest(chiave, testo=testo[:40]):
+                    self.assertNotRegex(testo, sempre_sotto)
+
+    def _host_incassa(self, commissione_bps):
+        main = _leggi("main_casavip.py")
+        bps, fisso = (int(re.search(nome + r'", "(\d+)"', main).group(1))
+                      for nome in ("PAGAMENTO_BPS", "PAGAMENTO_FISSO_CENTS"))
+        cents = 10000 - commissione_bps - bps - fisso
+        return "%d[.,]%02d" % divmod(cents, 100)
+
+    def test_in_ogni_lingua_l_host_incassa_quello_che_dice_il_motore(self):
+        testi = self._testi()
+        self.assertEqual(len(testi), 9, "un testo nella pagina e otto lingue")
+        for testo in testi:
+            with self.subTest(testo[:40]):
+                self.assertRegex(testo, self._host_incassa(LANCIO_BPS_REGIME))
+                self.assertRegex(testo, self._host_incassa(BPS_DIRETTO))
+
+    def test_nella_tabella_il_nostro_totale_conta_anche_la_tariffa_tecnica(self):
+        """Gli altri portali hanno nel totale anche i pagamenti: il nostro deve contarli."""
+        riga = [r for r in _leggi("deploy/commissioni.html").splitlines() if 'data-i18n="us_host"' in r]
+        self.assertEqual(len(riga), 1)
+        self.assertIn("<td>10–15% + 0,25 €</td>", riga[0])
+
+    def test_nessuna_lingua_inventa_quanto_paga_l_ospite_sulle_ota(self):
+        testi = self._testi()
+        self.assertEqual(len(testi), 9)
+        for testo in testi:
+            with self.subTest(testo[:40]):
+                self.assertNotRegex(testo, r"€\s?1\d\d\s?[–〜~-]\s?1\d\d")
 
 
 if __name__ == "__main__":

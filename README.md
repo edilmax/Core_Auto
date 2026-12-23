@@ -40,7 +40,7 @@ Nessuna chat lo dimentica.
 
 Marketplace **globale** di alloggi. L'ospite cerca, prenota e paga con carta e riceve un
 voucher; l'host pubblica, riceve le prenotazioni e incassa in automatico. Il vantaggio
-competitivo è il **take-rate più basso del mercato**, reso possibile dall'automazione totale.
+competitivo è un **take-rate basso**, reso possibile dall'automazione totale.
 
 - **Dominio**: `bookinvip.com` · **Server**: VPS Hostinger `76.13.44.167`
 - **Repository**: `edilmax/Core_Auto`, branch `master`

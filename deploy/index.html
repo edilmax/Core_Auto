@@ -730,8 +730,6 @@ async function apri(slug){
       if(q.tassa_soggiorno_cents>0) righe += `<div class="riga-prezzo"><span>${t('tassa')}</span><span>${money(q.tassa_soggiorno_cents,V)}</span></div>`;
       righe += `<div class="riga-prezzo tot"><span>${t('totale')}</span><span>${money(q.totale_cents||q.prezzo_guest_cents,V)} ${V||''}</span></div>`;
       if(q.totale_indicativo_cents>0 && q.valuta_indicativa) righe += `<div style="font-size:.78rem;color:var(--testo-tenue);margin-top:.2rem">≈ ${money(q.totale_indicativo_cents,q.valuta_indicativa)} (${t('indicativo')})</div>`;
-      if(q.confronto_ota && q.confronto_ota.risparmio_guest_cents>0){ const co=q.confronto_ota;
-        righe += `<div style="margin-top:.5rem;padding:.5rem .7rem;background:var(--verde-bg);border-radius:.6rem;font-size:.85rem;color:var(--brand-chiaro)">${t('ota_pre')}<b>${money(co.ota_totale_cents,V)}</b> · <b>${t('risparmi')} ${money(co.risparmio_guest_cents,V)}</b> (-${(co.risparmio_bps/100).toFixed(0)}%)</div>`; }
       // PAGA IN STRUTTURA (fase188): solo se l'host lo accetta. Si mostrano ENTRAMBI i prezzi
       // (online pulito / in struttura +fee) e il BOX TRASPARENZA con lo scudo legale: online
       // = protetto da noi; il saldo pagato di persona NON passa da noi -> non rimborsabile.
