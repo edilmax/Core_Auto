@@ -1085,24 +1085,24 @@
  "b594067f6dce": {
   "blocco": 3,
   "comando": "python collaudi/esame_avvisi_immagini.py --scrivi",
-  "commit": "2cead4e",
+  "commit": "256efac",
   "condizione": "ogni immagine presa da fuori che il server esegue (oggi nginx) non sta in nessuna fascia «Vulnerable» degli avvisi ufficiali del suo progetto, letti OGNI GIORNO da una macchina: un avviso nuovo e' rosso lo stesso giorno, non quando Dependabot propone",
   "denominatore": 2,
   "esito": true,
-  "impronta": "f78974c4a9e8",
+  "impronta": "601909a34fdf",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "9aa3eb2f9c17",
+   "fase180_bunker": "e1a14a879074",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-22T20:14:45"
+  "quando": "2026-12-23T12:44:43"
  },
  "bf93b1c1b0ce": {
   "blocco": 7,
@@ -1518,24 +1518,24 @@
  "eec63adbaf5b": {
   "blocco": 3,
   "comando": "python collaudi/esame_accessi.py --casella scrive --scrivi",
-  "commit": "2cead4e",
+  "commit": "256efac",
   "condizione": "nessuna rotta pubblica SCRIVE senza identita': l'elenco delle rotte che scrivono viene letto dal codice, e ognuna senza credenziali risponde 401/403/422, mai 200",
   "denominatore": 64,
   "esito": true,
-  "impronta": "f78974c4a9e8",
+  "impronta": "601909a34fdf",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "9aa3eb2f9c17",
+   "fase180_bunker": "e1a14a879074",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-22T20:10:55"
+  "quando": "2026-12-23T12:43:51"
  },
  "f10f35b6a7b3": {
   "blocco": 2,
@@ -1603,23 +1603,23 @@
  "fb42414c3b6b": {
   "blocco": 3,
   "comando": "python collaudi/esame_percorso_ruoli.py --casella giro --scrivi",
-  "commit": "2cead4e",
+  "commit": "256efac",
   "condizione": "l'admin e il super admin portano a termine il loro giro INTERO, non solo l'accesso: l'admin legge le prenotazioni, risolve una controversia, rimborsa il dovuto e rilegge i conti; il super admin crea un admin, cambia uno scaglione e rilegge gli invarianti. Ogni anello lascia una traccia, e il verde misura la DIFFERENZA fra prima e dopo, mai la presenza di una pagina che mostra sempre qualcosa",
   "denominatore": 12,
   "esito": true,
-  "impronta": "f78974c4a9e8",
+  "impronta": "601909a34fdf",
   "impronte_moduli": {
    "fase105_identity_gate": "a3ab7f1e6819",
    "fase127_checkin_digitale": "c8afe04f623b",
    "fase143_kyc_host": "6219556b0088",
    "fase179_rate_limit": "d676ae5e7797",
-   "fase180_bunker": "9aa3eb2f9c17",
+   "fase180_bunker": "e1a14a879074",
    "fase192_admin_accounts": "371025ffd0e2",
    "fase64_smartpass": "62f32d2a9183",
    "fase73_firma_agile": "16cd09e0ed5d",
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-22T20:15:05"
+  "quando": "2026-12-23T12:43:49"
  }
 }

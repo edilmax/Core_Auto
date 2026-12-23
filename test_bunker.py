@@ -312,8 +312,8 @@ class TestBunkerEndpoint(unittest.TestCase):
         self.assertEqual((logging.getLevelName(r.levelno), "chiuse=una" in r.getMessage()), ("CRITICAL", True),
                          "una sessione VIVA chiusa da un ALTRO indirizzo non e' un allarme: %r" % r.getMessage())
         r = esci(rubata, "198.51.100.7")
-        self.assertEqual((logging.getLevelName(r.levelno), "chiuse=gia_chiusa" in r.getMessage()), ("WARNING", True),
-                         "un token gia' chiuso: %r" % r.getMessage())
+        self.assertEqual((logging.getLevelName(r.levelno), "chiuse=gia_una" in r.getMessage()), ("WARNING", True),
+                         "un token gia' chiuso, con un'altra sessione ancora aperta (voce 296): %r" % r.getMessage())
         r = esci(mia, "203.0.113.1")
         self.assertEqual((logging.getLevelName(r.levelno), "chiuse=tutte" in r.getMessage()), ("WARNING", True),
                          "un «Esci» normale, dal suo indirizzo: %r" % r.getMessage())

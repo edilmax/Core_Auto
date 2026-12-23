@@ -255,7 +255,17 @@ let SESS='', EXP=0;
 const $=id=>document.getElementById(id);
 function attivo(){ return !!SESS && Date.now()<EXP; }
 function hdr(){ return {'X-Admin-Key':$('ak').value,'X-Bunker-Session':SESS}; }
-async function jget(u){ const r=await fetch(u,{headers:hdr()}); let d=null; try{d=await r.json();}catch(_){console.warn("bunker",_);}; return {status:r.status,d}; }
+// Ogni richiesta della sala passa di qui. Con 403 la sessione mandata non vale piu': si torna all'ingresso, e quella che
+// la pagina butta si chiude anche sul server, dove con la rete cambiata e' ancora viva (voce 296). Un rifiuto arrivato
+// tardi, quando si e' gia' usciti o rientrati, non tocca la sessione nuova
+async function chiedi(u,o){ const r=await fetch(u,o); if(r.status===403) cade(o.headers); return r; }
+async function cade(h){
+  if(!SESS || SESS!==h['X-Bunker-Session']) return;
+  esci(); USCITA={h,op:''};
+  const st=$('loginStat'), no='❌ '+T.js_cmd_chiuso, via=riprovaUscita(true); st.textContent=no;
+  if(!await via) st.textContent=no+' '+st.textContent;
+}
+async function jget(u){ const r=await chiedi(u,{headers:hdr()}); let d=null; try{d=await r.json();}catch(_){console.warn("bunker",_);}; return {status:r.status,d}; }
 
 async function entra(){
   // un «Esci» rimasto a meta': prima si chiude sul server la sessione vecchia, poi si rientra. Rientrando e basta, il
@@ -288,7 +298,7 @@ async function aggiorna(){
   $('sess').textContent='🔓 '+T.js_sess_attiva+' ('+Math.max(0,Math.round((EXP-Date.now())/60000))+' '+T.js_min+')';
   // integrità + diagnosi
   const ig=await jget('/api/bunker/integrita');
-  if(ig.status===403){ esci(); return; }
+  if(ig.status===403) return;
   const cat=(ig.d&&ig.d.catena)||{};
   let ch='';
   if(cat.ok===true) ch=pill('ok',T.js_catena_integra)+' <span class="hint">'+(cat.righe||0)+' '+T.js_mov_verificati+'</span>';
@@ -344,8 +354,9 @@ async function riprovaUscita(rientra){   // true da entra(): a uscita riuscita s
   let err;
   $('loginCard').inert=true; $('btnRiprovaEsci').classList.add('nascosto'); st.textContent='…';   // a uscita in corso non si rientra: le risposte toglierebbero il permesso nuovo
   try{
-    // «una» si segna appena arriva: se l'altra chiusura fallisce si riprova, e la seconda volta il server dice «gia_chiusa»
-    const bun=chiudi('/api/bunker/logout').then(async r=>{ const d=r.ok ? await r.json() : {}; if(d.chiuse==='una') U.una=true; return [r,d]; });
+    // «una» si segna appena arriva: se l'altra chiusura fallisce si riprova, e la seconda volta il server dice «gia_chiusa».
+    // «gia_una»: la prima risposta si e' persa per strada, e le altre sessioni sono ancora aperte
+    const bun=chiudi('/api/bunker/logout').then(async r=>{ const d=r.ok ? await r.json() : {}; if(d.chiuse==='una'||d.chiuse==='gia_una') U.una=true; return [r,d]; });
     const [[r,d],g]=await Promise.all([bun,chiudi('/api/gate/logout')]);
     if(op && g.ok) localStorage.removeItem('bookinvip_admin_op');
     // «chiuse» vuoto = il server non riconosce quella sessione (chiave della firma cambiata): non c'e' niente da chiudere
@@ -363,8 +374,8 @@ async function scaricaEstratto(){
   const st=$('estrStat'); if(!attivo()){ esci(); return; } st.textContent=T.js_scarico_stream;
   try{
     // l'endpoint STREAMMA il CSV grezzo (zero RAM lato server): leggo il testo e lo salvo
-    const r=await fetch('/api/bunker/export_contabile',{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/export_contabile',{headers:hdr()});
+    if(r.status===403) return;
     if(!r.ok){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     const csv=await r.text();
     const integra=csv.indexOf('INTEGRITÀ VERIFICATA')>=0;
@@ -383,7 +394,7 @@ async function conformita(){
   const anno=parseInt($('dacAnno').value,10)||(new Date().getFullYear()-1);
   st.textContent=T.js_controllo;
   const r=await jget('/api/bunker/dac7_conformita?anno='+anno);
-  if(r.status===403){ esci(); return; }
+  if(r.status===403) return;
   if(!r.d){ st.textContent=T.js_non_disp2; return; }
   const host=r.d.host||[];
   st.textContent='';
@@ -417,8 +428,8 @@ async function scaricaDac7(){
   const anno=parseInt($('dacAnno').value,10)||(new Date().getFullYear()-1);
   st.textContent=T.js_genero_stream;
   try{
-    const r=await fetch('/api/bunker/dac7_report?anno='+anno,{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/dac7_report?anno='+anno,{headers:hdr()});
+    if(r.status===403) return;
     if(!r.ok){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     const csv=await r.text();
     const integra=csv.indexOf('INTEGRITÀ:')>=0 && csv.indexOf('NON CHIUSO')<0;
@@ -438,8 +449,8 @@ async function riconcilia(){
   st.textContent=T.js_interrogo; out.innerHTML='';
   try{
     const g=Math.max(1,Math.min(365,parseInt($('ricGiorni').value,10)||30));
-    const r=await fetch('/api/bunker/riconciliazione?giorni='+g,{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/riconciliazione?giorni='+g,{headers:hdr()});
+    if(r.status===403) return;
     let d=null; try{ d=await r.json(); }catch(_){ console.warn('bunker',_); }
     if(!r.ok || !d){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     st.textContent='';
@@ -470,8 +481,8 @@ async function scaglioni(){
   try{
     const qs='?q='+encodeURIComponent($('scQ').value.trim())
            +'&scaglione='+encodeURIComponent($('scFiltro').value);
-    const r=await fetch('/api/bunker/scaglioni_host'+qs,{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/scaglioni_host'+qs,{headers:hdr()});
+    if(r.status===403) return;
     let d=null; try{ d=await r.json(); }catch(_){ console.warn('bunker',_); }
     if(!r.ok||!d){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     const c=d.conteggi||{};
@@ -506,9 +517,9 @@ async function proveLegali(){
   st.textContent=T.js_leggo_reg; out.innerHTML='';
   try{
     const h=$('plHost').value.trim();
-    const r=await fetch('/api/bunker/prove_legali'+(h?'?host_id='+encodeURIComponent(h):''),
+    const r=await chiedi('/api/bunker/prove_legali'+(h?'?host_id='+encodeURIComponent(h):''),
                         {headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    if(r.status===403) return;
     let d=null; try{ d=await r.json(); }catch(_){ console.warn('bunker',_); }
     if(!r.ok||!d){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     st.innerHTML=d.integrita_ok ? pill('ok','✅ '+d.totale+' '+T.js_prove_integre)
@@ -533,8 +544,8 @@ async function scaricaDossier(formato){
   if(!attivo()){ esci(); return; }
   st.textContent=T.js_preparo_dossier;
   try{
-    const r=await fetch('/api/bunker/export_legale?formato='+formato,{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/export_legale?formato='+formato,{headers:hdr()});
+    if(r.status===403) return;
     if(!r.ok){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     const testo=await r.text();
     if(testo.indexOf('# FINE DOSSIER')<0){ st.textContent=T.js_file_nonvalido; return; }
@@ -551,8 +562,8 @@ async function costiTecnici(){
   if(!attivo()){ esci(); return; }
   st.textContent=T.js_calcolo; out.innerHTML='';
   try{
-    const r=await fetch('/api/bunker/costi_tecnici',{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/costi_tecnici',{headers:hdr()});
+    if(r.status===403) return;
     let d=null; try{ d=await r.json(); }catch(_){ console.warn('bunker',_); }
     if(!r.ok||!d){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     st.textContent='';
@@ -574,8 +585,8 @@ async function marche(){
   if(!attivo()){ esci(); return; }
   st.textContent=T.js_leggo; out.innerHTML='';
   try{
-    const r=await fetch('/api/bunker/marche_temporali',{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/marche_temporali',{headers:hdr()});
+    if(r.status===403) return;
     let d=null; try{ d=await r.json(); }catch(_){ console.warn('bunker',_); }
     if(!r.ok||!d){ st.textContent=T.js_non_attiva+' ('+r.status+')'; return; }
     const righe=d.marche||[];
@@ -611,8 +622,8 @@ async function scaricaTsr(id){
   if(!attivo()){ esci(); return; }
   st.textContent=T.js_scarico_prova;
   try{
-    const r=await fetch('/api/bunker/marca.tsr?id='+encodeURIComponent(id),{headers:hdr()});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/marca.tsr?id='+encodeURIComponent(id),{headers:hdr()});
+    if(r.status===403) return;
     if(!r.ok){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     const b=await r.blob();
     const a=document.createElement('a');
@@ -626,8 +637,8 @@ async function marcaOra(){
   if(!attivo()){ esci(); return; }
   st.textContent=T.js_chiedo_ora;
   try{
-    const r=await fetch('/api/bunker/marca_ora',{method:'POST',headers:hdr(),body:'{}'});
-    if(r.status===403){ esci(); return; }
+    const r=await chiedi('/api/bunker/marca_ora',{method:'POST',headers:hdr(),body:'{}'});
+    if(r.status===403) return;
     let d=null; try{ d=await r.json(); }catch(_){ console.warn('bunker',_); }
     if(!d){ st.textContent=T.js_non_disp2+' ('+r.status+')'; return; }
     st.textContent = d.saltato? T.js_gia_congelato
@@ -659,12 +670,7 @@ async function comando(url,corpo,el,rilegge){
   const no=await esito; VOLO.delete(esito);
   if(no) alert('❌ '+no);   // un avviso, non una riga: una rilettura arrivata tardi la copriva con «operativo»
   if(SESS!==sess) return;   // usciti o rientrati nel frattempo: la sessione nuova non si tocca
-  if(no===T.js_cmd_chiuso){
-    esci(); USCITA={h,op:''};
-    const via=riprovaUscita(true); st.textContent='❌ '+no;
-    if(!await via) st.textContent='❌ '+no+' '+st.textContent;
-    return;
-  }
+  if(no===T.js_cmd_chiuso) return cade(h);
   try{ await rilegge(); }catch(e){ console.warn('bunker',e); $(el).textContent=T.js_non_disp2; }
 }
 async function blkStato(){
@@ -758,7 +764,7 @@ async function aaPost(body){
   // la risposta si legge (2/11): prima un'email sbagliata o una password corta non dicevano niente
   const st=$('aaStat');
   try{
-    const r=await fetch('/api/bunker/admin_accounts',{method:'POST',headers:{...hdr(),'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const r=await chiedi('/api/bunker/admin_accounts',{method:'POST',headers:{...hdr(),'Content-Type':'application/json'},body:JSON.stringify(body)});
     let d=null; try{ d=await r.json(); }catch(_){ d=null; }
     st.textContent = r.ok ? '✅' : '❌ '+(BV.fraseErrore((d&&d.errore)||'', LANG)||BV.fraseErrore('errore_server_'+r.status, LANG));
   }catch(e){ st.textContent='❌ '+BV.fraseErrore(BV.codRete(e), LANG); }

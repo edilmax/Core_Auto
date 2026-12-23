@@ -79,6 +79,20 @@ class TestIlTOTP(unittest.TestCase):
         self.assertFalse(verifica_totp(None, buono, ora=ora))
         self.assertFalse(verifica_totp("!!!non-base32!!!", buono, ora=ora), "segreto rotto -> False, mai un'eccezione")
 
+    def test_un_codice_con_cifre_NON_latine_e_sbagliato_non_un_errore_del_server(self):
+        """Voce 301 (22/12): `isdigit()` dice di si' anche alle cifre arabe, a tutta larghezza e agli
+        esponenti; `compare_digest` su quelle lancia TypeError e la porta rispondeva 500 invece di 403."""
+        b, oro = _bunker()
+        ora = int(oro())
+        buono = _codice_at(SEGRETO_RFC, ora // 30)
+        for zero in (0x0660, 0x06F0, 0x0966, 0xFF10):
+            strano = "".join(chr(zero + int(c)) for c in buono)
+            self.assertTrue(strano.isdigit(), "misura non valida: non sono cifre")
+            self.assertFalse(verifica_totp(SEGRETO_RFC, strano, ora=ora), repr(strano))
+            self.assertEqual(b.verifica_secondo_fattore(strano), "", repr(strano))
+        self.assertFalse(verifica_totp(SEGRETO_RFC, chr(0xB2) * 6, ora=ora))
+        self.assertEqual(b.verifica_secondo_fattore(buono), "totp", "il codice giusto deve passare")
+
     def test_il_segreto_generato_e_base32_e_l_uri_lo_porta_intero(self):
         seg = genera_segreto()
         self.assertEqual(len(seg), 32)
@@ -221,6 +235,24 @@ class TestLaSessioneBlindata(unittest.TestCase):
                          "misura non valida: «tutte» non ha chiuso la terza")
         self.assertEqual(b.revoca(t3), "gia_chiusa")
         self.assertEqual(b.revoca("spazzatura"), "", "un token storto non chiude niente e lo dice")
+
+    def test_l_esci_RIPETUTO_da_un_altra_rete_dice_ancora_che_le_altre_restano_aperte(self):
+        """Voce 296 (c): se la risposta «una» si perde per strada, al secondo tentativo il server diceva
+        «gia_chiusa» e l'avviso non usciva. «gia_una» = gia' chiusa, chiesta da un altro indirizzo, e
+        qualche ALTRA sessione vale ancora. Nell'altra direzione tace: nessuna altra aperta, altre solo
+        scadute, oppure stesso indirizzo."""
+        b, oro = _bunker()
+        t1 = b.crea_sessione("1.2.3.4")
+        self.assertEqual(b.revoca(t1, "9.9.9.9"), "una")
+        self.assertEqual(b.revoca(t1, "9.9.9.9"), "gia_chiusa", "nessun'altra sessione aperta: niente da dire")
+        oro.avanza(10)
+        t2 = b.crea_sessione("1.2.3.4")
+        self.assertEqual(b.revoca(t1, "9.9.9.9"), "gia_una")
+        self.assertEqual(b.revoca(t1), "gia_una", "senza indirizzo vale come un altro indirizzo")
+        self.assertEqual(b.revoca(t1, "1.2.3.4"), "gia_chiusa")
+        self.assertTrue(b.valida_sessione(t2, "1.2.3.4")["ok"], "ripetere «Esci» ha chiuso un'altra sessione")
+        oro.avanza(DURATA_SESSIONE_SEC)
+        self.assertEqual(b.revoca(t1, "9.9.9.9"), "gia_chiusa", "l'altra e' scaduta: non resta aperta")
 
     def test_due_ingressi_nello_stesso_secondo_sono_due_sessioni(self):
         """Il codice della sessione era indirizzo + secondo (visto il 21/12): due dispositivi sulla
@@ -387,7 +419,9 @@ class TestLaSessioneBlindata(unittest.TestCase):
                 elif g[0] == "esci" and sessioni:
                     s = sessioni[g[1] % len(sessioni)]
                     viva = s[3] and s[2] > ora
-                    atteso = ("tutte" if g[2] == s[1] else "una") if viva else "gia_chiusa"
+                    altre = any(x[3] and x[2] > ora for x in sessioni)
+                    atteso = (("tutte" if g[2] == s[1] else "una") if viva
+                              else "gia_una" if altre and g[2] != s[1] else "gia_chiusa")
                     self.assertEqual(b.revoca(s[0], g[2]), atteso, (g, s[1:], ora))
                     for x in (sessioni if atteso == "tutte" else [s] if atteso == "una" else []):
                         x[3] = False
