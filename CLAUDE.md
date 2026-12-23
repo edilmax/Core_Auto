@@ -695,6 +695,11 @@ multi-turno) · **#21** (una sessione un compito, `/clear` dopo due correzioni �
 nomina già la finestra «oltre metà piena»). Il degrado è **continuo**: il 50% non è un gradino, è
 dove ci fermiamo noi.
 
+⛔ **CON UNA FINESTRA DA 1 MILIONE (Opus 5.6) LA SOGLIA È IL 30%, NON IL 50%** (fondatore, 23/12/2026):
+ogni «50%» e ogni «metà» di questa direttiva si legge 30%. Il 50% era su una finestra da 400 mila. Claude
+Code riassume da solo verso 367 mila token (37%): al 30% le consegne si scrivono prima. Se cambia la
+finestra si rifà il conto sui token (circa 300 mila), non sulla percentuale.
+
 **Cosa si fa a metà, in quest'ordine:** (1) si **smette di aprire lavoro nuovo**; (2) **suite intera**
 verde, codice d'uscita letto diretto; (3) ciò che si è imparato si scrive **in `RIPRENDI_QUI.md`**,
 con la riga di changelog in `REGISTRO_INGEGNERIA.md` (direttiva finale 4) e **mai un file nuovo**
