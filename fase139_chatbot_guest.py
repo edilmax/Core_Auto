@@ -270,14 +270,14 @@ class ChatbotGuest:
             "Commissioni HOST: i primi %d giorni da quando ti registri paghi 0%%; poi "
             "%d%% fino a %d giorni; a regime %d%%. A questo si aggiunge la tariffa di "
             "pagamento: 5%% + 0,25 EUR per transazione (7%% se la valuta e' estera: il "
-            "gateway converte). L'OSPITE paga sempre 0%%. Esempio: su 100 EUR nei primi "
-            "%d giorni ti restano %.2f EUR (poi l'ospite paga quello: zero sorprese per lui)."
+            "gateway converte). L'OSPITE che paga online paga 0%% di commissioni. Esempio: su "
+            "100 EUR nei primi %d giorni ti restano %.2f EUR."
             % (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1 // 100, LANCIO_GIORNI_FASE1,
                LANCIO_BPS_REGIME // 100, LANCIO_GIORNI_GRATIS, netto / 100)) if it else (
             "HOST fees: your first %d days cost 0%%; then %d%% up to %d days; %d%% at "
             "scale. Plus the payment fee: 5%% + 0.25 EUR per transaction (7%% for foreign "
-            "currency). The GUEST always pays 0%%. Example: on 100 EUR in your first %d "
-            "days you keep %.2f EUR."
+            "currency). A GUEST who pays online pays 0%% commission. Example: on 100 EUR in "
+            "your first %d days you keep %.2f EUR."
             % (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1 // 100, LANCIO_GIORNI_FASE1,
                LANCIO_BPS_REGIME // 100, LANCIO_GIORNI_GRATIS, netto / 100))
         return self._out("host", risposta, "fase98")
@@ -302,12 +302,12 @@ class ChatbotGuest:
     def _chisiamo_home(self, it: bool) -> Dict[str, Any]:
         risposta = (
             "Bookin VIP e' un portale di alloggi nato per una cosa sola: niente costi "
-            "nascosti. L'OSPITE non paga commissioni (0%), il prezzo che "
+            "nascosti. L'OSPITE che paga online non paga commissioni (0%), il prezzo che "
             "vede e' garantito e il denaro resta protetto fino al check-in. Noi ci "
             "guadagniamo con commissioni piccole sugli host, non con sorprese su di te."
             if it else
             "Bookin VIP is a stay marketplace built around one thing: no hidden "
-            "costs. GUESTS pay 0% commission, the price you see is guaranteed, "
+            "costs. GUESTS who pay online pay 0% commission, the price you see is guaranteed, "
             "and your money stays protected until check-in. We earn small host fees, "
             "not surprises on you.")
         return self._out("chisiamo", risposta, "motore")
