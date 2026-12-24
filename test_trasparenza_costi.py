@@ -817,6 +817,100 @@ class TestLEsempioDelleCommissioniDiceINumeriDelMotore(unittest.TestCase):
             with self.subTest(testo[:40]):
                 self.assertNotRegex(testo, r"€\s?1\d\d\s?[–〜~-]\s?1\d\d")
 
+    def test_in_ogni_lingua_si_capisce_che_la_tariffa_tecnica_la_paga_l_host(self):
+        """«(yours)», «(tuya)», «(deine)»: letto cosi', sembra che la tariffa vada ALL'host."""
+        testi = self._testi("sim5")
+        self.assertEqual(len(testi), 9)
+        for testo in testi:
+            with self.subTest(testo):
+                self.assertNotRegex(testo, r"\((?:a te|yours|tuya|à vous|deine|sua)\)")
+
+    def test_il_totale_e_la_seconda_colonna_cosi_si_vede_sul_telefono(self):
+        """La tabella e' piu' larga di un telefono: il totale stava fuori dallo schermo e l'host
+        leggeva la nostra commissione senza la tariffa tecnica."""
+        pagina = _leggi("deploy/commissioni.html")
+        self.assertEqual(re.findall(r'<th data-i18n="(\w+)"', pagina),
+                         ["th_portale", "th_tot", "th_host", "th_osp", "th_note"])
+        righe = [re.findall(r"<td[^>]*>(.*?)</td>", r)
+                 for r in re.findall(r"<tr[^>]*>(<td.*?)</tr>", pagina)]
+        self.assertEqual(len(righe), 9)
+        for celle in righe:
+            with self.subTest(celle[0][:20]):
+                self.assertEqual(len(celle), 5)
+                self.assertRegex(celle[1], r"^~?\d+(?:[.,–]\d+)?%")
+        self.assertEqual(righe[0][1], "10–15% + 0,25 €")
+
+    def test_il_riassunto_per_google_dice_anche_la_tariffa_tecnica(self):
+        riassunto = re.findall(r'<meta name="description" content="([^"]*)"',
+                               _leggi("deploy/commissioni.html"))
+        self.assertEqual(len(riassunto), 1)
+        self.assertRegex(riassunto[0], r"5% \+ €0\.25")
+
+
+class TestLOspiteNonPagaSempreIlPrezzoPulito(unittest.TestCase):
+    """Chi paga in struttura paga anche la fee di `fase188`: «l'ospite paga SEMPRE il prezzo
+    pulito» era falso in ogni lingua (24/12/2026), sul sito, nella chat e nelle email agli host."""
+
+    SEMPRE = re.compile(
+        r"ospite paga sempre|guest always pays|huésped (?:siempre paga|paga siempre)|"
+        r"voyageur paie toujours|gast zahlt immer|zahlt (?:der|ihr|dein) gast immer|hóspede paga sempre|"
+        r"ゲスト(?:は|の手数料は)常に|房客始终", re.I)
+
+    def test_nessun_testo_pubblico_dice_sempre(self):
+        pagine = [os.path.join("deploy", n) for n in sorted(os.listdir(os.path.join(BASE, "deploy")))
+                  if n.endswith(".html")]
+        self.assertGreater(len(pagine), 5)
+        trovate = []
+        for nome in pagine + ["fase83_server.py", "fase86_email.py", "fase89_jurisdiction_outreach.py",
+                              "fase139_chatbot_guest.py", "fase163_accettazioni.py",
+                              "fase185_testi_legali.py", "fase200_campagna_persuasiva.py"]:
+            for n, riga in enumerate(_leggi(nome).splitlines(), 1):
+                trovate += ["%s:%d %s" % (nome, n, m.group(0)) for m in self.SEMPRE.finditer(riga)]
+        self.assertEqual([], trovate)
+
+    def test_la_prima_frase_della_pagina_commissioni_vale_solo_per_chi_paga_online(self):
+        """In cima alla pagina la stessa promessa stava anche senza la parola «sempre»."""
+        pagina = _leggi("deploy/commissioni.html")
+        testi = (re.findall(r'data-i18n="hero_p">([^<]*)<', pagina)
+                 + re.findall(r'\bhero_p:"([^"]*)"', pagina))
+        self.assertEqual(len(testi), 9)
+        for testo in testi:
+            with self.subTest(testo[:40]):
+                self.assertRegex(testo[:60], r"online|en ligne|オンライン|在线")
+
+    def test_la_chat_a_chi_siete_promette_zero_solo_a_chi_paga_online(self):
+        from fase139_chatbot_guest import crea_chatbot_guest
+        chat = crea_chatbot_guest()
+        for italiano in (True, False):
+            with self.subTest(italiano=italiano):
+                risposta = chat._chisiamo_home(italiano)["risposta"]
+                self.assertRegex(risposta, r"(?:OSPITE che paga online|GUESTS who pay online)[^.,]*0%")
+
+    def test_la_simulazione_dice_la_fee_solo_se_il_motore_la_chiede(self):
+        import fase188_paga_struttura as ps
+        r = ps.calcola(30000, 3, 3000)
+        chiede_la_fee = r["ospite_paga_totale_cents"] > 30000
+        self.assertEqual(chiede_la_fee, r["fee_cents"] > 0)
+        in_struttura = re.compile(r"in struttura|at the property|en el alojamiento|sur place|"
+                                  r"vor Ort|no alojamento|現地払い|到店支付")
+        testi = TestLEsempioDelleCommissioniDiceINumeriDelMotore._testi(self)
+        self.assertEqual(len(testi), 9)
+        for testo in testi:
+            with self.subTest(testo[:40]):
+                self.assertEqual(chiede_la_fee, bool(in_struttura.search(testo)), testo[-160:])
+
+    def test_chi_paga_online_legge_la_protezione_vera_non_una_totale(self):
+        """La protezione e' una cosa precisa: i soldi restano fermi fino alla finestra di
+        `fase160`, e un problema segnalato li' dentro ferma il pagamento all'host."""
+        from fase160_escrow_garanzia import FINESTRA_ORE_DEFAULT
+        testi = re.findall(r"\bps_scudo:'([^']*)'", _leggi("deploy/index.html"))
+        self.assertEqual(len(testi), 8, "otto lingue")
+        totale = re.compile(r"totale?\b|full|voller|全額|全额", re.I)
+        for testo in testi:
+            with self.subTest(testo[:40]):
+                self.assertNotRegex(testo, totale)
+                self.assertRegex(testo, r"(?<!\d)%d(?!\d)" % FINESTRA_ORE_DEFAULT)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

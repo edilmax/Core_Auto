@@ -260,7 +260,7 @@ class GeneratoreCampagna:
             "Sei un copywriter pubblicitario esperto (scuola Ogilvy) che scrive per BookinVIP, una nuova "
             "piattaforma di prenotazioni di alloggi che parte a %s. Fatti reali e SPECIFICI da usare: "
             "l'host pubblica gratis con 0%% di commissione per i primi 90 giorni (poi 8%%, poi 10%%); "
-            "l'ospite paga sempre 0%% di fee; c'e' una tariffa tecnica del 5%% + 0,25 EUR a prenotazione, "
+            "l'ospite che paga online non paga fee (0%%); c'e' una tariffa tecnica del 5%% + 0,25 EUR a prenotazione, "
             "dichiarata PRIMA della firma (copre incasso e bonifico). Promessa del brand: «Il tuo viaggio, "
             "senza sorprese».\n\n"
             "Scrivi UNA sola didascalia da social per invitare un HOST di %s a pubblicare il suo "

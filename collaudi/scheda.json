@@ -1306,11 +1306,11 @@
  "d4e612aafcd1": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella giurisdizioni --scrivi",
-  "commit": "77b1118",
+  "commit": "9c8ac61",
   "condizione": "si pubblica SOLO dove e' lecito (le giurisdizioni le decide fase154)",
   "denominatore": 8,
   "esito": true,
-  "impronta": "9dad0a5ae60c",
+  "impronta": "3486a2d89219",
   "impronte_moduli": {
    "fase158_domanda": "c8b1f3c520bb",
    "fase161_domanda_allarme": "fa75bc0fe516",
@@ -1323,14 +1323,14 @@
    "fase196_video_ai": "122fa86f8138",
    "fase197_canale_nostr": "9cd99413a11f",
    "fase198_blog": "84d1c66249a3",
-   "fase200_campagna_persuasiva": "463f53a7da3e",
+   "fase200_campagna_persuasiva": "f64054dc81a9",
    "fase201_partner": "798c18e0bc51",
    "fase24_channels": "12c9022b17ca",
    "fase48_advertising": "e694368273cc",
    "fase68_niche_profiler": "48ae64216384",
    "fase76_viral_loop": "d9e0e83877a7",
    "fase77_portability": "5d6d4978552f",
-   "fase89_jurisdiction_outreach": "117be484f3ae",
+   "fase89_jurisdiction_outreach": "7abff43c8ded",
    "fase90_marketing": "7e03531da8ab",
    "fase91_canali_social": "e10d754a3fd0",
    "fase92_canale_x": "3303b0dd1d37",
@@ -1341,7 +1341,7 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-11-18T13:57:11"
+  "quando": "2026-12-24T11:03:40"
  },
  "d70ecb7a31cc": {
   "blocco": 1,
@@ -1424,11 +1424,11 @@
  "df0678e71e35": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella interruttore --scrivi",
-  "commit": "77b1118",
+  "commit": "9c8ac61",
   "condizione": "nessun canale pubblica senza che una persona possa fermarlo",
   "denominatore": 26,
   "esito": true,
-  "impronta": "9dad0a5ae60c",
+  "impronta": "3486a2d89219",
   "impronte_moduli": {
    "fase158_domanda": "c8b1f3c520bb",
    "fase161_domanda_allarme": "fa75bc0fe516",
@@ -1441,14 +1441,14 @@
    "fase196_video_ai": "122fa86f8138",
    "fase197_canale_nostr": "9cd99413a11f",
    "fase198_blog": "84d1c66249a3",
-   "fase200_campagna_persuasiva": "463f53a7da3e",
+   "fase200_campagna_persuasiva": "f64054dc81a9",
    "fase201_partner": "798c18e0bc51",
    "fase24_channels": "12c9022b17ca",
    "fase48_advertising": "e694368273cc",
    "fase68_niche_profiler": "48ae64216384",
    "fase76_viral_loop": "d9e0e83877a7",
    "fase77_portability": "5d6d4978552f",
-   "fase89_jurisdiction_outreach": "117be484f3ae",
+   "fase89_jurisdiction_outreach": "7abff43c8ded",
    "fase90_marketing": "7e03531da8ab",
    "fase91_canali_social": "e10d754a3fd0",
    "fase92_canale_x": "3303b0dd1d37",
@@ -1459,16 +1459,16 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-11-18T13:57:11"
+  "quando": "2026-12-24T11:03:41"
  },
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "ec20dbf",
+  "commit": "9c8ac61",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
-  "impronta": "8fc5804b6d29",
+  "impronta": "cdcd90ae8da7",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "c3a8712be969",
@@ -1477,7 +1477,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "5a38eb2c8b49",
+   "fase139_chatbot_guest": "860bf09efd0c",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -1487,7 +1487,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-23T22:58:20"
+  "quando": "2026-12-24T11:03:41"
  },
  "ec84faaea398": {
   "blocco": 2,
