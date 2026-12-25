@@ -1364,7 +1364,8 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
         tick = [n for n in ast.walk(albero)
                 if isinstance(n, ast.FunctionDef) and n.name == "_tick_garanzia"]
         ciclo = [n for n in tick[0].body if isinstance(n, ast.While)][0]
-        passi = compile(ast.Module(body=ciclo.body[:2], type_ignores=[]), "giro", "exec")
+        # fra < >: la copertura cerca su disco ogni altro nome e si ferma se non lo trova
+        passi = compile(ast.Module(body=ciclo.body[:2], type_ignores=[]), "<giro>", "exec")
         for guasto in (None, RuntimeError("penali ferme")):
             router = mock.Mock()
             router._matura_penali_struttura.side_effect = guasto
