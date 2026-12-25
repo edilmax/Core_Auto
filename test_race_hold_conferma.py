@@ -265,7 +265,9 @@ class TestGaraSweeperConferma(unittest.TestCase):
         class _Morte(BaseException):
             pass
 
-        self._scaduto_con_corpo("RACE8", {"modo_pagamento": "in_struttura"})
+        # l'anticipo c'e' sempre nel corpo vero, e dal 25/12 (voce 323) entra nel libro
+        self._scaduto_con_corpo("RACE8", {"modo_pagamento": "in_struttura",
+                                          "anticipo_online_cents": 1200})
         vero = self.sys.inventario.blocca
 
         def muore(*a, **k):

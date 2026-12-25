@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 # Bump questa versione a OGNI modifica sostanziale del testo -> gli host dovranno ri-accettare.
-CONTRATTO_HOST_VERSIONE = "2026-10-02"   # art. 2: mandato con rappresentanza all'incasso (B12)
+CONTRATTO_HOST_VERSIONE = "2026-12-25"   # art. 6-QUATER: il paga in struttura, prezzo e penale (voce 316)
 
 # ── TESTO DEL CONTRATTO (it = lingua che fa fede) ─────────────────────────────
 _IT = """CONTRATTO HOST BOOKINVIP — Versione {VER}
@@ -101,7 +101,8 @@ qualunque titolo dovuto dall'Host (penali, rimborsi all'Ospite, storni/chargebac
 sanzioni), anche senza preventivo consenso ulteriore.
 Custodia e proprieta' delle somme. Le somme incassate in nome e per conto dell'Host restano di
 proprieta' dell'Host e non costituiscono ricavi di BookinVIP. BookinVIP trattiene soltanto la
-Commissione, la tariffa tecnica di cui all'art. 6-BIS e, quando una legge imperativa lo impone,
+Commissione, la tariffa tecnica di cui all'art. 6-BIS (o, se l'Ospite paga di persona, gli importi
+di cui all'art. 6-QUATER) e, quando una legge imperativa lo impone,
 la ritenuta d'acconto da versare all'Erario di cui all'art. 4. Le somme restano custodite presso
 il Prestatore Autorizzato fino al Payout, che matura a soggiorno regolarmente avvenuto, a
 rimborso all'Ospite o alla divisione successiva alla controversia (artt. 6 e 6-TER).
@@ -127,12 +128,35 @@ effettivamente sostenuto da BookinVIP puo' risultare inferiore o superiore alla 
 L'Ospite non sostiene alcuna commissione (modello 0% Ospite).
 
 ART. 6-TER — CANCELLAZIONE DELL'OSPITE: CHI PAGA COSA.
-Se l'Ospite cancella, gli si restituisce la parte del prezzo prevista dalla politica di
-cancellazione dell'Annuncio e la tassa di soggiorno per intero, senza trattenute a suo carico.
-All'Host spetta la parte del Payout proporzionale alla quota trattenuta: su quella quota la
+Se l'Ospite che ha pagato online cancella, gli si restituisce la parte del prezzo prevista dalla
+politica di cancellazione dell'Annuncio e la tassa di soggiorno per intero, senza trattenute a suo
+carico. All'Host spetta la parte del Payout proporzionale alla quota trattenuta: su quella quota la
 Commissione e la tariffa tecnica restano dovute pro quota. Il costo applicato dal gestore di
 pagamento sull'incasso non viene restituito dal gestore in caso di rimborso e non torna a
-nessuna delle parti.
+nessuna delle parti. Se l'Ospite paga di persona vale l'art. 6-QUATER.
+
+ART. 6-QUATER — PAGA IN STRUTTURA (FACOLTATIVO).
+L'Host sceglie, per ogni Annuncio, se accettare che l'Ospite paghi in struttura. In tal caso
+l'Ospite versa online soltanto un anticipo e paga il saldo, tassa di soggiorno compresa,
+direttamente all'Host all'arrivo; il prezzo per l'Ospite e' lo stesso del pagamento online.
+L'anticipo e' parte del prezzo del soggiorno e BookinVIP lo trattiene per intero, a carico
+dell'Host, a titolo di:
+ (a) Commissione, secondo il tariffario dell'art. 6-BIS;
+ (b) servizio «Paga in struttura», pari al 3% (tre per cento) del prezzo del soggiorno, tassa di
+     soggiorno esclusa;
+ (c) copertura del costo della carta sul solo anticipo, pari al maggiore fra il 5% dell'anticipo e
+     il 3,25% dell'anticipo piu' 0,55 EUR (5,25% piu' 0,55 EUR per gli Annunci prezzati in valuta
+     diversa dall'euro).
+Su queste prenotazioni gli importi (b) e (c) sostituiscono la tariffa tecnica dell'art. 6-BIS.
+Se l'Ospite cancella, l'anticipo non gli viene restituito e gli e' addebitata, sulla carta usata
+per l'anticipo, la penale prevista dalla politica di cancellazione dell'Annuncio, mai superiore al
+prezzo di una notte. La penale spetta all'Host, tolta la tariffa tecnica dell'art. 6-BIS, ed e'
+pagata non prima di 7 (sette) giorni dall'addebito; nulla e' dovuto all'Host se l'addebito non
+riesce o se la banca dell'Ospite lo storna. Se l'Ospite cancella entro 48 ore dalla prenotazione e
+mancano almeno 3 giorni all'arrivo, qualunque sia la politica, l'anticipo gli e' restituito per
+intero e non e' dovuta alcuna penale.
+Il saldo e la tassa di soggiorno pagati di persona non sono incassati da BookinVIP: ricevuta,
+versamento della tassa ed eventuali restituzioni all'Ospite sono a cura dell'Host.
 
 ART. 7 — DIVIETO DI DISINTERMEDIAZIONE (ANTI-CIRCONVENZIONE).
 E' vietato all'Host dirottare fuori dalla Piattaforma prenotazioni originate su di essa, o
@@ -263,8 +287,9 @@ Payout. Payout accrues once the stay has duly taken place. BookinVIP may WITHHOL
 RECOVER from present or future Payouts any amount owed by the Host on any basis (penalties,
 Guest refunds, chargebacks, costs, sanctions). Custody and ownership of funds. Amounts collected
 in the name and on behalf of the Host remain the Host's property and do not constitute revenue
-of BookinVIP. BookinVIP withholds only the Commission, the technical fee under Art. 6-BIS and,
-where mandatory law so requires, the withholding tax payable to the tax authorities under Art. 4.
+of BookinVIP. BookinVIP withholds only the Commission, the technical fee under Art. 6-BIS (or, if
+the Guest pays in person, the amounts under Art. 6-QUATER) and, where mandatory law so requires,
+the withholding tax payable to the tax authorities under Art. 4.
 The funds are held with the Authorised Provider until the Payout, which accrues once the stay has
 duly taken place, upon a Guest refund or upon the division following a dispute (Arts. 6 and 6-TER).
 
@@ -284,12 +309,34 @@ The technical fee is intended to cover payment-service costs; depending on the c
 by the Guest and on the transaction amount, the cost actually borne by BookinVIP may be lower
 or higher than the fee. The Guest bears no commission (0% Guest model).
 
-ART. 6-TER — GUEST CANCELLATION: WHO PAYS WHAT. If the Guest cancels, they are refunded the
-part of the price set by the Listing's cancellation policy and the tourist tax in full, with no
-deduction charged to them. The Host is entitled to the part of the Payout proportional to the
-retained share: on that share the Commission and the technical fee remain due pro rata. The
-cost charged by the payment processor on the collection is not refunded by the processor in
-case of a refund and is not returned to either party.
+ART. 6-TER — GUEST CANCELLATION: WHO PAYS WHAT. If a Guest who paid online cancels, they are
+refunded the part of the price set by the Listing's cancellation policy and the tourist tax in
+full, with no deduction charged to them. The Host is entitled to the part of the Payout
+proportional to the retained share: on that share the Commission and the technical fee remain due
+pro rata. The cost charged by the payment processor on the collection is not refunded by the
+processor in case of a refund and is not returned to either party. If the Guest pays in person,
+Art. 6-QUATER applies.
+
+ART. 6-QUATER — PAY AT THE PROPERTY (OPTIONAL). The Host chooses, for each Listing, whether to
+let the Guest pay at the property. In that case the Guest pays only a deposit online and pays the
+balance, tourist tax included, directly to the Host on arrival; the price for the Guest is the
+same as when paying online. The deposit is part of the price of the stay and BookinVIP retains it
+in full, at the Host's expense, as:
+ (a) the Commission, per the fee schedule in Art. 6-BIS;
+ (b) the «Pay at the property» service, equal to 3% (three per cent) of the price of the stay,
+     tourist tax excluded;
+ (c) the coverage of the card cost on the deposit only, equal to the greater of 5% of the deposit
+     and 3.25% of the deposit plus EUR 0.55 (5.25% plus EUR 0.55 for Listings priced in a currency
+     other than the euro).
+On these bookings amounts (b) and (c) replace the technical fee under Art. 6-BIS. If the Guest
+cancels, the deposit is not returned to them and the penalty set by the Listing's cancellation
+policy, never more than the price of one night, is charged to the card used for the deposit. The
+penalty is due to the Host, less the technical fee under Art. 6-BIS, and is paid no earlier than 7
+(seven) days after the charge; nothing is due to the Host if the charge fails or if the Guest's
+bank reverses it. If the Guest cancels within 48 hours of booking and at least 3 days before
+arrival, whatever the policy, the deposit is returned to them in full and no penalty is due. The
+balance and the tourist tax paid in person are not collected by BookinVIP: the receipt, the
+payment of the tax and any refund of those amounts to the Guest are the Host's responsibility.
 
 ART. 7 — ANTI-CIRCUMVENTION. The Host may not divert off-Platform any booking originated on it,
 solicit the Guest to book elsewhere, or exchange contacts/payments to avoid the Commission.

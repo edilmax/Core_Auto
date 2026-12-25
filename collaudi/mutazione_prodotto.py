@@ -248,22 +248,22 @@ MUTANTI = [
      "cancellando un'in-struttura si rimborsa il PREZZO PIENO mai incassato online (solo l'anticipo e' passato da noi): perdita secca"),
 
     ("fase83_server.py",
-     "if ore >= 24:",
-     "if ore >= 99999:",
-     "test_paga_struttura_e2e",
-     "la penale (prima notte) scatta anche con >24h di preavviso: addebito indebito sulla carta del cliente"),
+     "entro_ripensamento=_entro_ripensamento(v) and giorni >= 3)\n            if penale <= 0:",
+     "entro_ripensamento=False)\n            if penale <= 0:",
+     "test_paga_struttura_avanzato.TestConfineDelGiornoEsatto",
+     "chi cancella nelle 48 ore, con l'arrivo a 3 giorni o piu', paga la penale lo stesso: addebito indebito sulla carta salvata"),
 
     ("fase83_server.py",
-     "if ore >= 24:",
-     "if ore > 24:",
-     "test_paga_struttura_avanzato.TestConfine24hEsatto",
-     "OFF-BY-ONE al confine: a ESATTAMENTE 24h di preavviso la penale scatta lo stesso (addebito indebito sulla carta salvata di chi ha disdetto in tempo)"),
+     "entro_ripensamento=_entro_ripensamento(v) and giorni >= 3)\n            if penale <= 0:",
+     "entro_ripensamento=_entro_ripensamento(v) and giorni > 3)\n            if penale <= 0:",
+     "test_paga_struttura_avanzato.TestConfineDelGiornoEsatto",
+     "OFF-BY-ONE al confine: a ESATTAMENTE 3 giorni dall'arrivo il ripensamento non vale piu' (addebito indebito sulla carta di chi ha disdetto in tempo)"),
 
-    ("fase83_server.py",
-     "penale = prezzo // notti",
-     "penale = prezzo",
-     "test_paga_struttura_avanzato",
-     "la penale addebita il TOTALE del soggiorno invece della sola prima notte: addebito enormemente gonfiato"),
+    ("fase188_paga_struttura.py",
+     "    return min(trattenuto, max(0, _intero(prezzo_cents)) // max(1, _intero(notti, 1)))",
+     "    return trattenuto",
+     "test_paga_struttura test_paga_struttura_avanzato",
+     "la penale perde il tetto di una notte: si addebita tutto quello che dice la politica, fino al TOTALE del soggiorno"),
 
     # ── GATE STATO-PAGAMENTO del voucher (PIN/controversia mai prima del pagamento) ──────
     ("fase83_server.py",
@@ -932,7 +932,9 @@ def scegli_sorveglianti(sorveglianti, tetto, modulo, radice=None, indizi=None):
 #    voce senza campi diventa rosso lo stesso giorno (D18 punto 4).
 # ⛔⛔ NON DICHIARATI, E VOLUTAMENTE — `fase188_paga_struttura.calcola`, righe 118 e 120
 #     (`if comm + fee + gateway > anticipo:`, `>` -> `>=`), trovati SOPRAVVISSUTI da un giro
-#     vero il 2026-08-21.
+#     vero il 2026-08-21. ✅ Dal 25/12/2026 (voce 316) quelle due righe NON ESISTONO PIU':
+#     commissione e servizio si tagliano prima, e i due punti sono spariti col codice. Il
+#     ragionamento resta, perche' spiega le due guardie qui sotto.
 #
 #     Sono **dimostrati equivalenti con z3** (`unsat` su ogni comm>=0, fee>=0, gateway>=0 e
 #     qualunque anticipo; controprova: togliendo `fee >= 0` il controesempio salta fuori

@@ -235,7 +235,8 @@ class TestNessunaCifraOrfana(unittest.TestCase):
         bps = _psp_bps_default()
         # la tariffa tecnica degli annunci NON in euro e' una cifra del motore come le altre
         estera = int(re.search(r'PAGAMENTO_BPS_ESTERA", "(\d+)"', _leggi("main_casavip.py")).group(1))
-        ammesse = {0, BPS_DIRETTO // 100, LANCIO_BPS_FASE1 // 100,
+        from fase188_paga_struttura import SERVIZIO_BPS          # voce 316: lo paga l'host
+        ammesse = {0, BPS_DIRETTO // 100, LANCIO_BPS_FASE1 // 100, SERVIZIO_BPS // 100,
                    LANCIO_BPS_REGIME // 100, bps // 100, estera // 100, 100}
         anomalie = []
         for nome in sorted(os.listdir(os.path.join(BASE, "deploy"))):
@@ -396,10 +397,77 @@ class TestIlLibroDiceLeRegoleDelMotore(unittest.TestCase):
                       % (tetto // 100, "{:,}".format(tetto).replace(",", ".")), r)
         self.assertIn("**%d giorni**, si usa" % durata, r)
 
+    def _servizio(self):
+        """«3%»: la percentuale letta dal motore, mai scritta qui."""
+        from fase188_paga_struttura import SERVIZIO_BPS
+        self.assertEqual(SERVIZIO_BPS % 100, 0)
+        return "%d%%" % (SERVIZIO_BPS // 100)
+
     def test_il_servizio_del_paga_in_struttura(self):
-        from fase188_paga_struttura import FEE_PER_NOTTE_CENTS
-        self.assertIn("**%d,%02d € a notte**" % divmod(FEE_PER_NOTTE_CENTS, 100),
-                      _leggi("README.md"))
+        self.assertIn("**%s del soggiorno**" % self._servizio(), _leggi("README.md"))
+
+    def test_l_ospite_legge_la_penale_e_nessuna_fee_prima_di_pagare(self):
+        """Voce 316: in struttura chi cancella tardi paga una penale (quella della politica
+        dell'host, col tetto di una notte), e non era scritto da nessuna parte. Otto lingue: la
+        cifra viene dal preventivo, nessuna fee per l'ospite."""
+        testi = re.findall(r"ps_loco_dett:'([^']*)'", _leggi("deploy/index.html"))
+        self.assertEqual(len(testi), 8)
+        for testo in testi:
+            with self.subTest(testo[:40]):
+                self.assertNotIn("{fee}", testo)
+                for campo in ("{anticipo}", "{saldo}", "{penale}"):
+                    self.assertIn(campo, testo)
+
+    def test_l_host_legge_il_servizio_accanto_all_interruttore(self):
+        testi = re.findall(r'h_paga_str:"([^"]*)"', _leggi("deploy/host.html"))
+        self.assertEqual(len(testi), 8)
+        for testo in testi:
+            with self.subTest(testo[:40]):
+                self.assertRegex(testo, r"\b%s|%s" % (self._servizio(), self._servizio()))
+
+    def test_i_termini_dicono_all_ospite_cosa_perde_se_cancella_in_struttura(self):
+        """Il punto 7 prometteva «senza alcuna trattenuta» a tutti: falso per chi paga in
+        struttura (l'anticipo non torna, e la penale arriva fino a una notte)."""
+        from fase185_testi_legali import LINGUE, testo_termini
+        nomi = dict(re.findall(r"  ([a-z]{2}):\{[^\n]*?ps_loco:'([^']*)'", _leggi("deploy/index.html")))
+        notte = {"it": "una notte", "en": "one night", "es": "una noche", "fr": "une nuit",
+                 "de": "einer Nacht", "pt": "uma noite", "ja": "1泊", "zh": "一晚"}
+        self.assertEqual(set(nomi), set(LINGUE))
+        for lingua in LINGUE:
+            with self.subTest(lingua):
+                testo = testo_termini(lingua)
+                punto = testo[testo.index("\n7. "):testo.index("\n8. ")].replace("\n", " ")
+                self.assertIn(nomi[lingua], punto)
+                self.assertIn(notte[lingua], punto)
+
+    def test_il_contratto_nomina_il_paga_in_struttura_col_suo_prezzo(self):
+        from fase163_accettazioni import testo_contratto
+        for lingua, nome in (("it", "PAGA IN STRUTTURA"), ("en", "PAY AT THE PROPERTY")):
+            with self.subTest(lingua):
+                testo = testo_contratto(lingua)
+                self.assertIn(nome, testo)
+                articolo = testo[testo.index(nome):][:1500]
+                self.assertIn(self._servizio(), articolo)
+
+    def test_il_contratto_dice_il_costo_della_carta_e_l_attesa_della_penale(self):
+        """Le cifre dell'articolo vengono dal motore: la copertura della carta e' la maggiore fra
+        due conti, e scriverne uno solo era falso sopra i 31 euro d'anticipo (25/12/2026)."""
+        import fase188_paga_struttura as ps
+        from fase163_accettazioni import testo_contratto
+
+        def cifra(centesimi, virgola):
+            return ("%.2f" % (centesimi / 100.0)).rstrip("0").rstrip(".").replace(".", virgola)
+        for lingua, nome, virgola in (("it", "PAGA IN STRUTTURA", ","),
+                                      ("en", "PAY AT THE PROPERTY", ".")):
+            testo = " ".join(testo_contratto(lingua).split())
+            articolo = testo[testo.index(nome):]
+            articolo = articolo[:articolo.index("ART. 7 ")]
+            for bps in (ps.GATEWAY_BPS, ps.GATEWAY_BPS + ps.GATEWAY_BPS_CAMBIO,
+                        ps._PSP_BPS_DEFAULT):
+                with self.subTest(lingua=lingua, bps=bps):
+                    self.assertRegex(articolo, r"(?<![\d,.])%s%%" % re.escape(cifra(bps, virgola)))
+            self.assertIn(cifra(ps.GATEWAY_FISSO_CENTS, virgola), articolo)
+            self.assertRegex(articolo, r"\b%d \((?:sette|seven)\)" % ps.ATTESA_PENALE_GIORNI)
 
 
 class TestTerminiPubblici(unittest.TestCase):
@@ -848,8 +916,9 @@ class TestLEsempioDelleCommissioniDiceINumeriDelMotore(unittest.TestCase):
 
 
 class TestLOspiteNonPagaSempreIlPrezzoPulito(unittest.TestCase):
-    """Chi paga in struttura paga anche la fee di `fase188`: «l'ospite paga SEMPRE il prezzo
-    pulito» era falso in ogni lingua (24/12/2026), sul sito, nella chat e nelle email agli host."""
+    """Chi paga in struttura pagava anche la fee di `fase188`: «l'ospite paga SEMPRE il prezzo
+    pulito» era falso in ogni lingua (24/12/2026), sul sito, nella chat e nelle email agli host.
+    Dal 25/12/2026 (voce 316) la fee non c'e' piu': i testi promettono di meno, e resta vero."""
 
     SEMPRE = re.compile(
         r"ospite paga sempre|guest always pays|huésped (?:siempre paga|paga siempre)|"
@@ -886,18 +955,22 @@ class TestLOspiteNonPagaSempreIlPrezzoPulito(unittest.TestCase):
                 risposta = chat._chisiamo_home(italiano)["risposta"]
                 self.assertRegex(risposta, r"(?:OSPITE che paga online|GUESTS who pay online)[^.,]*0%")
 
-    def test_la_simulazione_dice_la_fee_solo_se_il_motore_la_chiede(self):
+    def test_la_simulazione_dice_chi_paga_il_servizio_in_struttura(self):
+        """Voce 316: l'ospite spende uguale, il servizio lo paga l'host. La pagina lo diceva al
+        contrario in otto lingue, e la mappa dei testi da cambiare non la nominava."""
         import fase188_paga_struttura as ps
         r = ps.calcola(30000, 3, 3000)
-        chiede_la_fee = r["ospite_paga_totale_cents"] > 30000
-        self.assertEqual(chiede_la_fee, r["fee_cents"] > 0)
-        in_struttura = re.compile(r"in struttura|at the property|en el alojamiento|sur place|"
-                                  r"vor Ort|no alojamento|現地払い|到店支付")
+        self.assertEqual(r["ospite_paga_totale_cents"], 30000)
+        servizio = r"(?:in struttura|at the property|en el alojamiento|sur place|vor Ort|" \
+                   r"no alojamento|現地払い|到店支付)[^。]*?(?<!\d)%d%%" % (ps.SERVIZIO_BPS // 100)
+        stesso = re.compile(r"stesso prezzo|same price|mismo precio|même prix|denselben Preis|"
+                            r"mesmo preço|同じです|价格相同")
         testi = TestLEsempioDelleCommissioniDiceINumeriDelMotore._testi(self)
         self.assertEqual(len(testi), 9)
         for testo in testi:
             with self.subTest(testo[:40]):
-                self.assertEqual(chiede_la_fee, bool(in_struttura.search(testo)), testo[-160:])
+                self.assertRegex(testo, stesso)
+                self.assertRegex(testo, servizio)
 
     def test_chi_paga_online_legge_la_protezione_vera_non_una_totale(self):
         """La protezione e' una cosa precisa: i soldi restano fermi fino alla finestra di

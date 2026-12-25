@@ -273,8 +273,8 @@ class TestLeCifreFisseDelPagaInStrutturaSonoInEuro(unittest.TestCase):
     prende in EURO. Venivano sommate cosi' com'erano alle unita' minori di QUALUNQUE moneta:
     su un annuncio in yen 55 yen invece di 0,55 EUR, cioe' una copertura sotto costo. Si
     convertono col cambio del giorno e si arrotondano in su; con i cambi attivi ma senza il
-    tasso il «paga in struttura» non si offre (resta l'online, che non perde niente). La fee
-    per notte NON si converte: e' un guadagno, deciso nella moneta dell'annuncio."""
+    tasso il «paga in struttura» non si offre (resta l'online, che non perde niente). Il
+    servizio NON si converte: e' una percentuale (voce 316)."""
 
     class _Tassi:
         def __init__(self, t):
@@ -3647,17 +3647,17 @@ class TestGruppoANessunaPaginaDiStripeRestaApertaSenzaPadrone(_BancoDeiSoldiDelS
 
     def test_gA_in_struttura_se_il_cambio_cade_a_meta_la_pagina_del_totale_resta(self):
         """code-review del gruppo A: se il passaggio all'anticipo cade dopo aver creato la pagina (qui un
-        calcolo senza `fee_cents`), il ramo dice «resta ONLINE» e l'ospite paga il TOTALE: quella pagina
-        non si deve chiudere."""
+        calcolo senza `saldo_in_loco_cents`), il ramo dice «resta ONLINE» e l'ospite paga il TOTALE:
+        quella pagina non si deve chiudere."""
         import fase188_paga_struttura as _ps
         vero = _ps.calcola
 
-        def senza_fee(*a, **k):
+        def senza_saldo(*a, **k):
             r = dict(vero(*a, **k))
-            r.pop("fee_cents", None)
+            r.pop("saldo_in_loco_cents", None)
             return r
         self.pubblica("casa-ga5")
-        with mock.patch.object(_ps, "calcola", senza_fee):
+        with mock.patch.object(_ps, "calcola", senza_saldo):
             s, b = self._book("casa-ga5", 18, modo_pagamento="in_struttura")
         _deve(s == 201 and b.get("payment_url"), "PREMESSA: prenotazione con pagina", s, b)
         pagata = b["payment_url"].rsplit("/", 1)[-1]
@@ -13603,8 +13603,8 @@ class TestI9IlBonificoAspettaSeIlCorpoERotto(_BancoDeiBonifici):
                             for r in log.records if r.levelname == "ERROR"), log.output)
 
     def _penale_struttura(self, corpo):
-        """La penale della disdetta tardiva (PAGA IN STRUTTURA) con un corpo dato: la carta e'
-        finta e conta le chiamate, l'ora e' forzata a 2 ore dal check-in."""
+        """La penale di chi cancella un PAGA IN STRUTTURA il giorno stesso, con un corpo dato: la
+        carta e' finta e conta le chiamate."""
         carta = mock.Mock()
         carta.dettagli_pagamento_da_sessione.return_value = {"customer": "cus_1",
                                                              "payment_method": "pm_1"}
@@ -13613,15 +13613,12 @@ class TestI9IlBonificoAspettaSeIlCorpoERotto(_BancoDeiBonifici):
         pp.info.return_value = {"riferimento": "BVIP-PS", "corpo_json": corpo}
         router = fase83_server.RouterHTTP.__new__(fase83_server.RouterHTTP)
         router._sys = mock.Mock(carta=carta, pagamenti_pendenti=pp)
-        router._fuso_alloggio = lambda a: "UTC"
         router._transazioni_bloccate = lambda: False
+        router._penale_all_host = mock.Mock()       # la consegna all'host: test_paga_struttura_e2e
         v = {"alloggio_id": "x", "check_in": "2026-09-10", "check_out": "2026-09-11",
-             "prezzo_guest_cents": 12000, "valuta": "EUR"}
-        with mock.patch.dict(os.environ, {"PAGA_STRUTTURA_ATTIVO": "1"}), \
-                mock.patch.object(fase83_server, "_istante_checkin",
-                                  lambda ci, fuso="": 1_000_000 + 7200), \
-                mock.patch("time.time", lambda: 1_000_000.0):
-            return router._forse_penale_struttura("BVIP-PS", v, 0), carta
+             "politica": "non_rimborsabile", "prezzo_guest_cents": 12000, "valuta": "EUR"}
+        with mock.patch.dict(os.environ, {"PAGA_STRUTTURA_ATTIVO": "1"}):
+            return router._forse_penale_struttura("BVIP-PS", v, 0, False), carta
 
     def test_corpo_rotto_la_penale_in_struttura_si_ferma_e_lo_dice(self):
         """I9 parte 3: col corpo rotto la pagina dell'anticipo non si trovava e il motivo era
@@ -13630,7 +13627,7 @@ class TestI9IlBonificoAspettaSeIlCorpoERotto(_BancoDeiBonifici):
             esito, carta = self._penale_struttura("{rotto")
         self.assertEqual(esito.get("motivo"), "corpo_illeggibile", esito)
         self.assertIs(esito.get("applicata"), False, esito)          # T2: non «None»
-        self.assertEqual(esito.get("importo_cents"), 12000, esito)   # la prima notte, detta
+        self.assertEqual(esito.get("importo_cents"), 12000, esito)   # la notte intera, detta
         carta.dettagli_pagamento_da_sessione.assert_not_called()
         carta.addebita.assert_not_called()
         self.assertTrue(any("corpo_illeggibile" in r.getMessage() and "BVIP-PS" in r.getMessage()

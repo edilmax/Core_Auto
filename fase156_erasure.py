@@ -195,6 +195,14 @@ def obblighi_pendenti(sistema: Any, host_id: Any) -> Dict[str, Any]:
                 tot = sum(int(per_stato.get(s, 0) or 0) for s in _PAYOUT_IN_BALLO)
                 if tot > 0:
                     dovuti[valuta] = tot
+            # voce 316 (25/12): la penale di un «paga in struttura» aspetta 'in_attesa' (o
+            # 'trattenuto', se la banca la contesta) ma e' gia' dell'host: lo dice la garanzia. Gli
+            # altri 'in_attesa' sono di chi non ha pagato. Contestazione persa: si usa `forza`
+            for stato in ("in_attesa", "trattenuto"):
+                for r in (pay.tutti(stato=stato) if hasattr(pay, "tutti") else ()):
+                    if r["host_id"] == hid and str((gar.stato(r["prenotazione_id"]) or {}).get(
+                            "motivo")).startswith("penale_struttura:"):
+                        dovuti[r["valuta"]] = dovuti.get(r["valuta"], 0) + r["minori"]
             if dovuti:
                 motivi["payout_dovuto"] = dovuti
         except Exception:

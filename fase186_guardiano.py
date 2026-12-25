@@ -255,6 +255,16 @@ def _presi_a_mano_mai_confermati(sistema: Any, ora_ts: int) -> List[Dict[str, An
             if int(r.get("ts", 0)) < soglia and _in_mano_a_una_persona(sistema, r)]
 
 
+def quota_dell_host(garanzie: Any, r: Dict[str, Any], stato_pendente: str) -> bool:
+    """Voce 316 (25/12): True se il bonifico `r` su una prenotazione chiusa e' la penale di chi ha
+    cancellato, che e' dell'host: non c'e' niente da recuperare, e un allarme insegnerebbe a
+    ignorarli. La stessa regola di chi paga (fase83 `_trasferisci_sotto_chiave`): garanzia divisa,
+    e mai oltre la quota che gli assegna. La usa anche `_segui_bonifici_in_viaggio`."""
+    g = (garanzie.stato(r["prenotazione_id"]) if garanzie is not None else None) or {}
+    return (stato_pendente == "rimborsato" and g.get("stato") == "risolto"
+            and r["minori"] <= g["host_riceve_cents"])
+
+
 def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, Any]]]:
     """Soldi ancora incamminati verso l'host per una prenotazione che l'ospite si e' vista
     RIMBORSARE, o che l'host ha CANCELLATO. E' la PERDITA PIENA documentata in fase83: il
@@ -277,6 +287,7 @@ def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, 
 
     payout_ko: List[Dict[str, Any]] = []
     pay = getattr(sistema, "payout", None)
+    gar = getattr(sistema, "garanzia", None)
     if pay is not None:
         for stato in _STATI_PAYOUT_VERSO_HOST:
             # errore -> `_prova` lo registra come CIECO: qui tornare [] direbbe «nessun
@@ -284,11 +295,10 @@ def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, 
             righe = pay.tutti(stato=stato, limit=5000)
             for r in righe:
                 sr = _stato_rimborso(r.get("prenotazione_id"))
-                if sr:
+                if sr and not quota_dell_host(gar, r, sr):
                     payout_ko.append({**r, "stato_pendente": sr})
 
     escrow_ko: List[Dict[str, Any]] = []
-    gar = getattr(sistema, "garanzia", None)
     if gar is not None:
         # SEGNALAZIONE IN ANTICIPO: TUTTI gli escrow 'in_garanzia' (rilascio passato O FUTURO)
         # su una prenotazione rimborsata sono un'incoerenza -> il flusso di rimborso ha lasciato

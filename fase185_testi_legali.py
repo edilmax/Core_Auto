@@ -42,7 +42,7 @@ LINGUA_CHE_FA_FEDE = "it"
 # caso di divergenza fa fede l'italiano — la clausola resta dentro ogni versione.
 LINGUA_RIPIEGO = "en"
 
-TERMINI_VERSIONE = "2026-09-29"   # indirizzo del gestore corretto: Via Palestro (D1 della prova vera)
+TERMINI_VERSIONE = "2026-12-25"   # punto 7: cosa perde chi cancella un «Paga in struttura» (voce 316)
 PRIVACY_VERSIONE = "2026-10-01"   # i dati del check-in per la Questura (art. 109 TULPS)
 
 # Per quanti ANNI si tengono le comunicazioni di una prenotazione (chat e prove foto).
@@ -176,10 +176,16 @@ Le condizioni di cancellazione sono indicate su ogni annuncio. Se l'Host cancell
 prenotazione gia' pagata, o l'alloggio risulta non disponibile, e' dovuta una penale pari
 al {PENALE}% dell'importo, compensata dagli incassi futuri dell'Host o registrata come
 debito.
-Se l'Ospite cancella, gli viene restituita la parte del prezzo prevista dalla politica di
-cancellazione dell'annuncio, piu' la tassa di soggiorno per intero, senza alcuna trattenuta a
-suo carico. Se cancella entro 48 ore dalla prenotazione e mancano almeno 3 giorni all'arrivo,
-il rimborso e' totale, qualunque sia la politica.
+Se l'Ospite ha pagato online e cancella, gli viene restituita la parte del prezzo prevista
+dalla politica di cancellazione dell'annuncio, piu' la tassa di soggiorno per intero, senza
+alcuna trattenuta a suo carico.
+Se l'Ospite ha scelto «Paga in struttura» e cancella, l'anticipo versato online non viene
+restituito e, sulla carta usata per l'anticipo, puo' essere addebitata la penale prevista dalla
+politica di cancellazione dell'annuncio, mai superiore al prezzo di una notte. L'importo massimo
+della penale e' indicato prima di pagare l'anticipo.
+Se l'Ospite cancella entro 48 ore dalla prenotazione e mancano almeno 3 giorni all'arrivo,
+qualunque sia la politica, tutto cio' che ha pagato online gli viene restituito e non e' dovuta
+alcuna penale.
 
 8. RECENSIONI
 Le recensioni sono ammesse solo dopo un soggiorno reale e concluso, una sola volta per
@@ -252,10 +258,14 @@ the position is regularised.
 Cancellation conditions are shown on each listing. If the Host cancels an already paid
 booking, or the accommodation turns out to be unavailable, a penalty equal to {PENALE}% of
 the amount is due, offset against the Host's future earnings or recorded as a debt.
-If the Guest cancels, they get back the part of the price set by the listing's cancellation
-policy, plus the tourist tax in full, with no deduction charged to them. If they cancel
-within 48 hours of booking and at least 3 days before arrival, the refund is in full,
-whatever the policy.
+If the Guest paid online and cancels, they get back the part of the price set by the listing's
+cancellation policy, plus the tourist tax in full, with no deduction charged to them.
+If the Guest chose «Pay at the property» and cancels, the deposit paid online is not returned
+and the penalty set by the listing's cancellation policy, never more than the price of one
+night, may be charged to the card used for the deposit. The maximum penalty is shown before the
+deposit is paid.
+If the Guest cancels within 48 hours of booking and at least 3 days before arrival, whatever the
+policy, everything they paid online is returned and no penalty is due.
 
 8. REVIEWS
 Reviews are allowed only after a real, completed stay, once per booking. Offensive, false
@@ -332,10 +342,16 @@ Las condiciones de cancelacion se indican en cada anuncio. Si el Anfitrion cance
 reserva ya pagada, o el alojamiento resulta no disponible, se devenga una penalizacion
 igual al {PENALE}% del importe, compensada con los cobros futuros del Anfitrion o
 registrada como deuda.
-Si el Huesped cancela, se le devuelve la parte del precio prevista por la politica de
-cancelacion del anuncio, mas el impuesto turistico integro, sin ninguna retencion a su cargo.
-Si cancela dentro de las 48 horas siguientes a la reserva y faltan al menos 3 dias para la
-llegada, el reembolso es total, sea cual sea la politica.
+Si el Huesped ha pagado online y cancela, se le devuelve la parte del precio prevista por la
+politica de cancelacion del anuncio, mas el impuesto turistico integro, sin ninguna retencion a
+su cargo.
+Si el Huesped ha elegido «Paga en el alojamiento» y cancela, el anticipo pagado online no se
+devuelve y, en la tarjeta usada para el anticipo, puede cargarse la penalizacion prevista por la
+politica de cancelacion del anuncio, nunca superior al precio de una noche. El importe maximo de
+la penalizacion se indica antes de pagar el anticipo.
+Si el Huesped cancela dentro de las 48 horas siguientes a la reserva y faltan al menos 3 dias
+para la llegada, sea cual sea la politica, se le devuelve todo lo que ha pagado online y no se
+debe ninguna penalizacion.
 
 8. VALORACIONES
 Las valoraciones solo se admiten tras una estancia real y concluida, una sola vez por
@@ -412,10 +428,15 @@ Les conditions d'annulation sont indiquees sur chaque annonce. Si l'Hote annule 
 reservation deja payee, ou si le logement se revele indisponible, une penalite egale a
 {PENALE}% du montant est due, compensee sur les encaissements futurs de l'Hote ou
 enregistree comme dette.
-Si le Voyageur annule, il recupere la part du prix prevue par la politique d'annulation de
-l'annonce, plus la taxe de sejour en totalite, sans aucune retenue a sa charge. S'il annule
-dans les 48 heures suivant la reservation et qu'il reste au moins 3 jours avant l'arrivee,
-le remboursement est integral, quelle que soit la politique.
+Si le Voyageur a paye en ligne et annule, il recupere la part du prix prevue par la politique
+d'annulation de l'annonce, plus la taxe de sejour en totalite, sans aucune retenue a sa charge.
+Si le Voyageur a choisi «Payer sur place» et annule, l'acompte verse en ligne n'est pas rendu
+et la penalite prevue par la politique d'annulation de l'annonce, jamais superieure au prix
+d'une nuit, peut etre debitee sur la carte utilisee pour l'acompte. Le montant maximal de la
+penalite est indique avant le paiement de l'acompte.
+Si le Voyageur annule dans les 48 heures suivant la reservation et qu'il reste au moins 3 jours
+avant l'arrivee, quelle que soit la politique, tout ce qu'il a paye en ligne lui est rendu et
+aucune penalite n'est due.
 
 8. AVIS
 Les avis ne sont admis qu'apres un sejour reel et acheve, une seule fois par reservation.
@@ -492,10 +513,17 @@ Die Stornobedingungen sind bei jedem Inserat angegeben. Storniert der Gastgeber 
 bereits bezahlte Buchung oder ist die Unterkunft nicht verfuegbar, faellt eine
 Vertragsstrafe in Hoehe von {PENALE}% des Betrags an, die mit kuenftigen Einnahmen des
 Gastgebers verrechnet oder als Verbindlichkeit erfasst wird.
-Storniert der Gast, erhaelt er den Teil des Preises zurueck, den die Stornobedingungen des
-Inserats vorsehen, dazu die Kurtaxe vollstaendig, ohne jeden Abzug zu seinen Lasten. Storniert
-er innerhalb von 48 Stunden nach der Buchung und mindestens 3 Tage vor der Anreise, wird der
-volle Betrag erstattet, unabhaengig von den Stornobedingungen.
+Hat der Gast online bezahlt und storniert, erhaelt er den Teil des Preises zurueck, den die
+Stornobedingungen des Inserats vorsehen, dazu die Kurtaxe vollstaendig, ohne jeden Abzug zu
+seinen Lasten.
+Hat der Gast «Vor Ort zahlen» gewaehlt und storniert, wird die online geleistete Anzahlung nicht
+erstattet, und die Karte, mit der die Anzahlung bezahlt wurde, kann mit der in den
+Stornobedingungen des Inserats vorgesehenen Stornogebuehr belastet werden, die nie hoeher ist
+als der Preis einer Nacht. Der Hoechstbetrag der Stornogebuehr wird vor der Zahlung der
+Anzahlung angezeigt.
+Storniert der Gast innerhalb von 48 Stunden nach der Buchung und mindestens 3 Tage vor der
+Anreise, wird unabhaengig von den Stornobedingungen alles online Gezahlte erstattet und keine
+Stornogebuehr faellig.
 
 8. BEWERTUNGEN
 Bewertungen sind nur nach einem tatsaechlichen und abgeschlossenen Aufenthalt zulaessig,
@@ -570,10 +598,16 @@ As condicoes de cancelamento sao indicadas em cada anuncio. Se o Anfitriao cance
 reserva ja paga, ou se o alojamento nao estiver disponivel, e devida uma penalizacao
 igual a {PENALE}% do montante, compensada com os recebimentos futuros do Anfitriao ou
 registada como divida.
-Se o Hospede cancelar, recebe de volta a parte do preco prevista pela politica de
-cancelamento do anuncio, mais a taxa turistica na totalidade, sem qualquer retencao a seu
-cargo. Se cancelar nas 48 horas seguintes a reserva e faltarem pelo menos 3 dias para a
-chegada, o reembolso e total, seja qual for a politica.
+Se o Hospede tiver pago online e cancelar, recebe de volta a parte do preco prevista pela
+politica de cancelamento do anuncio, mais a taxa turistica na totalidade, sem qualquer retencao
+a seu cargo.
+Se o Hospede tiver escolhido «Pagar no alojamento» e cancelar, o adiantamento pago online nao e
+devolvido e, no cartao usado para o adiantamento, pode ser cobrada a penalizacao prevista pela
+politica de cancelamento do anuncio, nunca superior ao preco de uma noite. O montante maximo da
+penalizacao e indicado antes de pagar o adiantamento.
+Se o Hospede cancelar nas 48 horas seguintes a reserva e faltarem pelo menos 3 dias para a
+chegada, seja qual for a politica, e-lhe devolvido tudo o que pagou online e nao e devida
+qualquer penalizacao.
 
 8. AVALIACOES
 As avaliacoes so sao admitidas apos uma estadia real e concluida, uma unica vez por
@@ -622,7 +656,9 @@ BookinVIP は宿泊施設を所有・運営・管理しません。宿泊契約�
 
 7. キャンセルおよび違約金
 キャンセル条件は各掲載に表示されます。ホストが支払済みの予約を取り消した場合、または宿泊施設が利用できない場合、金額の {PENALE}% に相当する違約金が発生し、ホストの将来の入金から相殺されるか、債務として記録されます。
-ゲストがキャンセルした場合、掲載のキャンセルポリシーに定める代金の部分に加えて宿泊税の全額が返金され、ゲストの負担で差し引かれることはありません。予約から48時間以内にキャンセルし、到着まで3日以上ある場合は、ポリシーにかかわらず全額が返金されます。
+オンラインで支払ったゲストがキャンセルした場合、掲載のキャンセルポリシーに定める代金の部分に加えて宿泊税の全額が返金され、ゲストの負担で差し引かれることはありません。
+「現地払い」を選んだゲストがキャンセルした場合、オンラインで支払った前金は返金されず、前金の支払いに使用したカードに、掲載のキャンセルポリシーに定める違約金（最大で宿泊料金1泊分）が請求されることがあります。違約金の上限額は、前金の支払い前に表示されます。
+予約から48時間以内にキャンセルし、到着まで3日以上ある場合は、ポリシーにかかわらず、オンラインで支払った全額が返金され、違約金は発生しません。
 
 8. レビュー
 レビューは、実際に完了した宿泊の後に、予約ごとに1回のみ投稿できます。侮辱的、虚偽または宣伝目的の内容は削除されることがあります。
@@ -665,7 +701,9 @@ BookinVIP 不拥有、不经营也不控制任何住宿。住宿合同直接在�
 
 7. 取消与违约金
 取消条件在每个房源页面列明。若房东取消已付款的预订，或住宿实际不可用，应支付相当于订单金额 {PENALE}% 的违约金，该款项将从房东未来收入中抵扣或记录为欠款。
-房客取消预订时，将退还房源取消政策所规定的价款部分，以及住宿税全额，不作任何扣除。若在预订后48小时内取消且距入住至少还有3天，则无论取消政策如何，均全额退款。
+在线付款的房客取消预订时，将退还房源取消政策所规定的价款部分，以及住宿税全额，不作任何扣除。
+选择「到店支付」的房客取消预订时，在线支付的订金不予退还，并可能从支付订金所用的银行卡中收取房源取消政策所规定的违约金，最高不超过一晚的房价。违约金的最高金额会在支付订金之前显示。
+若在预订后48小时内取消且距入住至少还有3天，则无论取消政策如何，在线支付的款项全额退还，且无需支付违约金。
 
 8. 评价
 仅允许在真实且已完成的住宿之后发表评价，每笔预订限一次。侮辱性、虚假或商业推广内容可能被删除。

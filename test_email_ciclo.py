@@ -387,6 +387,12 @@ class TestEmailCiclo(unittest.TestCase):
         # credito anti-rimpianto mostrato solo se c'è
         self.assertIn("Credito Viaggio", corpo_cancellazione_html("Casa", 0, "EUR", 900, lingua="it"))
         self.assertNotIn("Credito Viaggio", corpo_cancellazione_html("Casa", 0, "EUR", 0))
+        # la penale di un «paga in struttura» (voce 316): scritta se c'è, e sempre ripulita
+        self.assertIn("Penale: 100.00 EUR", corpo_cancellazione_html(
+            "Casa", 0, "EUR", penale_testo="Penale: 100.00 EUR"))
+        self.assertNotIn("<script>", corpo_cancellazione_html("Casa", 0, "EUR", penale_testo=ostile))
+        self.assertEqual(corpo_cancellazione_html("Casa", 0, "EUR", penale_testo=""),
+                         corpo_cancellazione_html("Casa", 0, "EUR"))
         # esito controversia: rimborso vs nessun rimborso
         self.assertIn("50.00 EUR", corpo_esito_controversia_html(5000, "EUR", lingua="it"))
         self.assertIn("non è stato riconosciuto", corpo_esito_controversia_html(0, "EUR", lingua="it"))

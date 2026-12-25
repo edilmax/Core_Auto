@@ -703,7 +703,8 @@ class TestContrattoJSON(_Base):
         """Blocco 'paga in struttura' (fase188) SEMPRE presente nel preventivo — e' contratto,
         non un extra opzionale. Spento (PAGA_STRUTTURA_ATTIVO!=1) dice onestamente
         accettato=False e non mostra cifre; acceso, i suoi conti tornano al centesimo:
-        ospite_paga == totale + fee(1.50 a notte) e anticipo + saldo == ospite_paga."""
+        ospite_paga == totale (il servizio lo paga l'host: voce 316) e anticipo + saldo ==
+        ospite_paga; la penale piu' alta di chi cancella non supera una notte."""
         q = self.quota(self.slug, notti=3, ospiti=2)
         self.assertEqual(q["paga_in_struttura"], {"accettato": False},
                          "spento deve dire solo accettato=False: %r" % (q["paga_in_struttura"],))
@@ -712,11 +713,12 @@ class TestContrattoJSON(_Base):
         pis = q["paga_in_struttura"]
         self.schema(pis, {"accettato": bool, "ospite_paga_totale_cents": int,
                           "anticipo_online_cents": int, "saldo_in_loco_cents": int,
-                          "fee_cents": int}, "paga_in_struttura")
+                          "penale_cents": int}, "paga_in_struttura")
         self.assertIs(pis["accettato"], True, pis)
-        self.assertEqual(pis["fee_cents"], 150 * 3, pis)
-        self.assertEqual(pis["ospite_paga_totale_cents"], q["totale_cents"] + pis["fee_cents"],
-                         "in struttura l'ospite paga il soggiorno + la fee: %r" % (pis,))
+        self.assertEqual(pis["ospite_paga_totale_cents"], q["totale_cents"],
+                         "in struttura l'ospite spende quanto online: %r" % (pis,))
+        self.assertGreater(pis["penale_cents"], 0, pis)
+        self.assertLessEqual(pis["penale_cents"], q["prezzo_guest_cents"] // 3, pis)
         self.assertEqual(pis["anticipo_online_cents"] + pis["saldo_in_loco_cents"],
                          pis["ospite_paga_totale_cents"],
                          "anticipo + saldo non fa il totale (un cent perso): %r" % (pis,))

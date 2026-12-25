@@ -431,12 +431,15 @@ e al riscatto non può superare il nostro margine su quella prenotazione
 ### 1.7 Paga in struttura — ACCESO in produzione
 
 Misurato il 2026-10-13 sul server: `PAGA_STRUTTURA_ATTIVO=1`.
-L'ospite sceglie se pagare **online** (prezzo pulito, soldi in garanzia) o **in struttura**.
-In struttura, online paga solo un **anticipo**: la nostra commissione, un servizio di
-**1,50 € a notte** a suo carico e la copertura della carta. Il resto lo dà all'host di persona
-(`fase188_paga_struttura.py:4-31`, `:41`).
-- Cancellazione normale: l'anticipo **non si rende**, tranne nelle 48 ore (`fase83_server.py:7878-7882`).
-- Cancellazione a **meno di 24 ore** dall'arrivo (ore vere, dalle 15:00 del posto): si addebita la **prima notte** sulla carta salvata (`fase83_server.py:8137`, `:8144`).
+L'ospite sceglie se pagare **online** (soldi in garanzia) o **in struttura**: spende uguale.
+In struttura, online paga solo un **anticipo**, che teniamo noi: la nostra commissione, un servizio
+del **3% del soggiorno** (tassa di soggiorno esclusa) e il costo della carta sul solo anticipo. Li
+paga l'**host**, al posto della tariffa tecnica: il resto del prezzo lo prende lui di persona
+(`calcola`, `fase188_paga_struttura.py`; D-17).
+- L'anticipo **non si rende**, tranne nelle 48 ore (se mancano almeno 3 giorni) o se cancella l'host.
+- La **penale** è quella della politica scelta dall'host, **mai più di una notte**; nelle 48 ore non c'è. L'ospite legge la cifra massima prima di pagare (`penale_cents`, `fase188_paga_struttura.py`).
+- La penale va all'**host**, tolta la tariffa tecnica, **7 giorni** dopo la cancellazione, se la banca non la contesta (`_penale_all_host` e `_matura_penali_struttura`, `fase83_server.py`).
+- L'anticipo e la penale stanno nel giornale; il totale e la tassa no, perché li prende l'host.
 - Il saldo pagato in struttura non passa da noi: se c'è un problema, **non possiamo renderlo**.
 - Il **rimborso dal pannello dell'admin** restituisce **solo l'anticipo**, cioè quello che è passato da Stripe; anche il debito scritto nel giornale è l'anticipo. Il saldo pagato di persona è fra ospite e host (`_admin_rimborso`, `fase83_server.py:5206-5207`; D-13).
 
@@ -459,12 +462,11 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 - **F1, F2 e (ad) sono riparati nel codice il 2026-10-14** (§1.2 punto 7 e §1.9; guardie `test_fase83_server.TestUnaControversiaApertaFermaISoldi`, viste rosse prima). Restano **non coperti**: il rimborso dell'admin dal pannello durante una controversia, e l'host che cancella dopo l'arrivo.
 - **(ai)** Le pagine non spiegano i quattro rifiuti nuovi (`non_ancora_arrivato`, `finestra_chiusa`, `controversia_aperta`, `decide_la_banca`): chi preme troppo presto legge solo «Operazione non riuscita». E il pulsante «la banca ha deciso» c'è solo nell'API, non nel pannello.
 - **(aa)** Il menu dell'host dice «Gratuita fino a **24h** prima» (`deploy/host.html:381`), ma il motore conta **giorni di calendario** (`fase83_server.py:7832`): chi cancella alle 23 del giorno prima riprende tutto.
-- **(ab)** Nello stesso prodotto ci sono **due penali diverse**: online metà del totale (§1.3), in struttura la prima notte (§1.7).
 - **(aj)** Le Filippine (Manila, Cebu) non sono nella tabella dei fusi orari (`fase187_fuso_orario.py:65-77`): lì il pass della serratura, le recensioni e la cancellazione usano l'ora prudente, non quella del posto. I due pulsanti no: si aprono al primo arrivo possibile (§1.2, punto 7).
 - **B9** — al riscatto il Credito Viaggio non supera il nostro margine: con un host nei primi 90 giorni (commissione zero) vale **zero**, mentre l'email all'ospite annuncia la cifra piena, fino a 50 € (`fase59_concierge.py:535-536`).
 - **B10** — il Credito Viaggio è **al portatore**: non porta l'email di nessuno (`fase83_server.py:8378`), quindi chi ha il codice lo spende.
 - Il **contratto dell'host** non nomina le 48 ore (ART. 6-TER, `fase163_accettazioni.py:129-135`): chi sceglie «non rimborsabile» rende comunque tutto nelle 48 ore, e il contratto non glielo dice. I Termini dell'ospite invece lo dicono.
-- **Paga in struttura**: per l'ospite che **non si presenta e non cancella** non c'è penale, perché manca chi la faccia partire.
+- **Paga in struttura**: per l'ospite che **non si presenta e non cancella** non c'è penale, perché manca chi la faccia partire. E la strada nuova (servizio all'host, penale all'host) è provata sul banco, **mai con soldi veri**.
 - **Non guardato**: il primo bonifico vero legato al suo pagamento (`source_transaction`) sul pannello di Stripe. I pagamenti veri non girano nella CI (§9).
 - **Non guardato (DATE-311, 2026-10-19)**: riparate le due letture della data d'arrivo in `fase83_server.py`, ma nel codice di produzione ci sono altre letture di date con `fromisoformat` (48 righe in tutto, contate col grep il 2026-10-19), fra cui `fase187_fuso_orario.py:121` che calcola l'arrivo quando l'alloggio ha un fuso: sul Python del server possono accettare le stesse forme strane. Da cercare una per una.
 
@@ -482,15 +484,15 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 - *Stato:* lo sconto per il «non rimborsabile» scritto lì non è mai stato acceso. Le 48 ore sono precisate dalla D-06.
 - *Fonte:* il documento del 10/07, tolto dalla cartella il 2026-10-13 perché questo capitolo lo sostituisce: si rilegge con `git show 74ca4da:_archivio/STRATEGIA_CANCELLAZIONE.md`; nel codice `fase111_cancellazione.py:25-28`.
 
-**D-02 · 2026-07-22 · Paga in struttura** — ✅ VALIDA, accesa in produzione
+**D-02 · 2026-07-22 · Paga in struttura** — ✅ VALIDA, accesa in produzione; chi paga il servizio è SOSTITUITO DA D-17
 - *Chi:* il fondatore, dopo l'analisi dei colossi.
 - *Decisione:* due modi di pagare; in struttura l'ospite paga 1,50 € a notte in più e online solo un anticipo.
-- *Fonte:* `fase188_paga_struttura.py:4-31`.
+- *Fonte:* `git show 5ebde09:fase188_paga_struttura.py`, righe 4-31.
 
-**D-03 · 2026-07-23 · Paga in struttura: la penale è la prima notte** — ✅ VALIDA (vedi domanda (ab))
+**D-03 · 2026-07-23 · Paga in struttura: la penale è la prima notte** — ⛔ SOSTITUITA DA D-17
 - *Chi:* il fondatore («regola DECISA dal fondatore»).
 - *Decisione:* cancellazione normale = si tiene solo l'anticipo; a meno di 24 ore dall'arrivo si addebita la prima notte.
-- *Fonte:* `REGISTRO_INGEGNERIA.md:14231`; nel codice `fase83_server.py:8137`, `:8144`.
+- *Fonte:* `REGISTRO_INGEGNERIA.md:14231`; il codice di allora in `git show 5ebde09:fase83_server.py`, `_forse_penale_struttura`.
 
 **D-04 · 2026-08-10 · Tariffa tecnica 5% + 0,25 € (7% + 0,25 € fuori euro)** — ✅ VALIDA
 - *Chi:* il fondatore.
@@ -565,10 +567,15 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 - *Perché:* con addebiti e trasferimenti separati il saldo è della piattaforma; la «Funds segregation» di Stripe, che terrebbe i soldi separati e protetti, oggi c'è solo in BE CH DE DK ES FR GB NL SE US.
 - *Fonte:* docs.stripe.com/connect/separate-charges-and-transfers e docs.stripe.com/connect/funds-segregation, letti il 2026-10-22.
 
+**D-17 · 2026-12-25 · Paga in struttura: il servizio lo paga l'host, la penale è sua** — ✅ VALIDA
+- *Chi:* il fondatore («autorizzato» del 25/12).
+- *Decisione:* l'ospite spende uguale online e in struttura; il servizio del 3% del soggiorno lo paga l'host. Chi cancella perde l'anticipo e paga la penale della politica dell'host, col tetto di una notte: va all'host, tolta la tariffa tecnica, dopo 7 giorni. Nelle 48 ore non perde niente. Anticipo e penale entrano nel giornale.
+- *Perché:* la penale restava a noi e all'ospite non era scritta da nessuna parte; l'anticipo non entrava nei conti.
+- *Fonte:* voci 316 e 323 di `RIPRENDI_QUI.md`; guardie `test_paga_struttura_e2e.TestLaPenaleInStrutturaVaAllHost` e `TestLAnticipoEntraNeiConti`.
+
 ### Domande aperte — le decide il fondatore (soldi e strategia)
 
 - **(aa)** 24 ore o giorni di calendario? Si corregge la scritta del menu o il motore?
-- **(ab)** Una penale sola (la prima notte per tutti, come fanno Airbnb e Booking) o le due di oggi?
 - **(r)** Il Credito Viaggio: oggi vale zero con gli host nei primi 90 giorni (B9) ed è al portatore (B10). Come deve funzionare?
 - **Le 48 ore**: uguali in tutto il mondo o legate al luogo dell'alloggio? La ricerca del 2026-08-20 dice: troppe per l'Europa, il doppio di quanto chiede la California, forse poche per il Brasile (`REGISTRO_INGEGNERIA.md:7192`).
 - **L'IVA nel confronto con Airbnb e il forfettario** (il fondatore, 2026-10-22): Airbnb prende il 15,5% e sulla sua commissione si applica l'IVA del 22% (le fonti lette non dicono se è dentro o si aggiunge: se si aggiunge, l'host italiano paga circa il 18,9%); noi, in regime forfettario, sulla commissione non mettiamo IVA. Da far confermare al commercialista: il limite degli 85.000 € di ricavi, e se le commissioni di Stripe (fornitore irlandese) chiedono un'autofattura o l'IVA integrata.

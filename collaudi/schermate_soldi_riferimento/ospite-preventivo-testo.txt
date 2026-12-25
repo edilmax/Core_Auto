@@ -1,8 +1,8 @@
 - text: Totale (3 x notte) € 540.00 Totale € 540.00 EUR 💳 Come vuoi pagare?
 - radio "✅ Paga ora online — prezzo pieno — € 540.00" [checked]
 - text: ✅ Paga ora online — prezzo pieno — € 540.00
-- 'radio "🏠 Paga in struttura — € 544.50 Se scegli questa opzione: anticipo ora € 61.57 + saldo di persona alla struttura € 482.93 (include una piccola fee di servizio € 4.50)."'
-- text: "🏠 Paga in struttura — € 544.50 Se scegli questa opzione: anticipo ora € 61.57 + saldo di persona alla struttura € 482.93 (include una piccola fee di servizio € 4.50). 🛡️ Pagando online tratteniamo noi l’importo fino a 24 ore dopo il check-in: se entro quelle 24 ore segnali un problema, l’host non viene pagato finché non si decide. Se cancelli, il rimborso segue la politica dell’annuncio. Il saldo che paghi di persona non passa da noi: non possiamo rimborsarlo. 👥 Dividi tra amici:"
+- 'radio "🏠 Paga in struttura — € 540.00 Se scegli questa opzione: anticipo ora € 73.89 + saldo di persona alla struttura € 466.11. Se cancelli, l’anticipo non torna e può esserci una penale, al massimo € 180.00. Se cancelli entro 48 ore dalla prenotazione, almeno 3 giorni prima dell’arrivo, non perdi niente."'
+- text: "🏠 Paga in struttura — € 540.00 Se scegli questa opzione: anticipo ora € 73.89 + saldo di persona alla struttura € 466.11. Se cancelli, l’anticipo non torna e può esserci una penale, al massimo € 180.00. Se cancelli entro 48 ore dalla prenotazione, almeno 3 giorni prima dell’arrivo, non perdi niente. 🛡️ Pagando online tratteniamo noi l’importo fino a 24 ore dopo il check-in: se entro quelle 24 ore segnali un problema, l’host non viene pagato finché non si decide. Se cancelli, il rimborso segue la politica dell’annuncio. Il saldo che paghi di persona non passa da noi: non possiamo rimborsarlo. 👥 Dividi tra amici:"
 - combobox "Dividi tra amici:":
   - option "1" [selected]
   - option "2"

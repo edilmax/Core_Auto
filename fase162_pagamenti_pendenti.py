@@ -96,9 +96,13 @@ _AMMESSI = _sorgenti_ammesse()
 # `blocco_sostituito_ts` (g3-v4a, 3/12) NON e' fra questi: lo scrive solo `salva_stripe_session`,
 # nella transazione che salva il pagamento vero che sostituisce un blocco annullato, e
 # `segna_blocco` lo rifiuta apposta (nessun altro puo' dire «i soldi sono entrati»).
+# `penale_pi` (voce 316, 25/12): l'addebito della penale di un «paga in struttura» cancellato. E' un
+# pagamento diverso dall'anticipo (`stripe_pi`): a lui si lega il bonifico all'host, e da lui si
+# ritrova la prenotazione se la banca lo contesta.
+# `anticipo_confermato` (voce 323): confermata col libro fermo (503, Stripe ritentera').
 CAMPI_BLOCCO = ("blocco_pi", "blocco_incassa_dal_ts", "blocco_incassato_ts",
                 "blocco_annullato_ts", "blocco_rimborso_dovuto_cents", "pagamento_tardivo",
-                "sconto_host_ts")
+                "sconto_host_ts", "penale_pi", "anticipo_confermato")
 
 
 def blocco_della_carta(corpo: Any, riferimento: Any = "-") -> Dict[str, Any]:
@@ -1122,8 +1126,9 @@ class PagamentiPendenti:
         return self._riga(r) if r is not None else None
 
     def per_payment_intent(self, pi: Any) -> Optional[Dict[str, Any]]:
-        """La prenotazione pagata con `pi` (lo `stripe_pi` salvato dal webhook, o il `blocco_pi`
-        del blocco sulla carta). C53-B1-4: le contestazioni della carta arrivano col solo
+        """La prenotazione pagata con `pi` (lo `stripe_pi` salvato dal webhook, il `blocco_pi`
+        del blocco sulla carta, o il `penale_pi` della penale in struttura). C53-B1-4: le
+        contestazioni della carta arrivano col solo
         payment_intent. None se nessuna. Sola lettura; un archivio illeggibile SOLLEVA (chi
         chiama risponde 503 e Stripe ritenta). `instr` restringe soltanto: decide il confronto
         esatto sui campi. Una riga rotta si salta; ma se contiene QUEL pagamento a parola intera
@@ -1150,7 +1155,7 @@ class PagamentiPendenti:
                 continue
             except ValueError:
                 continue                  # JSON valido ma non un oggetto: non e' una prenotazione
-            if pi in (dj.get("stripe_pi"), dj.get("blocco_pi")):
+            if pi in (dj.get("stripe_pi"), dj.get("blocco_pi"), dj.get("penale_pi")):
                 return self._riga(r)
         if rotta is not None:
             logger.error("ARCHIVIO | codice: corpo_illeggibile | punto: per_payment_intent | "

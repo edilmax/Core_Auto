@@ -281,7 +281,7 @@ NOSTRE = {
     # delle nostre funzioni, la nostra chiave `riferimento` dentro `metadata`
     "fase83_server:_bonifico_tornato": ("a_mano", "causale", "evento_id", "importo_cents", "riferimento",
                                         "soggetto", "tipo", "valuta"),
-    "fase83_server:_contestazione_carta": ("motivo", "ok", "riferimento", "stato"),
+    "fase83_server:_contestazione_carta": ("motivo", "ok", "penale_pi", "riferimento", "stato"),
     "fase83_server:_contestazione_chiusa": ("riferimento",),
     "fase83_server:_webhook_stripe": ("motivo", "ok", "pi", "riferimento", "stato",
                                       "host_id", "scopo",            # chiavi nostre in `metadata`
