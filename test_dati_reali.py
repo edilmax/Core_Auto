@@ -1046,7 +1046,9 @@ class TestSitoInteroSuDatiVeri(unittest.TestCase):
                                {"alloggio": C.SLUG_ROMA, "da": "2026-09-01",
                                 "a": "2026-09-11"})
         self.assertEqual(stato, 200, m)
-        self.assertEqual(m["revenue_cents"], 75500)
+        # le tre notti pagate. Voce 344 (26/12): la notte del 10 (REF_ATTESA) e' un hold scaduto e
+        # MAI pagato: occupa ancora la stanza (l'occupazione non cambia), ma non e' un guadagno
+        self.assertEqual(m["revenue_cents"], 3 * 18500)
         self.assertEqual(m["occupazione_bps"], 4444)
         self.assertEqual((m["prenotazioni_attive"], m["prenotazioni_rimborsate"]), (4, 1))
         self.assertEqual(m["money_unit"], "cents_integer")

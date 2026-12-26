@@ -125,6 +125,27 @@ class TestUnTitoloNonNascondeUnBloccoDaIncassare(unittest.TestCase):
         self.p.segna_blocco("R-t3", blocco_incassato_ts=1500)
         self.assertEqual([], self.p.blocchi_aperti())
 
+    def test_351_da_finire_solo_le_pagate_con_la_decisione_scritta(self):
+        """Voce 351 (26/12): il giro orario finisce le cancellazioni rimaste a meta'. Le trova dalla
+        decisione scritta; un titolo con quella parola non e' una decisione. Le piu' vecchie prima."""
+        ora = [1000]
+        p = crea_pagamenti_pendenti(":memory:", orologio=lambda: ora[0])
+        p.inizializza_schema()
+        for rif, titolo in (("R-b", "Casa"), ("R-a", "Casa"), ("R-chiusa", "Casa"),
+                            ("R-attesa", "Casa"), ("R-titolo", '"cancellazione_decisa": 1')):
+            ora[0] += 10
+            p.registra(rif, alloggio_id="casa", check_in="2027-01-10", check_out="2027-01-12",
+                       idem_key="k-" + rif, scadenza_ts=9000,
+                       corpo_json=json.dumps({"titolo": titolo}))
+            if rif != "R-attesa":
+                self.assertTrue(p.conferma(rif), "PREMESSA: pagata")
+            if rif != "R-titolo":
+                self.assertTrue(p.segna_blocco(
+                    rif, cancellazione_decisa={"giorni": 0, "ripensamento": False}), "PREMESSA")
+        self.assertTrue(p.marca_da_rimborsare("R-chiusa"), "PREMESSA: gia' finita")
+        self.assertEqual(["R-b", "R-a"], [r["riferimento"] for r in p.cancellazioni_da_finire()])
+        self.assertEqual(["R-b"], [r["riferimento"] for r in p.cancellazioni_da_finire(limit=1)])
+
 
 class TestUnBloccoNuovoNonEreditaIlVecchio(unittest.TestCase):
     """g9 (30/11): `segna_blocco` fonde i campi. Con un `blocco_pi` NUOVO restavano i segni del

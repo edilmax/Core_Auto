@@ -61,6 +61,33 @@ class TestInvitoEndpoint(unittest.TestCase):
     def test_invito_unauth(self):
         self.assertEqual(_router().gestisci("GET", "/api/host/invito", {}, None, {})[0], 401)
 
+    def test_archivio_ILLEGGIBILE_le_tre_rotte_dicono_RIPROVA(self):
+        """Variante della voce 345 (26/12): col file degli inviti rotto il pannello diceva «zero
+        crediti» e la registrazione ripartiva da un archivio vuoto, cancellando quelli di tutti."""
+        import os
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        sistema = Sys()
+        r = crea_router(sistema, host_key="hk", admin_key="ak", base_url="https://bookinvip.com")
+        cod = r.gestisci("GET", "/api/host/invito", {}, None, HOSTH)[1]["codice"]
+        percorso = os.path.join(d, "referral.json")
+        with open(percorso, "w", encoding="utf-8") as f:
+            f.write("{rotto")
+        sistema.referral = crea_referral_host(SEG, percorso)
+        for metodo, rotta, corpo, chi in (
+                ("GET", "/api/host/invito", None, HOSTH),
+                ("POST", "/api/host/invito/registra", {"codice": cod, "nuovo_host_id": "hostB"}, {}),
+                ("POST", "/api/host/invito/qualifica", {"nuovo_host_id": "hostB"}, ADMINH)):
+            with self.subTest(rotta=rotta):
+                with self.assertLogs("core_auto.server", "ERROR") as reg:
+                    s, c = r.gestisci(metodo, rotta, {}, corpo and json.dumps(corpo), chi)
+                self.assertEqual((503, "storage_non_disponibile"), (s, c.get("errore")), c)
+                self.assertIn("INVITI | codice: archivio_illeggibile", "\n".join(reg.output))
+        with open(percorso, encoding="utf-8") as f:
+            self.assertEqual("{rotto", f.read(), "il file rotto e' stato riscritto da capo")
+
     def test_gated_senza_modulo(self):
         s, _ = _router(con_ref=False).gestisci("GET", "/api/host/invito", {}, None, HOSTH)
         self.assertEqual(s, 503)

@@ -1863,6 +1863,30 @@ def frase_del_verde(esiti, rinunce):
     return "Ogni riga cambiata e' sorvegliata: un guasto li' verrebbe visto."
 
 
+TETTO_DI_SERIE = 80        # i punti che una PR puo' avere senza alzare niente
+MARGINE_DEL_TETTO = 10     # un tetto alzato supera i punti veri di meno di questo
+
+
+def tetto_di_troppo(tetto, punti):
+    """Perche' un tetto alzato non vale per QUESTO diff, o None se vale.
+
+    ⛔ UN TETTO ALZATO SCADE DA SOLO (26/12/2026). Si alza per una PR; se nessuno lo riabbassa, la
+    PR enorme dopo passa senza che nessuno si chieda se dividerla. Non si affida a una voce scritta
+    (non scade) ne' a una data (diventerebbe rossa da sola col calendario): lo dice il diff. La PR
+    dopo ha meno punti, quindi e' rossa finche' in ci.yml non torna il tetto di serie. Sul push su
+    master e nel giro della notte HEAD^1 e' ancora la base della PR grande: li' vale.
+    COSA NON VEDE: una PR dopo coi punti quasi uguali al tetto (161-170 su 170) passa."""
+    if tetto <= TETTO_DI_SERIE:
+        return None
+    if punti <= TETTO_DI_SERIE:
+        return ("TETTO ALZATO A %d SENZA BISOGNO: questo diff ha %d punti, riporta --tetto a %d"
+                % (tetto, punti, TETTO_DI_SERIE))
+    if tetto - punti >= MARGINE_DEL_TETTO:
+        return ("TETTO %d PIU' LARGO DEL DIFF (%d punti): era per un'altra PR, si dichiara quello "
+                "di questa" % (tetto, punti))
+    return None
+
+
 def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8, pezzo=(0, 1)):
     """Genera i mutanti SULLE RIGHE APPENA CAMBIATE e chiede: qualcuno se ne accorgerebbe?
 
@@ -1955,6 +1979,7 @@ def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8, pezzo=(0, 1)):
                           "danno": m["danno"],
                           "nota": "%s -> %s" % (m["vecchio"], m["nuovo"]),
                           "sorveglianti": len(sorveglianti)})
+    rinunce["tetto_di_troppo"] = tetto_di_troppo(tetto, conto + 1)
     return esiti, rinunce
 
 
@@ -2383,6 +2408,8 @@ def verdetto_modulo(esiti, rinunce, parziale=False):
             "punto che nessuno ha guardato. Se il giro doveva essere corto, dichiaralo con "
             "--parziale" % (fuori, int(rinunce.get("oltre_il_tetto", 0)),
                             int(rinunce.get("oltre_il_tempo", 0)), len(indeterminati)))
+    if rinunce.get("tetto_di_troppo"):
+        motivi.append(rinunce["tetto_di_troppo"])
     return (1 if motivi else 0), motivi
 
 

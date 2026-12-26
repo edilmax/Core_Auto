@@ -834,6 +834,19 @@ GIORNI_INVITO_RECENSIONE = 14
 SECONDI_RIPENSAMENTO = 48 * 3600          # 172.800: quarantotto ore VERE
 
 
+def _bonifico_fermato(pd: Any, rif: Any) -> bool:
+    """Ferma il bonifico di `rif` nel registro e dice se e' fermo DAVVERO: lo ha appena scritto, o
+    rileggendo era gia' 'trattenuto'. Voce 351 (26/12): registro illeggibile = NON fermo, e chi
+    chiama lo grida; non solleva, perche' il resto della decisione e' gia' scritto."""
+    try:
+        return (pd.aggiorna_stato(rif, "trattenuto") is True
+                or pd.stato_di(rif) == "trattenuto")
+    except Exception:
+        logger.warning("blocco payout esploso: non so se il bonifico di %s e' fermo",
+                       _rif_per_registro(rif), exc_info=True)
+        return False
+
+
 def _blocco(rec: Any) -> Dict[str, Any]:
     """Lo stato del BLOCCO SULLA CARTA di una prenotazione pendente (fase162, un lettore solo).
     Record assente o illeggibile = 'nessuno': il flusso di sempre."""
@@ -1651,8 +1664,12 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
         "return \"<div style='margin:.2rem 0;text-align:\"+(mio?'right':'left')+\"'><span style='display:inline-block;"
         "padding:.3rem .6rem;border-radius:.7rem;background:\"+(mio?'#d7e8e0':'#fff')+\"'>\"+t+\"</span></div>\";}).join('')"
         "||\"<span style='color:#8a9bb5'>\"+BVL.nessun_msg+\"</span>\";b.scrollTop=b.scrollHeight;}"
+        # voce 351 (26/12): un 503 o la rete caduta non sono «nessun messaggio»
         "function carica(){fetch('/api/voucher/messaggi?voucher_token='+encodeURIComponent(tk))"
-        ".then(function(r){return r.json();}).then(function(d){rendi(d.messaggi);});}"
+        ".then(function(r){if(r.status>=500)throw 0;return r.json();})"
+        ".then(function(d){rendi(d.messaggi);}).catch(function(){"
+        "document.getElementById('chBox').innerHTML="
+        "\"<span style='color:#b00020'>\"+BVL.riprova+\"</span>\";});}"
         "document.getElementById('chSend').onclick=async function(){var t=document.getElementById('chTxt').value.trim();"
         # code-review 20/11: ogni risposta diversa da 201 (503 riprova, 410, rete caduta) era
         # muta -- il testo restava nella casella e l'ospite non sapeva se era partito
@@ -3294,7 +3311,20 @@ class RouterHTTP:
         if ctx is None:
             return 400, {"errore": "voucher_non_valido"}
         rif, _hid = ctx
-        return 200, {"messaggi": self._firma_prove(msg.thread(rif, "ospite"), rif)}
+        return self._chat_da_mostrare(msg, rif, "ospite")
+
+    def _chat_da_mostrare(self, msg, rif, chi_legge):
+        """La chat per chi la apre: ospite, host, arbitro. Voce 351 (26/12): illeggibile = 503
+        «riprova», mai una chat vuota. L'arbitro leggeva «non hanno ancora scritto» e decideva
+        sui soldi senza sapere che le prove c'erano."""
+        try:
+            messaggi = msg.thread(rif, chi_legge)
+        except Exception:
+            logger.error("CHAT ILLEGGIBILE | RIF: %s | codice: chat_illeggibile | messaggio: "
+                         "rispondo 503, chi legge riprova; non decidere su questa prenotazione "
+                         "finche' non si legge", _rif_per_registro(rif), exc_info=True)
+            return 503, {"errore": "storage_non_disponibile", "riprova": True}
+        return 200, {"messaggi": self._firma_prove(messaggi, rif)}
 
     def _firma_prove(self, messaggi, rif):
         """D2: nei messaggi di QUESTA prenotazione, il link di ogni prova registrata come
@@ -3456,7 +3486,7 @@ class RouterHTTP:
         rif = query.get("riferimento")
         if msg is None or not (isinstance(rif, str) and rif):
             return 422, {"errore": "campi_non_validi"}
-        return 200, {"messaggi": self._firma_prove(msg.thread(rif, "ospite"), rif)}
+        return self._chat_da_mostrare(msg, rif, "ospite")
 
     def _auth_admin(self, headers: Dict[str, str]) -> bool:
         if self._admin_key is None:
@@ -3604,7 +3634,7 @@ class RouterHTTP:
             return 503, {"errore": "service_unavailable"}
         pp = getattr(self._sys, "pagamenti_pendenti", None)
         for p in el:
-            p["stato"] = self._stato_vero_prenotazione(pp, p)
+            p["stato"] = self._stato_vero_prenotazione(p)
             try:
                 deciso = self._garanzia_gia_divisa(p.get("idem_key"))
                 # pacco 1, voce 2 (25/10): con una controversia aperta «Rimborsa» non si offre,
@@ -3685,8 +3715,9 @@ class RouterHTTP:
         trattenuto` e' permesso). Stesso freno di `rimborsa_dovuto` e della cancellazione
         dell'host. Il riferimento si ricava dalla chiave del calendario come in
         `_admin_rimborso`. Una garanzia illeggibile SOLLEVA: decide chi chiama, e nel dubbio non
-        si rimborsa. Un payout illeggibile no, come fa gia' `stato_di` sugli errori del
-        database: lo ferma il passo di sicurezza `_payout_trattieni`, e la risposta lo dice."""
+        si rimborsa. Un payout illeggibile no: lo ferma il passo di sicurezza
+        `_payout_trattieni`, che su un registro illeggibile risponde «fallito», e la risposta
+        lo dice."""
         idem = str(idem or "")
         rif = idem[len("reblock:"):] if idem.startswith("reblock:") else idem[:24]
         gz = getattr(self._sys, "garanzia", None)
@@ -3767,25 +3798,46 @@ class RouterHTTP:
         return ((self._base_url or "https://bookinvip.com") + "/voucher/" + vt
                 if isinstance(vt, str) and vt else "")
 
-    @staticmethod
-    def _stato_vero_prenotazione(pp, p):
+    def _pagamento_di(self, p, letti=None):
+        """«QUESTA PRENOTAZIONE DEL CALENDARIO E' STATA PAGATA?», una risposta sola per i quattro
+        posti che la danno: elenco dell'host, elenco dell'admin, guadagno e file dell'host (voci
+        344 e 348, 26/12). Torna (stato, record): lo stato del record del pagamento (riferimento =
+        i primi 24 caratteri della chiave del calendario, ed e' la stessa chiave: si controlla), o
+        "" se non c'e' un pagamento con noi (iCal, OTA, record ripulito) e vale il calendario.
+        ⛔ Senza record NON vuol dire pagata: la stanza si blocca PRIMA di chiamare Stripe e il
+        record nasce DOPO, quindi finche' Stripe tace un blocco nostro col pagamento configurato e'
+        'in_attesa'. `letti`: i record gia' letti in blocco (`stati_di`). Un archivio illeggibile
+        SOLLEVA: chi chiama decide, mai «pagata» di nascosto."""
+        idem = str(p.get("idem_key") or "")
+        rif = idem[len("reblock:"):] if idem.startswith("reblock:") else idem[:24]
+        pp = getattr(self._sys, "pagamenti_pendenti", None)
+        if pp is None or not rif:
+            return "", None
+        rec = pp.info(rif) if letti is None else letti.get(rif)
+        if isinstance(rec, dict):
+            # `reblock:<rif>` porta il riferimento intero: vale anche se sul record la chiave
+            # nuova non si e' scritta (voce 345), o una cancellata tornerebbe «pagata»
+            if not idem.startswith("reblock:") and (rec.get("idem_key") or idem) != idem:
+                return "", None
+            return str(rec.get("stato") or ""), rec
+        nostra = (p.get("origine") == "concierge" and not p.get("rimborsato")
+                  and getattr(getattr(self._sys, "concierge", None), "_link", None) is not None)
+        return ("in_attesa" if nostra else ""), None
+
+    def _stato_vero_prenotazione(self, p):
         """LO STATO CHE L'ADMIN DEVE LEGGERE (D15 della prova vera del 29/9). Il calendario sa
         solo se le notti sono state rilasciate: una prenotazione MAI pagata e ancora in attesa
         risultava «attiva» col pulsante Rimborsa, una scaduta risultava «rimborsato». Lo stato
-        vero sta nel record del PAGAMENTO (riferimento = i primi 24 caratteri della chiave del
-        calendario, ed e' la stessa chiave: si controlla), col blocco sulla carta.
-        Senza record (nessun pagamento con noi: iCal, OTA, record ripulito) resta la lettura
-        del calendario, «attiva» o «chiusa»."""
-        idem = str(p.get("idem_key") or "")
-        rec = None
-        if pp is not None and idem:
-            try:
-                rec = pp.info(idem[len("reblock:"):] if idem.startswith("reblock:") else idem[:24])
-            except Exception:
-                rec = None
-        if not isinstance(rec, dict) or (rec.get("idem_key") or idem) != idem:
-            return "chiusa" if p.get("rimborsato") else "attiva"
-        stato = str(rec.get("stato") or "")
+        vero sta nel record del PAGAMENTO (`_pagamento_di`), col blocco sulla carta. Senza un
+        pagamento con noi resta la lettura del calendario, «attiva» o «chiusa»."""
+        try:
+            stato, rec = self._pagamento_di(p)
+        except Exception:
+            idem = str(p.get("idem_key") or "")
+            rif = idem[len("reblock:"):] if idem.startswith("reblock:") else idem[:24]
+            logger.error("PAGAMENTO NON LETTO | codice: stato_illeggibile | posto: elenco admin | "
+                         "riferimento: %s", _rif_per_registro(rif), exc_info=True)
+            return "da_verificare"
         blocco = _blocco(rec)["stato"]
         if stato == "pagato":
             return "bloccata_sulla_carta" if blocco == "aperto" else "pagata"
@@ -5859,6 +5911,22 @@ class RouterHTTP:
         if self._corpo_rotto(_rif_c, "admin_rimborso"):
             return 503, {"errore": "corpo_illeggibile"}
         self._incasso_del_pagamento_vero(_rif_c)        # g3-v4a-r1b
+        # Voce 351 (26/12): da qui decide l'admin, che rende tutto. Una decisione dell'ospite rimasta
+        # scritta si toglie PRIMA di liberare le date: se si muore a meta', il giro orario finiva
+        # la SUA cancellazione, con la penale all'host (`_finisci_cancellazioni_a_meta`).
+        try:
+            _pp0 = getattr(self._sys, "pagamenti_pendenti", None)
+            _rec0 = (_pp0.info(_rif_c) if _pp0 is not None else None) or {}
+            _tolta = (_rec0.get("stato") != "pagato"
+                      or "cancellazione_decisa" not in _leggi_corpo(_rec0, "decisione_da_togliere")
+                      or _pp0.segna_blocco(_rif_c, cancellazione_decisa={"annullata": True}))
+        except Exception:
+            _tolta = False
+            logger.warning("decisione dell'ospite da togliere: esplosa", exc_info=True)
+        if not _tolta:
+            logger.error("RIMBORSO RIMANDATO | RIF: %s | codice: decisione_non_tolta | messaggio: "
+                         "niente toccato, si ripreme «Rimborsa»", _rif_per_registro(_rif_c))
+            return 503, {"errore": "service_unavailable"}
         try:
             e = self._sys.inventario.rilascia(alloggio, ci, co, idem_key=idem)
         except Exception:
@@ -6625,7 +6693,16 @@ class RouterHTTP:
         if pd is None:
             return 503, {"errore": "payout_non_attivo"}
         with _BONIFICI_LOCK:
-            stato = pd.stato_di(rif)
+            try:
+                stato = pd.stato_di(rif)
+            except Exception:
+                # voce 351 (26/12): prima diceva «non da pagare», e chi preme crede sia gia' fatto
+                logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | codice: "
+                             "registro_illeggibile | il registro dei bonifici non si legge: non "
+                             "pagarlo, riprovare", _rif_per_registro(rif), exc_info=True)
+                return 503, {"errore": "registro_illeggibile", "riferimento": rif,
+                             "nota": "NON pagarlo a mano: il registro dei bonifici non si legge "
+                                     "in questo momento, riprova fra poco"}
             # (f2) 13/12: anche 'trattenuto', ma solo se il bonifico Stripe e' tornato indietro
             # TUTTO e la banca dell'ospite non ha contestato: lo decide `_bonifico_a_mano`
             if stato not in ("maturato", "trattenuto"):
@@ -6731,7 +6808,13 @@ class RouterHTTP:
                                _rif_per_registro(rif),
                                _testo_per_registro(letto["bonifico"].get("id")))
         with _BONIFICI_LOCK:
-            adesso = pd.stato_di(rif)       # cambiato mentre si leggeva Stripe?
+            try:
+                adesso = pd.stato_di(rif)       # cambiato mentre si leggeva Stripe?
+            except Exception:
+                logger.error("BONIFICO FATTO NON CHIUSO | codice: registro_illeggibile | RIF: %s | "
+                             "messaggio: il registro dei bonifici non si legge: niente cambiato, "
+                             "ripremere fra poco", _rif_per_registro(rif), exc_info=True)
+                return 503, {"errore": "registro_illeggibile", "riferimento": rif}
             if adesso != "in_transito":
                 return 409, {"errore": "non_in_viaggio", "stato": adesso, "riferimento": rif}
             if pd.aggiorna_stato(rif, "pagato") is not True:
@@ -7073,8 +7156,7 @@ class RouterHTTP:
                 else:
                     tolta = pd.rimuovi(rif) is True
                 if not tolta:
-                    fermo = (pd.aggiorna_stato(rif, "trattenuto") is True
-                             or pd.stato_di(rif) == "trattenuto")
+                    fermo = _bonifico_fermato(pd, rif)
                     logger.error("RIGA DEL BONIFICO DELL'HOST NON TOLTA | RIF: %s | %s ma la riga "
                                  "resta nel registro dei bonifici: NON pagarla%s",
                                  _rif_per_registro(rif), _chi,
@@ -7137,9 +7219,15 @@ class RouterHTTP:
                 # Busta A4, punto (b): una riga gia' partita non diventa 'trattenuto' (fase131 lo
                 # ammette da 'in_transito'): i soldi sono gia' all'host, e lo dice l'ERROR qui
                 # sotto. La riga che la penale ha tolto non c'e' piu': niente da fermare.
-                partito = pd is not None and pd.stato_di(rif) in ("in_transito", "pagato")
-                fermo = pd is None or partito or (pd.aggiorna_stato(rif, "trattenuto") is True
-                                                  or pd.stato_di(rif) == "trattenuto") or consumata
+                # Voce 351 (26/12): registro illeggibile = non so se e' partito ne' se e' fermo; la
+                # decisione dell'arbitro e' gia' scritta, quindi non si esplode: lo dice l'ERROR.
+                try:
+                    partito = pd is not None and pd.stato_di(rif) in ("in_transito", "pagato")
+                except Exception:
+                    logger.warning("arbitro: non so se il bonifico di %s e' gia' partito",
+                                   _rif_per_registro(rif), exc_info=True)
+                    partito = False
+                fermo = pd is None or partito or _bonifico_fermato(pd, rif) or consumata
                 avviso = ("" if fermo else " | e la riga NON e' stata fermata: il giro orario "
                           "la paga, fermarla a mano")
                 penale_oltre, penale_pari = quota_riga < 0, quota_riga == 0
@@ -8558,8 +8646,9 @@ class RouterHTTP:
             try:
                 host = self._sys.catalogo.host_di_alloggio(allog) or ""
             except Exception:
-                host = ""
+                logger.warning("registra payout: non so di chi e' la casa", exc_info=True)
             if not host:
+                self._riga_payout_scritta(False, ref)   # voce 351: usciva muta, host mai pagato
                 return
             valuta = corpo.get("valuta", "EUR")
             valuta = valuta if isinstance(valuta, str) else "EUR"
@@ -9084,7 +9173,16 @@ class RouterHTTP:
                                _testo_per_registro(host_id), _rif_per_registro(rif),
                                self._fmt_importo(_m, valuta) or repr(_m))
                 return
-            _stato_pay = pd.stato_di(rif) if pd is not None else None
+            try:
+                _stato_pay = pd.stato_di(rif) if pd is not None else None
+            except Exception:
+                # Voce 351 (26/12): `stato_di` rispondeva '' e il bonifico partiva anche se la
+                # riga diceva 'trattenuto' (contestazione) o 'pagato'. Non lo so = non pago.
+                logger.error("BONIFICO FERMATO | RIF: %s | codice: stato_illeggibile | il registro "
+                             "dei bonifici non si legge: non so se e' trattenuto o gia' partito, "
+                             "non parte; ci riprova il giro dopo", _rif_per_registro(rif),
+                             exc_info=True)
+                return
             if _stato_pay in ("in_transito", "pagato"):
                 return                                # gia' partito (guardia anti-doppio)
             # Voce 138 (a), 26/10 («autorizzato» per delega): un chargeback dopo il rilascio
@@ -9099,6 +9197,16 @@ class RouterHTTP:
                 logger.error("BONIFICO FERMATO | RIF: %s | codice: payout_trattenuto | il "
                              "bonifico e' trattenuto (contestazione o controversia): non parte, "
                              "decide una persona", _rif_per_registro(rif))
+                return
+            # Voce 351 (26/12): PRIMA dei debiti, che muoverebbero gia' questa riga, e anche per
+            # il pagamento a mano: i soldi che la banca ci sta togliendo non si danno all'host.
+            fermo_banca = self._contestazione_in_arrivo(rec)
+            if fermo_banca:
+                logger.error("BONIFICO FERMATO | RIF: %s | codice: %s | la banca contesta questo "
+                             "pagamento, o non si riesce a sapere se lo contesta (avvisi o dati "
+                             "della prenotazione illeggibili): il bonifico non parte, ci riprova "
+                             "il giro dopo",
+                             _rif_per_registro(rif), fermo_banca)
                 return
             # SCATTO ② (Debt Status): PRIMA di pagare, i debiti 'aperto' dell'host si
             # saldano ALLA FONTE (riscossione sui maturato, fase177). Puo' ridurre o
@@ -9404,12 +9512,70 @@ class RouterHTTP:
         return (inv.stato_blocco(rec["idem_key"]) == "rilasciato"
                 and inv.stato_blocco("reblock:" + str(rif)) != "occupato")
 
+    def _cancellazione_decisa(self, rif):
+        """Voce 351 (26/12): (giorni all'arrivo, ripensamento) del PRIMO clic di una cancellazione
+        rimasta a meta', scritti sulla prenotazione prima di liberare le date. None se non e' a
+        meta': una decisione con le date ancora prese e' di un clic rifiutato, e non vale. Un
+        archivio che non si legge SOLLEVA: decide chi chiama."""
+        if not self._cancellazione_ospite_a_meta(rif):
+            return None
+        d = _leggi_corpo(self._sys.pagamenti_pendenti.info(rif),
+                         "cancellazione_decisa").get("cancellazione_decisa")
+        if not isinstance(d, dict) or type(d.get("giorni")) is not int:
+            return None
+        return d["giorni"], d.get("ripensamento") is True
+
+    def _finisci_cancellazioni_a_meta(self):
+        """Voce 351 (26/12), giro orario: l'ospite ha cancellato, le date sono libere, ma i soldi
+        non si sono mossi (processo morto, o garanzia che non si divideva). Prima si aspettava che
+        ripremesse lui. Ripreme il giro, col voucher salvato: stessa strada, stessi freni, e vale
+        la decisione del primo clic. Una che va male si scrive e non ferma le altre."""
+        pp = getattr(self._sys, "pagamenti_pendenti", None)
+        finite = 0
+        for rec in (pp.cancellazioni_da_finire() if pp is not None else []):
+            rif = rec["riferimento"]
+            try:
+                if not self._cancellazione_ospite_a_meta(rif):
+                    continue
+                if self._cancellazione_decisa(rif) is None:
+                    # scritta male, o tolta da un rimborso del pannello morto a meta': coi giorni
+                    # di OGGI non si decide
+                    logger.error("CANCELLAZIONE A META' | RIF: %s | codice: decisione_non_valida | "
+                                 "messaggio: date libere e soldi fermi, ma non so quanto spetta "
+                                 "all'ospite: la finisce una persona dal pannello",
+                                 _rif_per_registro(rif))
+                    continue
+                token = _leggi_corpo(rec, "finisci_cancellazioni").get("voucher_token")
+                stato, corpo = self._cancella_prenotazione(json.dumps({"voucher_token": token}))
+            except Exception:
+                logger.error("CANCELLAZIONE A META' | RIF: %s | codice: ripresa_esplosa | messaggio: "
+                             "soldi ancora fermi, ci riprova il giro dopo", _rif_per_registro(rif),
+                             exc_info=True)
+                continue
+            errore = str(corpo.get("errore") or corpo.get("motivo") or "")
+            if corpo.get("stato") == "gia_cancellata":
+                continue                       # l'ha finita l'ospite mentre il giro aspettava
+            if stato == 200:
+                finite += 1
+                logger.info("CANCELLAZIONE A META' | RIF: %s | codice: finita_dal_giro",
+                            _rif_per_registro(rif))
+            elif errore in ("controversia_aperta", "escrow_gia_liquidato"):
+                # decide, o ha gia' deciso, una persona: niente allarme a ogni ora
+                logger.warning("CANCELLAZIONE A META' | RIF: %s | codice: %s | messaggio: i soldi "
+                               "li decide il pannello", _rif_per_registro(rif), errore)
+            else:
+                logger.error("CANCELLAZIONE A META' | RIF: %s | codice: ripresa_rifiutata | "
+                             "sottocodice: %d %s | messaggio: soldi ancora fermi, ci riprova il "
+                             "giro dopo", _rif_per_registro(rif), stato, errore)
+        return finite
+
     def _sblocca_garanzie_scadute(self, ora_ts=None):
         """Il giro orario della garanzia (tick di `avvia_server`): 24h di silenzio = tutto ok ->
         rilascio + bonifico AUTOMATICO all'host. PREVENZIONE perdita: non si versa l'escrow
         all'host se la prenotazione e' RIMBORSATA/cancellata_host (il passo che chiude l'escrow nel
         rimborso puo' saltare in isolamento). Fail-safe verso l'host: in dubbio -> non salta
-        (rilascia). Il guardiano fase186 resta la rete a valle."""
+        (rilascia). Il guardiano fase186 resta la rete a valle. Una cancellazione dell'ospite a
+        meta' ASPETTA (voce 351): la finisce `_finisci_cancellazioni_a_meta`."""
         gz = getattr(self._sys, "garanzia", None)
         pp = getattr(self._sys, "pagamenti_pendenti", None)
         if gz is None or not hasattr(gz, "auto_rilascia"):
@@ -9418,23 +9584,44 @@ class RouterHTTP:
         def _rimborsata(_rif):
             try:
                 _i = pp.info(_rif) if pp is not None else None
-                if bool(_i) and _i.get("stato") in ("rimborsato", "cancellata_host"):
-                    return True
-                if not self._cancellazione_ospite_a_meta(_rif):
-                    return False
-                logger.error("CANCELLAZIONE A META' | RIF: %s | codice: cancellazione_a_meta | "
-                             "messaggio: date liberate ma soldi non sistemati: bonifico all'host "
-                             "fermo; finire la cancellazione dal voucher o dal pannello",
-                             _rif_per_registro(_rif))
-                return True
+                return bool(_i) and _i.get("stato") in ("rimborsato", "cancellata_host")
             except Exception:
                 return False
         # Voce 177, 26/10 («autorizzato» per delega): il rilascio sotto `_BONIFICI_LOCK`, come il
         # «tutto ok» (K) e la cancellazione dell'host (H). Fuori, rilasciava fra il freno dell'host
         # e il suo `annulla`: garanzia 'rilasciato' su una 'cancellata_host'. I bonifici restano
         # fuori: ognuno prende il lucchetto da se'.
+        msg = getattr(self._sys, "messaggistica", None)
+
+        def _aspetta(_rif, _sblocco):
+            """Voce 351 (26/12): il subentro gira un attimo prima e puo' non aver letto la chat.
+            Chi litiga, o non si sa se litiga, qui non si paga: resta com'e' e si riguarda al
+            giro dopo. Un host legittimo aspetta un'ora, non perde i soldi. Cosi' anche una
+            cancellazione dell'ospite a meta' (VA2): 'annullato' toglieva all'host la sua penale."""
+            try:
+                _a_meta = pp is not None and self._cancellazione_ospite_a_meta(_rif)
+            except Exception:
+                _a_meta = False
+                logger.warning("GARANZIA SCADUTA | RIF: %s | codice: a_meta_illeggibile | messaggio: "
+                               "non so se l'ospite aveva cancellato: si va avanti come se no",
+                               _rif_per_registro(_rif), exc_info=True)
+            if _a_meta:
+                logger.error("CANCELLAZIONE A META' | RIF: %s | codice: cancellazione_a_meta | "
+                             "messaggio: date liberate ma soldi non sistemati: bonifico all'host "
+                             "fermo; la finisce il giro orario se c'e' la decisione del primo clic, "
+                             "altrimenti una persona dal pannello", _rif_per_registro(_rif))
+                return True
+            try:
+                return msg is not None and _litigano_in_chat(msg, _rif, _sblocco)
+            except Exception:
+                logger.error("GARANZIA IN ATTESA | RIF: %s | codice: chat_illeggibile | "
+                             "messaggio: non so se host e ospite stanno litigando: il bonifico "
+                             "all'host aspetta, ci riprova il giro dopo",
+                             _rif_per_registro(_rif), exc_info=True)
+                return True
         with _BONIFICI_LOCK:
-            sbloccate = gz.auto_rilascia(ora_ts=ora_ts, dettagli=True, salta_se=_rimborsata)
+            sbloccate = gz.auto_rilascia(ora_ts=ora_ts, dettagli=True, salta_se=_rimborsata,
+                                         aspetta_se=_aspetta)
         for _r in (sbloccate or []):
             try:
                 self._trasferisci_all_host(_r["prenotazione_id"], _r["host_riceve_cents"])
@@ -9861,6 +10048,34 @@ class RouterHTTP:
                            importo_cents=int(guest), valuta=valuta,
                            causale="rimborso 100% per cancellazione host")
 
+    def _contestazione_in_arrivo(self, rec):
+        """La banca contesta il pagamento di questa prenotazione, ma l'avviso ricevuto non e'
+        ancora registrato? Voce 351 (26/12): se `_contestazione_carta` trova un archivio che non
+        si legge risponde 503 e Stripe ritenta, ma fra i due tentativi il giro orario pagava.
+        In struttura il bonifico e' quello della PENALE: conta solo il suo pagamento, non
+        l'anticipo, che e' nostro. Ritorna "" (via libera) o il codice per cui non si paga."""
+        archivio = getattr(self._sys, "eventi_stripe", None)
+        if archivio is None:
+            return ""
+        try:
+            corpo = _leggi_corpo(rec, "contestazione_in_arrivo")
+        except Exception:
+            return "corpo_illeggibile"        # il perche' l'ha gia' scritto `_leggi_corpo`
+        try:
+            pagamenti = ([corpo["penale_pi"]] if corpo.get("penale_pi")
+                         else [corpo.get("stripe_pi"), corpo.get("blocco_pi")])
+            cercati = [re.escape(p) for p in pagamenti if isinstance(p, str) and p]
+            if not cercati:
+                return ""
+            # parola intera: «pi_12» non deve fermare il bonifico di «pi_1»
+            questo = re.compile(r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % "|".join(cercati))
+            return ("contestazione_in_arrivo"
+                    if any(questo.search(avviso) for avviso in archivio.contestazioni_da_gestire())
+                    else "")
+        except Exception:
+            logger.warning("bonifico: non so se la banca ha contestato", exc_info=True)
+            return "contestazioni_illeggibili"
+
     def _payout_trattieni(self, rif):
         """Prenotazione cancellata o rimborsata, host a zero -> l'host non vede piu' un incasso
         che non arrivera'. Se nessun soldo si e' mosso verso l'host ('in_attesa', 'maturato')
@@ -9880,7 +10095,9 @@ class RouterHTTP:
                 if stato in ("in_attesa", "maturato") or (
                         stato == "trattenuto" and not self._bonifico_partito(rif)):
                     return pd.rimuovi(rif) is True
-                pd.aggiorna_stato(rif, "trattenuto")
+                # voce 351 (26/12): su uno in viaggio il ritorno si guarda; negli altri stati
+                # («nessuna riga», 'pagato', gia' 'trattenuto') non c'e' niente da fermare
+                return pd.aggiorna_stato(rif, "trattenuto") is True or stato != "in_transito"
             return True
         except Exception:
             logger.warning("payout trattieni fallito (ignorato)", exc_info=True)
@@ -10133,15 +10350,8 @@ class RouterHTTP:
             # Busta A3, colpo 1 (b), 28/10: il ritorno si guarda. `aggiorna_stato` su un errore
             # del database torna False e non solleva: il bonifico restava pagabile e l'ERROR qui
             # sotto diceva lo stesso «trattenuto».
-            fermo = False
-            try:
-                pd = getattr(self._sys, "payout", None)
-                if pd is not None:
-                    fermo = (pd.aggiorna_stato(res[0], "trattenuto") is True
-                             or pd.stato_di(res[0]) == "trattenuto")
-            except Exception:
-                logger.warning("blocco payout su contestazione fallito (ignorato)",
-                               exc_info=True)
+            pd = getattr(self._sys, "payout", None)
+            fermo = pd is not None and _bonifico_fermato(pd, res[0])
             # ⛔ UNA CONTROVERSIA APERTA DEVE ARRIVARE A UNA PERSONA. Prima qui non c'era
             # niente: ne' una riga ERROR (il Guardiano cerca le garanzie ferme in
             # `in_garanzia`, non in `contestato`), ne' un'email. Soldi dell'host fermi e
@@ -10247,7 +10457,7 @@ class RouterHTTP:
                                                              giorni)
         if not isinstance(fatto, dict):
             return fatto                       # risposta gia' decisa: freni, replay, guasto
-        return self._cancella_prenotazione_coda(v, rif, giorni, fatto)
+        return self._cancella_prenotazione_coda(v, rif, fatto["giorni"], fatto)
 
     def _cancella_prenotazione_sotto_chiave(self, v, token, allog, ci, co, rif, pagato, giorni):
         """Il corpo di `_cancella_prenotazione` dal pendente alla riga del rimborso; lo chiama
@@ -10264,9 +10474,16 @@ class RouterHTTP:
             if _rec is not None and _rec.get("stato") != "pagato":
                 pagato_davvero = False
         except Exception:
-            pagato_davvero = True     # in dubbio, comportamento storico (il voucher fa fede)
+            # voci 346 e 351 (26/12): «in dubbio» si cancellava come pagata saltando TUTTI i freni
+            # qui sotto (controversia, garanzia gia' chiusa, soggiorno iniziato), e a chi non
+            # aveva pagato nasceva un rimborso. Non lo so = non tocco niente, si riprova.
+            logger.error("CANCELLAZIONE RIMANDATA | RIF: %s | codice: pagamento_illeggibile | "
+                         "messaggio: non so se e' pagata: niente toccato, l'ospite riprova",
+                         _rif_per_registro(rif), exc_info=True)
+            return 503, {"errore": "service_unavailable"}
         if not pagato_davvero:
             pagato = 0
+        _primo = None                      # la decisione del primo clic, se era rimasta a meta'
         # ⛔ DUE FRENI PRIMA DI TOCCARE DATE E SOLDI ((m), 2026-10-11, «autorizzato»), solo su una
         # prenotazione PAGATA e viva: una non pagata si cancella sempre (uccide il link di
         # pagamento) e un replay non e' piu' 'pagato'. Misurato sul prodotto: (1) con la garanzia
@@ -10285,8 +10502,31 @@ class RouterHTTP:
             # non chiude la porta: il clic dopo la finisce, con la quota gia' decisa.
             if self._garanzia_gia_divisa(rif) and not self._divisa_dalla_cancellazione(rif):
                 return 409, {"errore": "escrow_gia_liquidato"}
+            # Voce 351 (26/12): le date le ha gia' liberate il primo clic. Valgono i giorni e il
+            # ripensamento di allora: coi giorni di oggi l'ospite perdeva la sua parte, e dopo
+            # l'arrivo «soggiorno iniziato» teneva fermi i soldi di tutti e due per sempre.
+            try:
+                _primo = self._cancellazione_decisa(rif)
+                _di_chi = (_primo is None and self._cancellazione_ospite_a_meta(rif)
+                           and not self._divisa_dalla_cancellazione(rif))
+            except Exception:
+                logger.error("CANCELLAZIONE RIMANDATA | RIF: %s | codice: decisione_illeggibile | "
+                             "messaggio: non so se era gia' stata cancellata: niente toccato",
+                             _rif_per_registro(rif), exc_info=True)
+                return 503, {"errore": "service_unavailable"}
+            if _di_chi:
+                # date libere e nessuna decisione dell'ospite: le ha liberate il pannello, che
+                # rendeva TUTTO, ed e' morto a meta'. Coi giorni di oggi l'ospite ne perdeva una
+                # parte e l'host prendeva la penale.
+                logger.error("CANCELLAZIONE A META' | RIF: %s | codice: decisione_non_valida | "
+                             "messaggio: date libere e soldi fermi, ma non so quanto spetta "
+                             "all'ospite: la finisce una persona dal pannello",
+                             _rif_per_registro(rif))
+                return 409, {"errore": "cancellazione_da_finire_a_mano"}
             _conc = self._sys.concierge
-            if _conc._now() >= _conc._fine_giorno_arrivo(allog, ci):
+            if _primo is not None:
+                giorni = _primo[0]
+            elif _conc._now() >= _conc._fine_giorno_arrivo(allog, ci):
                 return 409, {"errore": "soggiorno_iniziato"}
             if self._controversia_aperta(rif):
                 return 409, {"errore": "controversia_aperta"}
@@ -10310,6 +10550,21 @@ class RouterHTTP:
         # (copre e SUPERA California SB 644 [24h] + diritto di pentimento Brasile art.49). Vince
         # su qualunque politica; NON si applica a soggiorni imminenti/passati (arrivo < 3 giorni).
         ripensamento = _entro_ripensamento(v) and (giorni >= 3)
+        if _primo is not None:
+            ripensamento = _primo[1]                 # voce 351: vale quello del PRIMO clic
+        elif _rec is not None and _rec.get("stato") == "pagato":
+            # Voce 351: la decisione si scrive PRIMA di liberare le date. Non scritta = non si
+            # comincia: a meta' nessuno saprebbe piu' quanto spettava all'ospite.
+            try:
+                _scritta = _pp.segna_blocco(rif, cancellazione_decisa={
+                    "giorni": giorni, "ripensamento": bool(ripensamento)})
+            except Exception:
+                _scritta = False
+                logger.warning("decisione della cancellazione esplosa", exc_info=True)
+            if not _scritta:
+                logger.error("CANCELLAZIONE RIMANDATA | RIF: %s | codice: decisione_non_scritta | "
+                             "messaggio: niente toccato, l'ospite riprova", _rif_per_registro(rif))
+                return 503, {"errore": "service_unavailable"}
         try:
             from fase111_cancellazione import calcola_rimborso
             r = calcola_rimborso(pagato, giorni, politica=politica,
@@ -10387,6 +10642,7 @@ class RouterHTTP:
         # politica) per decidere il payout. host_tiene vale SOLO se la chiusura CAS riesce.
         host_tiene = 0
         gia_uscito = 0        # quota GIA' liquidata dall'escrow (host + rimborso d'arbitrato)
+        _niente_all_host = False       # deciso: rimborso pieno, all'host non spetta niente
         try:
             gz = getattr(self._sys, "garanzia", None)
             if gz is not None:
@@ -10415,8 +10671,19 @@ class RouterHTTP:
                     if not (isinstance(esito_gz, dict) and esito_gz.get("ok")):
                         host_tiene = 0     # escrow gia' deciso altrove: non pagare due volte
                 else:
+                    _niente_all_host = True
                     gz.annulla(rif)        # rimborso pieno -> host 0
         except Exception:
+            if not _niente_all_host and _rec is not None and _rec.get("stato") == "pagato":
+                # Voce 351 (26/12): la garanzia non si e' divisa, e a zero la riga dell'host
+                # spariva con la sua parte della penale. Ci si ferma PRIMA dei soldi, come una
+                # cancellazione morta a meta' (VA2): la finisce il clic dopo, o il giro orario
+                # (`_finisci_cancellazioni_a_meta`), e intanto l'host non si paga.
+                logger.error("CANCELLAZIONE A META' | RIF: %s | codice: garanzia_non_divisa | "
+                             "messaggio: date liberate, soldi non ancora toccati: rispondo 503, "
+                             "la finisce il giro orario, o l'ospite se ripreme «cancella»",
+                             _rif_per_registro(rif), exc_info=True)
+                return 503, {"errore": "service_unavailable"}
             host_tiene = 0
             gia_uscito = 0     # in dubbio NON si taglia: mai negare un rimborso legittimo
             # ERROR, non warning: se la cassaforte non si chiude resta APERTA su una
@@ -10571,7 +10838,7 @@ class RouterHTTP:
                 "rec": _rec,
                 "tratt_originale": tratt_originale, "tassa": tassa,
                 "rimborso_totale": rimborso_totale, "ripresa": _ripresa,
-                "ripensamento": ripensamento}
+                "giorni": giorni, "ripensamento": ripensamento}
 
     def _cancella_prenotazione_coda(self, v, rif, giorni, fatto):
         """La coda di `_cancella_prenotazione`, FUORI dal lucchetto: credito, email e penale in
@@ -12672,7 +12939,15 @@ class RouterHTTP:
             # pagando una persona dalla banca; un avviso arrivato tardi non lo ferma piu'. Il
             # secondo /code-review: solo QUEL ripagamento, che il libro scrive con la sua chiave
             ripagato = "payout_host:%s:dopo_lo_storno:%s" % (rif, tid)
-            if (pd is not None and pd.stato_di(rif) == "in_transito"
+            try:
+                in_viaggio = pd is not None and pd.stato_di(rif) == "in_transito"
+            except Exception:
+                # voce 351 (26/12): non so se era in viaggio, quindi non dico «fatto» a Stripe
+                logger.error("BONIFICO TORNATO INDIETRO | codice: bonifico_illeggibile | RIF: %s | "
+                             "messaggio: il registro dei bonifici non si legge, non so se fermarlo: "
+                             "rispondo 503 e Stripe ritenta", _rif_per_registro(rif), exc_info=True)
+                return "bonifico_tornato_non_fermato"
+            if (in_viaggio
                     and not ((pd.info(rif) or {}).get("a_mano")
                              and any(m.get("evento_id") == ripagato for m in movimenti))
                     and pd.aggiorna_stato(rif, "trattenuto") is not True):
@@ -12715,7 +12990,11 @@ class RouterHTTP:
                         and esito.get("motivo") == "stato_non_valido"
                         and esito.get("stato") == "contestato"):
                     esito = gz.segna_contestazione_banca(rif, motivo="chargeback:" + dp)
-                    if esito.get("motivo") == "gia_della_banca":
+                    # voce 351 (26/12): lo STESSO avviso che Stripe riconsegna dopo un nostro 503
+                    # non e' una seconda contestazione
+                    _scritta = str((gz.stato(rif) or {}).get("motivo") or "").split("|")[0]
+                    if (esito.get("motivo") == "gia_della_banca"
+                            and _scritta != "chargeback:" + dp):
                         # una seconda contestazione sulla stessa garanzia: la prima resta quella
                         # che l'arbitro aspetta, e una persona guarda tutte e due su Stripe
                         logger.error("CHARGEBACK | codice: chargeback | sottocodice: "
@@ -12723,7 +13002,7 @@ class RouterHTTP:
                                      "garanzia aspetta gia' un'altra contestazione della banca: "
                                      "guardarle tutte e due su Stripe prima di «Risolvi»", dp,
                                      _rif_per_registro(rif))
-                    elif not esito.get("ok"):
+                    elif not esito.get("ok") and esito.get("motivo") != "gia_della_banca":
                         # il motivo non e' diventato quello della banca: l'arbitro potrebbe
                         # dividere con la banca che contesta. Si chiede a Stripe di ritentare.
                         perso = "garanzia_non_fermata"
@@ -12757,7 +13036,8 @@ class RouterHTTP:
             return perso
         except Exception:
             logger.error("CHARGEBACK | codice: chargeback | sottocodice: contestazione_esplosa | "
-                         "contestazione: %s | niente scritto: Stripe ritentera'", dp,
+                         "contestazione: %s | registrata a meta' o per niente: Stripe ritentera', "
+                         "e intanto il bonifico all'host resta fermo", dp,
                          exc_info=True)
             return "contestazione_esplosa"
 
@@ -13432,7 +13712,15 @@ class RouterHTTP:
         # webhook non puo' dire «gestito»: Stripe non ritenterebbe MAI e il Guardiano cerca i
         # bonifici fermi solo fra i 'maturato'. False -> 503, e il ritentativo lo matura.
         pd = getattr(self._sys, "payout", None)
-        if pd is not None and pd.stato_di(rif) == "in_attesa":
+        try:
+            in_attesa = pd is not None and pd.stato_di(rif) == "in_attesa"
+        except Exception:
+            # voce 351 (26/12): non so se e' maturato, quindi non dico «gestito» a Stripe
+            logger.error("webhook | codice: bonifico_illeggibile | riferimento: %s | messaggio: "
+                         "pagamento confermato ma il registro dei bonifici non si legge: rispondo "
+                         "503 perche' Stripe ritenti", _rif_per_registro(rif), exc_info=True)
+            return False
+        if in_attesa:
             logger.error("webhook | codice: bonifico_non_maturato | riferimento: %s | messaggio: "
                          "pagamento confermato ma il bonifico dell'host e' rimasto 'in_attesa': "
                          "rispondo 503 perche' Stripe ritenti", _rif_per_registro(rif))
@@ -14593,7 +14881,19 @@ class RouterHTTP:
             return 422, {"errore": "codice_non_generato"}
         from urllib.parse import quote
         link = (self._base_url or "https://bookinvip.com") + "/diventa-host.html?ref=" + quote(codice)
-        return 200, {"codice": codice, "link": link, "crediti_cents": ref.crediti(hid)}
+        try:
+            crediti = ref.crediti(hid)
+        except Exception:
+            return self._inviti_illeggibili()
+        return 200, {"codice": codice, "link": link, "crediti_cents": crediti}
+
+    @staticmethod
+    def _inviti_illeggibili():
+        """Voce 351 (26/12): l'archivio degli inviti (fase109) non si legge. Niente e' stato
+        scritto: si riprova, invece di dire «zero crediti» o «non registrabile»."""
+        logger.error("INVITI | codice: archivio_illeggibile | messaggio: il file degli inviti non "
+                     "si legge o e' rotto: niente scritto, recuperarlo a mano", exc_info=True)
+        return 503, {"errore": "storage_non_disponibile", "riprova": True}
 
     def _host_invito_registra(self, body):
         ref = getattr(self._sys, "referral", None)
@@ -14606,7 +14906,10 @@ class RouterHTTP:
         nuovo = dati.get("nuovo_host_id")
         if not (isinstance(codice, str) and isinstance(nuovo, str)):
             return 422, {"errore": "campi_non_validi"}
-        ok = ref.registra_referral(codice, nuovo)
+        try:
+            ok = ref.registra_referral(codice, nuovo)
+        except Exception:
+            return self._inviti_illeggibili()
         return (201, {"stato": "registrato"}) if ok else (409, {"errore": "non_registrabile"})
 
     def _host_invito_qualifica(self, body, headers):
@@ -14621,7 +14924,10 @@ class RouterHTTP:
         nuovo = dati.get("nuovo_host_id")
         if not isinstance(nuovo, str):
             return 422, {"errore": "campi_non_validi"}
-        bonus = ref.conferma_qualifica(nuovo)
+        try:
+            bonus = ref.conferma_qualifica(nuovo)
+        except Exception:
+            return self._inviti_illeggibili()
         return 200, {"bonus_cents": bonus}
 
     def _msg_invia(self, body, headers):
@@ -14659,7 +14965,7 @@ class RouterHTTP:
         if negata:
             return negata
         richiedente = self._host_id_da_token(headers) or "host"
-        return 200, {"messaggi": self._firma_prove(msg.thread(pren, richiedente), pren)}
+        return self._chat_da_mostrare(msg, pren, richiedente)
 
     def _chat_non_tua(self, headers, pren):
         """La chat di una prenotazione la usa SOLO l'host di quella prenotazione (V1 della busta 6,
@@ -15649,7 +15955,8 @@ class RouterHTTP:
         #    riparando, in un'altra forma.
         # 🔑 Si parte dal numero dell'inventario, che la finestra la rispetta perche' filtra i
         #    GIORNI, e si toglie solo cio' che gli hold NON PAGATI hanno aggiunto.
-        revenue = max(0, inv["revenue_cents"] - self._soldi_hold_non_pagati(slugs_metriche, da, a))
+        revenue = max(0, inv["revenue_cents"]
+                      - self._soldi_hold_non_pagati(pren, slugs_metriche, da, a))
         out = {
             "revenue_cents": revenue,
             "valore_occupato_cents": inv["revenue_cents"],
@@ -15677,37 +15984,28 @@ class RouterHTTP:
         pagato: la sua tabella ha `unita_occupate` e `prezzo_netto_cents`, e nient'altro.
         Chi calcola i soldi guardando l'occupazione sta stimando, e un saldo stimato e'
         esattamente cio' che la casella «il pannello dice sempre la verita' sui suoi soldi»
-        vieta. La domanda «e' stata pagata?» ha una risposta sola, e sta nei pendenti.
+        vieta. La domanda «e' stata pagata?» ha una risposta sola: `_pagamento_di`.
 
-        ⛔ IL COLLEGAMENTO E' alloggio + DATE, e non la chiave. Misurato prima di scriverlo:
-        `elenco_prenotazioni` restituisce `idem_key`, che e' la firma del token del preventivo
-        (`fase59_concierge.py`: `idem = token.split(".")[-1]`), mentre i pendenti sono indicizzati
-        sul `riferimento` della prenotazione. Sono due cose diverse: unirle su quella chiave
-        avrebbe dato zero corrispondenze **in silenzio**, cioe' un filtro che non filtra niente
-        e un numero che sembra riparato.
+        ⛔ IL COLLEGAMENTO E' LA PRENOTAZIONE (il riferimento), NON alloggio + date (voce 348,
+        26/12): in un hotel due camere hanno le stesse notti, e quella non pagata azzerava anche
+        i soldi di quella pagata.
 
-        ⚠️ E NEL DUBBIO NON SI TOGLIE. Se il pendente non si trova, o l'archivio non risponde,
-        la prenotazione NON viene esclusa: togliere soldi da un pannello per un dato che non
-        siamo riusciti a leggere sarebbe far sparire un incasso vero. Si sbaglia dalla parte di
-        mostrare cio' che l'occupazione dice, non dalla parte di cancellare.
+        ⚠️ E NEL DUBBIO NON SI TOGLIE. Se l'archivio non risponde la prenotazione NON viene
+        esclusa: togliere soldi da un pannello per un dato che non siamo riusciti a leggere
+        sarebbe far sparire un incasso vero. Si sbaglia dalla parte di mostrare cio' che
+        l'occupazione dice, non dalla parte di cancellare.
         """
-        pp = getattr(self._sys, "pagamenti_pendenti", None)
-        alloggio = str(p.get("alloggio_id") or "")
-        if pp is None or not alloggio or not hasattr(pp, "attivi_per_alloggio"):
-            return False
         try:
-            for riga in pp.attivi_per_alloggio(alloggio):
-                if (str(riga.get("check_in") or "") == str(p.get("check_in") or "")
-                        and str(riga.get("check_out") or "") == str(p.get("check_out") or "")):
-                    return True
+            return self._pagamento_di(p)[0] not in ("", "pagato")
         except Exception:
             logger.warning("pendenti non leggibili: la revenue resta quella "
                            "dell'occupazione (ISOLATO)", exc_info=True)
             return False
-        return False
 
-    def _soldi_hold_non_pagati(self, slugs: Any, da: Any = None, a: Any = None) -> int:
-        """Quanto hanno aggiunto alla revenue dell'inventario gli hold MAI pagati, in [da, a).
+    def _soldi_hold_non_pagati(self, pren: Any, slugs: Any, da: Any = None, a: Any = None) -> int:
+        """Quanto hanno aggiunto alla revenue dell'inventario le prenotazioni di `pren` che
+        tengono la stanza ma NON sono pagate (mai pagate, scadute o chiuse e non ancora
+        rilasciate), in [da, a). `slugs`: gli alloggi, per leggere i record in una volta.
 
         Si sottrae a `inventario.metriche()['revenue_cents']`, che conta
         SUM(unita_occupate x prezzo_netto): un hold occupa, quindi e' li' dentro.
@@ -15726,29 +16024,26 @@ class RouterHTTP:
         un incasso vero per un dato che non siamo riusciti a leggere.
         """
         pp = getattr(self._sys, "pagamenti_pendenti", None)
-        lista = [s for s in (slugs or []) if isinstance(s, str) and s]
-        if pp is None or not lista:
+        if pp is None:
             return 0
         try:
-            if hasattr(pp, "attivi_multi"):
-                per_slug = pp.attivi_multi(lista)          # UNA sola interrogazione
-            else:
-                per_slug = {s: pp.attivi_per_alloggio(s) for s in lista}
+            letti = pp.stati_di(slugs)                     # UNA sola interrogazione
         except Exception:
             logger.warning("pendenti non leggibili: la revenue resta quella "
                            "dell'occupazione (ISOLATO)", exc_info=True)
             return 0
         totale = 0
-        for slug, righe in (per_slug or {}).items():
-            for r in righe or []:
-                ci, co = str(r.get("check_in") or ""), str(r.get("check_out") or "")
-                if isinstance(da, str) and da:
-                    ci = max(ci, da)
-                if isinstance(a, str) and a:
-                    co = min(co, a)
-                if not ci or not co or ci >= co:
-                    continue                                # l'hold cade fuori dalla finestra
-                totale += self._soldi_del_periodo(slug, ci, co)
+        for p in pren:
+            if p.get("rimborsato") or self._pagamento_di(p, letti)[0] in ("", "pagato"):
+                continue                                    # non occupa piu', o e' un incasso
+            ci, co = str(p.get("check_in") or ""), str(p.get("check_out") or "")
+            if isinstance(da, str) and da:
+                ci = max(ci, da)
+            if isinstance(a, str) and a:
+                co = min(co, a)
+            if not ci or not co or ci >= co:
+                continue                                    # cade fuori dalla finestra
+            totale += self._soldi_del_periodo(p.get("alloggio_id"), ci, co)
         return totale
 
     def _soldi_del_periodo(self, slug: Any, ci: str, co: str) -> int:
@@ -16306,15 +16601,18 @@ class RouterHTTP:
                 ci, co = p.get("check_in"), p.get("check_out")
                 archiviata = bool(p.get("rimborsato"))
                 # IL PIN SOLO A PAGAMENTO AVVENUTO, come sul voucher dell'ospite (D20a della
-                # prova vera: una prenotazione mai pagata usciva «In arrivo» col PIN). Senza
-                # record del pagamento (iCal, OTA) resta com'era.
-                _rp = None
-                if pp is not None and ref and not archiviata:
+                # prova vera: una prenotazione mai pagata usciva «In arrivo» col PIN), e mai in
+                # archivio. Senza un pagamento con noi (iCal, OTA) resta com'era.
+                _pag = "archiviata"
+                if not archiviata:
                     try:
-                        _rp = pp.info(ref)
+                        _pag = self._pagamento_di(p)[0]
                     except Exception:
-                        _rp = None
-                _pagata = _rp is None or _rp.get("stato") == "pagato"
+                        _pag = "da_verificare"
+                        logger.error("PAGAMENTO NON LETTO | codice: stato_illeggibile | posto: "
+                                     "elenco host | riferimento: %s | messaggio: niente PIN finche' "
+                                     "non si legge", _rif_per_registro(ref), exc_info=True)
+                _pagata = _pag in ("", "pagato")
                 if archiviata:
                     # distinzione fine SOLO sulle righe della pagina (<= limit lookup:
                     # mai N+1 sull'intera storia); pendente purgato (26h) -> resta
@@ -16340,8 +16638,12 @@ class RouterHTTP:
                             stato = "futura"
                         elif ci <= oggi < co:
                             stato = "attiva"
-                    if _rp is not None and _rp.get("stato") == "in_attesa":
-                        stato = "in_attesa_pagamento"
+                    if not _pagata:
+                        # chiusa ma con la stanza non ancora rilasciata: la parola dell'archivio
+                        stato = {"in_attesa": "in_attesa_pagamento",
+                                 "in_attesa_host": "in_attesa_pagamento",
+                                 "scaduto": "scaduta", "cancellata_host": "cancellata",
+                                 "da_verificare": "da_verificare"}.get(_pag, "rimborsata")
                 out.append({"alloggio": titoli.get(p.get("alloggio_id"),
                                                    p.get("alloggio_id") or ""),
                             "slug": p.get("alloggio_id"),
@@ -17113,12 +17415,28 @@ def sweep_hold_una_passata(sistema: Any, router: Any) -> None:
         # mai un checkout in corso (blocco e pendente nascono nello stesso istante).
         try:
             if hasattr(inv, "libera_orfani") and hasattr(pp, "idem_keys"):
-                for _o in inv.libera_orfani(pp.idem_keys(), grazia_sec=3600):
+                _validi = pp.idem_keys()
+                # Voce 345 (26/12): pagata in ritardo e ri-bloccata con `reblock:<rif>`, ma la
+                # chiave nuova non si e' scritta sul record. La stanza e' di chi ha PAGATO: si
+                # tiene e si finisce la scrittura. Solo 'pagato': la chiave di una cancellata o
+                # rimborsata la libera solo questo giro. Un'ora sola per le due letture: chi compie
+                # la grazia in mezzo salterebbe il ricontrollo.
+                _ora = int(_t.time())
+                for _o in inv.orfani(_validi, ora_ts=_ora, grazia_sec=3600):
+                    _k = _o["idem_key"]
+                    _rif = _k[len("reblock:"):] if _k.startswith("reblock:") else ""
+                    if _rif and (pp.info(_rif) or {}).get("stato") == "pagato":
+                        _validi.add(_k)
+                        pp.aggiorna_idem(_rif, _k)
+                for _o in inv.libera_orfani(_validi, ora_ts=_ora, grazia_sec=3600):
                     logger.warning("STANZA FANTASMA chiusa: idem=%s alloggio=%s %s->%s",
                                    _o.get("idem_key"), _o.get("alloggio_id"),
                                    _o.get("check_in"), _o.get("check_out"))
         except Exception:
-            logger.warning("chiusura stanze fantasma fallita (ignorata)", exc_info=True)
+            # una lettura fallita non libera niente: si riprova al giro dopo
+            logger.error("STANZE FANTASMA | codice: pulizia_non_fatta | messaggio: gli archivi non "
+                         "rispondono, nessuna stanza liberata in questo giro (ISOLATO)",
+                         exc_info=True)
         # RIASSERZIONE DELLE CANCELLAZIONI DELL'HOST (fase177, pattern #32; voce 137): crash
         # dopo il CAS, o giornale giu' durante la cancellazione -> qui si finiscono i passi
         # mancanti e la Nota di Debito (idempotenti: processa_penale replayato non tocca due
@@ -17380,6 +17698,17 @@ def promemoria_una_passata(sistema: Any, router: Any, *,
     return esito
 
 
+def _litigano_in_chat(msg: Any, rif: str, sblocco_ts: int) -> bool:
+    """Dopo l'arrivo hanno scritto TUTTI E DUE (ospite e host) nella chat di `rif`? L'arrivo si
+    ricava dallo sblocco della garanzia. La stessa domanda la fanno il subentro e il rilascio.
+    Voce 351 (26/12): una chat che non si legge SOLLEVA, non e' «nessuno ha scritto»."""
+    from fase160_escrow_garanzia import FINESTRA_ORE_DEFAULT
+    arrivo = sblocco_ts - FINESTRA_ORE_DEFAULT * 3600
+    mittenti = {m.get("mittente") for m in (msg.thread(rif, "ospite") or [])
+                if int(m.get("ts") or 0) >= arrivo}
+    return "ospite" in mittenti and len(mittenti) >= 2
+
+
 def _subentro_per_disaccordo(sistema: Any, *, ora_ts: Any = None) -> List[str]:
     """«Se non si mettono d'accordo subentriamo noi» (regola del fondatore, 2026-09-06,
     «autorizzato»). Alla scadenza della finestra di garanzia, se dopo il check-in hanno scritto
@@ -17394,7 +17723,6 @@ def _subentro_per_disaccordo(sistema: Any, *, ora_ts: Any = None) -> List[str]:
     if gz is None or msg is None:
         return []
     import time as _ts
-    from fase160_escrow_garanzia import FINESTRA_ORE_DEFAULT
     ora = ora_ts if isinstance(ora_ts, int) and not isinstance(ora_ts, bool) else int(_ts.time())
     subentrate: List[str] = []
     try:
@@ -17402,25 +17730,24 @@ def _subentro_per_disaccordo(sistema: Any, *, ora_ts: Any = None) -> List[str]:
             sblocco = int(g.get("sblocco_auto_ts") or 0)
             if sblocco > ora:
                 continue
-            checkin = sblocco - FINESTRA_ORE_DEFAULT * 3600
             rif = str(g.get("prenotazione_id") or "")
-            mittenti = {m.get("mittente") for m in (msg.thread(rif, "ospite") or [])
-                        if int(m.get("ts") or 0) >= checkin}
-            if "ospite" not in mittenti or len(mittenti) < 2:
+            try:
+                litigano = _litigano_in_chat(msg, rif, sblocco)
+            except Exception:
+                # voce 351: le altre garanzie si guardano lo stesso; questa non si rilascia (lo
+                # ferma, e lo grida, `_sblocca_garanzie_scadute`) e si riguarda al giro dopo
+                logger.warning("subentro: chat illeggibile per %s, si riprova al giro dopo",
+                               _rif_per_registro(rif), exc_info=True)
+                continue
+            if not litigano:
                 continue
             if not gz.contesta(rif, "disaccordo_in_chat").get("ok"):
                 continue
             subentrate.append(rif)
             # CodeGraphContext (11/11): il ritorno si guarda, come nel pulsante dell'ospite (Busta
             # A3, 28/10). `aggiorna_stato` su un errore del database torna False senza sollevare.
-            fermo = False
-            try:
-                pd = getattr(sistema, "payout", None)
-                fermo = pd is None or (pd.aggiorna_stato(rif, "trattenuto") is True
-                                       or pd.stato_di(rif) == "trattenuto")
-            except Exception:
-                logger.warning("subentro: blocco payout esploso", exc_info=True)
-            if not fermo:
+            pd = getattr(sistema, "payout", None)
+            if pd is not None and not _bonifico_fermato(pd, rif):
                 logger.error("SUBENTRO | codice: bonifico_non_fermato | riferimento: %s | "
                              "messaggio: garanzia contestata da noi ma il bonifico all'host NON "
                              "risulta trattenuto: non pagarlo a mano, decide l'arbitro",
@@ -18022,13 +18349,15 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
                 fatto = False
                 try:
                     from fase95_outreach_email import StoreOptOut
-                    StoreOptOut(os.environ.get("OUTREACH_OPTOUT_FILE",
-                                               ".outreach_optout.json")).aggiungi(email)
-                    fatto = bool(email)
+                    fatto = StoreOptOut(os.environ.get("OUTREACH_OPTOUT_FILE",
+                                                       ".outreach_optout.json")).aggiungi(email)
                 except Exception:
-                    logging.getLogger("core_auto.server").warning(
-                        "opt-out /stop fallito (ISOLATO)", exc_info=True)
+                    logging.getLogger("core_auto.server").error(
+                        "opt-out /stop NON salvato: la lista non si legge", exc_info=True)
+                # voce 351 (26/12): «disiscritto» solo se e' scritto davvero
                 msg = ("✅ Disiscritto. Non riceverai più nostre email." if fatto
+                       else "Non siamo riusciti a registrare la tua richiesta: riprova fra "
+                       "qualche minuto." if email
                        else "Indirizzo email mancante o non valido.")
                 self._testo(200, "text/html",
                             "<!doctype html><meta charset=utf-8><title>BookinVIP</title>"
@@ -18091,6 +18420,13 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
                     router._matura_penali_struttura()
                 except Exception:
                     logger.error("giro delle penali in struttura fallito (thread TENUTO VIVO)",
+                                 exc_info=True)
+                try:
+                    # voce 351: PRIMA dei bonifici fermi. A garanzia gia' divisa e riga dell'host
+                    # ancora piena, quel giro la pagherebbe per intero.
+                    router._finisci_cancellazioni_a_meta()
+                except Exception:
+                    logger.error("giro delle cancellazioni a meta' fallito (thread TENUTO VIVO)",
                                  exc_info=True)
                 try:
                     # R3 (21/10, «autorizzato»): Stripe non ritenta un bonifico fallito. PER PRIMO,

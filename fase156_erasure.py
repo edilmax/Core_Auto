@@ -122,12 +122,10 @@ TRATTENUTI_PER_LEGGE: Dict[str, str] = {
 
 
 def _slug_host(catalogo: Any, host_id: str) -> List[str]:
-    try:
-        el = catalogo.alloggi_host(host_id, limit=500) if catalogo else []
-        return [a.get("slug") for a in (el or []) if isinstance(a, dict) and a.get("slug")]
-    except Exception:
-        logger.warning("erasure: lettura slug fallita (ISOLATA)", exc_info=True)
-        return []
+    """Le case dell'host. Voce 351 (26/12): se non si leggono SOLLEVA. «Zero case» voleva dire
+    nessun ospite in arrivo e nessuna garanzia aperta, e l'host si cancellava con dentro i soldi."""
+    el = catalogo.alloggi_host(host_id, limit=500) if catalogo else []
+    return [a.get("slug") for a in (el or []) if isinstance(a, dict) and a.get("slug")]
 
 
 def _safe(fn, *a) -> int:
@@ -168,7 +166,12 @@ def obblighi_pendenti(sistema: Any, host_id: Any) -> Dict[str, Any]:
     pay = getattr(sistema, "payout", None)
     pend = getattr(sistema, "pagamenti_pendenti", None)
     gar = getattr(sistema, "garanzia", None)
-    slugs = _slug_host(cat, hid)
+    try:
+        slugs = _slug_host(cat, hid)
+    except Exception:
+        slugs = []
+        incerti.append("alloggi")
+        logger.warning("obblighi: alloggi (ISOLATO)", exc_info=True)
 
     # 1) prenotazioni attive/future su uno qualunque dei suoi alloggi
     oggi = _dt.date.today().isoformat()
@@ -261,6 +264,11 @@ def cancella_attivita_host(sistema: Any, host_id: Any, *, forza: bool = False) -
         rep["errore"] = "obblighi_pendenti"
         rep["obblighi"] = obblighi
         return rep                                  # NON si cancella: prima si sistema
+
+    # PRIMA di toccare qualcosa e PRIMA della riga «ERASURE FORZATA». Se le case non si leggono
+    # ESPLODE qui, anche con `forza`: il pannello risponde 503 e si ripreme (voce 351)
+    cat = getattr(sistema, "catalogo", None)
+    slugs = _slug_host(cat, host_id)
     if obblighi and forza:
         rep["forzato_nonostante"] = obblighi        # tracciato: mai perso in silenzio
         # ⛔ `host_id` arriva dal CORPO della richiesta e questa riga finisce nel registro,
@@ -278,12 +286,9 @@ def cancella_attivita_host(sistema: Any, host_id: Any, *, forza: bool = False) -
         _hid = str(host_id).replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\r")[:64]
         logger.critical("ERASURE FORZATA su host con obblighi: %s -> %s", _hid, obblighi)
 
-    cat = getattr(sistema, "catalogo", None)
     inv = getattr(sistema, "inventario", None)
     reg = getattr(sistema, "registro_host", None)
     msg = getattr(sistema, "messaggistica", None)
-
-    slugs = _slug_host(cat, host_id)                       # PRIMA di cancellare il catalogo
 
     # ANTI-RICICLO DELLA PROMOZIONE: le impronte si depositano ORA, finche' i dati esistono
     # ancora. Dopo il DELETE non c'e' piu' niente da impastare e una ri-registrazione

@@ -6,7 +6,9 @@ esclusivo (semi-aperto), eventi malformati ignorati, sincronizzazione su fase58 
 bloccati -> non disponibili), idempotenza, blocco non scende sotto l'occupato reale,
 robustezza.
 """
+import logging
 import unittest
+from unittest import mock
 
 from fase58_channel_manager import crea_channel_manager
 from fase82_ical_sync import analizza_ical, sincronizza
@@ -179,6 +181,29 @@ class TestLeGuardieDelGiro2(unittest.TestCase):
         r = sincronizza(inv, "casa", self.ICS_VUOTO, feed_id="airbnb")   # da N a zero (211)
         self.assertTrue(r["anomalia"].startswith("feed_azzerato"))
         self.assertIs(r["eco_ignorata"], False)
+
+    def test_feed_vuoto_e_notti_di_prima_ILLEGGIBILI_non_riapre_niente(self):
+        """Variante della voce 345 (26/12): se i giorni che il feed teneva chiusi non si leggono,
+        `prima = []` spegne la difesa «da N a zero» e `feed_applica` riapre notti gia' vendute
+        altrove. «Non lo so» non e' «non ne teneva nessuna»."""
+        import sqlite3
+        inv = crea_channel_manager()
+        for g in ("2026-07-01", "2026-07-02"):
+            self.assertTrue(inv.imposta_disponibilita("casa", g, unita_totali=1,
+                                                      prezzo_netto_cents=10000))
+        sincronizza(inv, "casa", ICS_BASE, feed_id="airbnb")
+        chiuse = [inv.stato_giorno("casa", g) for g in ("2026-07-01", "2026-07-02")]
+        self.assertEqual([0, 0], [c["unita_totali"] for c in chiuse], "PREMESSA: notti chiuse")
+        guasto = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(inv, "feed_giorni", side_effect=guasto), \
+                self.assertLogs("core_auto.ical_sync", level="ERROR"):
+            logging.getLogger("core_auto.ical_sync").error("riga di prova")
+            r = sincronizza(inv, "casa", self.ICS_VUOTO, feed_id="airbnb")
+        self.assertEqual(chiuse, [inv.stato_giorno("casa", g)
+                                  for g in ("2026-07-01", "2026-07-02")],
+                         "notti vendute altrove di nuovo in vendita")
+        self.assertEqual(0, r["riaperte"])
+        self.assertTrue(r["anomalia"], "nessuno sa che questo giro non ha guardato")
 
     def test_se_feed_applica_esplode_si_blocca_lo_stesso_e_resta_la_traccia(self):
         # righe 227 e 236: `exc_info=True` sull'errore di feed_applica e sull'avviso del

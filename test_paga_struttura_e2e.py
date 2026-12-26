@@ -462,9 +462,14 @@ class TestPagaStrutturaE2E(unittest.TestCase):
         b = self._online_pagata()
         rif = b["riferimento"]
         self._cancella_che_muore(b)
+        bonifico = self.sys.payout.stato_di(rif)
         with self.assertLogs("core_auto.server", level="ERROR") as reg:
             self.r._sblocca_garanzie_scadute(ora_ts=int(time.time()) + 10 ** 8)
-        self.assertEqual(self.sys.garanzia.stato(rif)["stato"], "annullato")     # niente all'host
+        # niente all'host, e la garanzia RESTA (voce 351, 26/12): 'annullato' gli toglieva anche la
+        # sua parte della penale
+        self.assertEqual((self.sys.garanzia.stato(rif)["stato"], self.sys.payout.stato_di(rif)),
+                         ("in_garanzia", bonifico))
+        self.assertNotIn(bonifico, ("in_transito", "pagato"), "PREMESSA: host non ancora pagato")
         self.assertTrue(any("cancellazione_a_meta" in r for r in reg.output), reg.output)
         s, c = self._cancella(b)                                 # e l'ospite puo' ancora finire
         self.assertEqual((s, c["stato"]), (200, "cancellata"), c)
@@ -911,6 +916,11 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
         _b, c = self._cancellata(giorni=2, entro_48_ore=True)
         self.assertEqual((len(_CARTA_ADDEBITI), c["rimborso_cents"]), (1, 0))
 
+    def test_entro_48_ore_a_tre_giorni_esatti_niente_penale_e_l_anticipo_torna(self):
+        b, c = self._cancellata(giorni=3, entro_48_ore=True)     # il confine: 3 giorni bastano
+        self.assertEqual(_CARTA_ADDEBITI, [])
+        self.assertEqual(c["rimborso_cents"], b["anticipo_online_cents"])
+
     def test_nessuno_paga_piu_di_quanto_ha_letto_nel_preventivo(self):
         for politica in ("flessibile", "moderata", "rigida", "non_rimborsabile"):
             with self.subTest(politica):
@@ -973,6 +983,25 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
         self.assertEqual(self.sys.payout.info(b["riferimento"])["stato"], "in_attesa")
         self._giro(PS.ATTESA_PENALE_GIORNI + 1)
         self.assertEqual([x[1] for x in self.connect.bonifici], [9475])
+
+    def test_351_l_avviso_non_ancora_gestito_ferma_la_penale_solo_se_e_sul_suo_pagamento(self):
+        """Voce 351 (26/12): l'avviso della banca salvato ma non registrato (503, Stripe lo rimanda).
+        Sull'anticipo, che e' nostro, la penale dell'host parte; sulla penale aspetta."""
+        for nome, pagati in (("anticipo", [9475]), ("penale", [])):
+            with self.subTest(nome):
+                del self.connect.bonifici[:]
+                b, _c = self._cancellata()
+                rif, pi = b["riferimento"], "pi_penale_351_" + nome
+                self.assertTrue(self.sys.pagamenti_pendenti.segna_blocco(rif, penale_pi=pi))
+                corpo = json.loads(self.sys.pagamenti_pendenti.info(rif)["corpo_json"])
+                self.assertTrue(corpo.get("stripe_pi"), "PREMESSA: l'anticipo ha il suo pagamento")
+                contestato = corpo["stripe_pi"] if nome == "anticipo" else pi
+                self.assertTrue(self.sys.eventi_stripe.salva(
+                    "evt_351_" + nome, tipo="charge.dispute.created", oggetto_id="dp_351_" + nome,
+                    corpo_json=json.dumps({"data": {"object": {"payment_intent": contestato}}})))
+                self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+                self.assertEqual([x[1] for x in self.connect.bonifici], pagati)
+                self.assertTrue(self.sys.eventi_stripe.segna_elaborato("evt_351_" + nome))
 
     def test_la_banca_ci_da_ragione_sulla_penale_e_l_host_viene_pagato(self):
         """Fermato dalla contestazione, il bonifico non aveva piu' nessuna strada: «Risolvi» vuole
@@ -1319,9 +1348,14 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
                 ("garanzia", "chiudi_proporzionale", {"ok": False}, "garanzia"),
                 ("payout", "registra_in_attesa", False, "bonifico")):
             _q, b = self._pagata()
+            vera = getattr(getattr(self.sys, archivio), funzione)
+
+            def guasta(*a, _vera=vera, _esito=esito, **k):
+                # la decisione dell'ospite si scrive prima (voce 351): senza, non si comincia
+                return _vera(*a, **k) if "cancellazione_decisa" in k else _esito
             with self.subTest(nome), \
                     mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
-                    mock.patch.object(getattr(self.sys, archivio), funzione, return_value=esito), \
+                    mock.patch.object(getattr(self.sys, archivio), funzione, guasta), \
                     self.assertLogs("core_auto", level="ERROR") as log:
                 s, c = self._cancella(b["voucher_token"])
                 self.assertEqual((s, c["penale_struttura"]["applicata"]), (200, True), c)
@@ -1368,9 +1402,11 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
             with self.subTest(archivio), mock.patch.object(self.sys, archivio, None):
                 self.assertEqual(self.r._matura_penali_struttura(), 0)
 
-    def test_il_giro_orario_matura_le_penali_e_poi_paga_anche_se_il_primo_passo_esplode(self):
-        """Il collegamento: il giro vive dentro `servi()`, quindi si eseguono i suoi primi due
-        passi presi dal sorgente vero, con un router finto."""
+    def test_il_giro_orario_matura_le_penali_e_poi_paga_anche_se_un_passo_prima_esplode(self):
+        """Il collegamento: il giro vive dentro `servi()`, quindi si eseguono i suoi primi tre
+        passi presi dal sorgente vero, con un router finto. Voce 351 (26/12): in mezzo si finiscono
+        le cancellazioni a meta', PRIMA dei bonifici fermi (una garanzia gia' divisa con la riga
+        ancora piena pagherebbe l'host per intero)."""
         import ast
         with open(fase83_server.__file__, encoding="utf-8") as f:
             albero = ast.parse(f.read())
@@ -1378,17 +1414,20 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
                 if isinstance(n, ast.FunctionDef) and n.name == "_tick_garanzia"]
         ciclo = [n for n in tick[0].body if isinstance(n, ast.While)][0]
         # fra < >: la copertura cerca su disco ogni altro nome e si ferma se non lo trova
-        passi = compile(ast.Module(body=ciclo.body[:2], type_ignores=[]), "<giro>", "exec")
-        for guasto in (None, RuntimeError("penali ferme")):
+        passi = compile(ast.Module(body=ciclo.body[:3], type_ignores=[]), "<giro>", "exec")
+        ordine = ["_matura_penali_struttura", "_finisci_cancellazioni_a_meta",
+                  "_ritenta_bonifici_fermi"]
+        for rotto in (None, ordine[0], ordine[1]):
             router = mock.Mock()
-            router._matura_penali_struttura.side_effect = guasto
+            if rotto:
+                getattr(router, rotto).side_effect = RuntimeError("passo fermo")
             with self.assertLogs("core_auto", level="INFO") as log:
                 fase83_server.logger.info("premessa")
                 exec(passi, {"router": router,  # noqa: S102 -- il sorgente nostro, letto qui sopra
                              "logger": fase83_server.logger})  # nosec B102
-            self.assertEqual([c[0] for c in router.method_calls],
-                             ["_matura_penali_struttura", "_ritenta_bonifici_fermi"])
-            self.assertEqual("RuntimeError: penali ferme" in "\n".join(log.output), bool(guasto))
+            self.assertEqual([c[0] for c in router.method_calls], ordine)
+            self.assertEqual("RuntimeError: passo fermo" in "\n".join(log.output), bool(rotto))
+            self.assertEqual("ERROR" in [x.levelname for x in log.records], bool(rotto))
 
     def test_il_registro_dice_quale_pagamento_e_contestato_e_dov_e_il_bonifico(self):
         for pagamento, giorni, detto in (

@@ -193,8 +193,24 @@ def sincronizza(inventario: Any, alloggio_id: str, ical_testo: Any,
 
     try:
         prima = list(inventario.feed_giorni(aid, fid))
+        prima_letta = True
     except Exception:
-        prima = []
+        prima, prima_letta = [], False
+        logger.warning("ical_sync: notti di prima illeggibili (alloggio=%s feed=%s)", aid, fid,
+                       exc_info=True)
+
+    # Voce 351 (26/12): «non so quante ne teneva» non e' «non ne teneva nessuna». Con un feed
+    # vuoto la difesa qui sotto si spegneva e si riaprivano notti gia' vendute altrove. Un feed
+    # CON eventi prosegue: chiude le notti occupate, che e' il verso sicuro.
+    if not prima_letta and not giorni:
+        logger.error("ical_sync | codice: feed_azzerato | sottocodice: prima_illeggibile | "
+                     "messaggio: il feed non porta nessun evento e non so quante notti teneva: "
+                     "NON riapro niente (alloggio=%s feed=%s)", aid, fid)
+        return {"eventi": 0, "giorni_bloccati": 0, "riaperte": 0,
+                "tenute_da_altri": 0, "mano_dell_host": 0, "occupate": 0,
+                "eco_ignorata": False,
+                "anomalia": "feed vuoto e notti di prima illeggibili: non ho riaperto niente, "
+                            "si riprova al giro dopo"}
 
     # ⛔ DA N A ZERO. Un feed che ieri portava eventi e oggi ne porta zero quasi mai vuol
     # dire «l'host ha liberato tutto»: vuol dire URL scaduto, autenticazione caduta, OTA

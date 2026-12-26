@@ -523,6 +523,15 @@ class TestCR2bOgniRifiutoDeiBonificiAManoHaLaSuaFrase(unittest.TestCase):
                 self.assertEqual(len(frasi), 8, '%s -> %s: non e\' nelle 8 lingue'
                                  % (codice, elenco[codice]))
 
+    def test_registro_dei_bonifici_illeggibile_ha_la_sua_frase_in_tutti_e_due(self):
+        """Voce 351 (26/12): e' un 503, e la guardia qui sopra guarda solo i rifiuti. Ma chi sta
+        per fare un bonifico dalla banca deve leggere «non pagarlo», non «errore»."""
+        html = _leggi('admin.html')
+        for nome in ('AU_FATTO_PERCHE', 'AU_AMANO_PERCHE'):
+            frase = self._elenco(html, nome).get('registro_illeggibile')
+            self.assertIsNotNone(frase, nome)
+            self.assertEqual(8, len(re.findall(frase + r':"([^"]+)"', html)), nome)
+
 
 if __name__ == '__main__':
     unittest.main()

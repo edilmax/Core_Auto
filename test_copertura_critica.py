@@ -653,7 +653,9 @@ class TestPayoutDashboardRamiDErrore(unittest.TestCase):
             self.assertEqual(self.p.stato_di(cattivo), "", repr(cattivo))
         self.p.registra_maturato("P1", "h1", 700, "EUR")
         self.fab.rompi("SELECT stato FROM payout WHERE prenotazione_id=?")
-        self.assertEqual(self.p.stato_di("P1"), "")
+        # voce 351 (26/12): non risponde piu' '' («nessuna riga»), SOLLEVA: chi muove soldi si ferma
+        with self.assertRaises(sqlite3.OperationalError):
+            self.p.stato_di("P1")
         self.fab.sana()
         self.assertEqual(self.p.stato_di("P1"), "maturato")
 
@@ -870,11 +872,14 @@ class TestPagamentiPendentiRamiDErrore(unittest.TestCase):
         self.assertIs(self.pp.rimuovi_se_stato("R1", "pagato"), False)   # stato sbagliato
         self.assertEqual(self.pp.info("R1")["stato"], "in_attesa")       # intatto
 
-    def test_idem_keys_con_db_rotto_e_insieme_vuoto(self):
+    def test_idem_keys_con_db_rotto_solleva_non_e_un_insieme_vuoto(self):
+        """Fino al 26/12 qui si pretendeva l'insieme vuoto, che per la pulizia delle stanze vuol dire
+        «nessuna prenotazione esiste»: liberava anche quelle pagate (voce 345)."""
         self._reg("R1", idem_key="k1")
         self.assertEqual(self.pp.idem_keys(), {"k1"})
         self.fab.rompi("SELECT idem_key FROM pendenti")
-        self.assertEqual(self.pp.idem_keys(), set())
+        with self.assertRaisesRegex(sqlite3.OperationalError, "guasto simulato"):
+            self.pp.idem_keys()
 
     def test_cancellata_host_non_riscrive_un_corpo_json_illeggibile(self):
         """corpo_json corrotto. Fino all'11/11 la penale si registrava ripartendo da un

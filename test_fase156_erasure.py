@@ -6,6 +6,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
@@ -318,6 +319,27 @@ class TestErasureConArchiviINCOMPLETI(unittest.TestCase):
                          "ha dichiarato di aver depositato le impronte anti-riciclo su un "
                          "archivio che non sa farlo: %r" % (rep,))
         self.assertFalse(rep["ok"])
+
+    def test_case_ILLEGGIBILI_non_sono_ZERO_case(self):
+        """Variante della voce 345 (26/12): col catalogo che non si legge l'host risultava senza
+        case, quindi senza ospiti in arrivo e senza garanzie: si cancellava con dentro i soldi."""
+        import sqlite3
+        from fase156_erasure import obblighi_pendenti
+
+        def rotto(_h, limit=None):
+            raise sqlite3.OperationalError("database is locked")
+        tolti = []
+        sis = _Sistema(
+            catalogo=_Archivio(alloggi_host=rotto,
+                               cancella_alloggi_host=lambda h: tolti.append("catalogo") or 1),
+            registro_host=_Archivio(cancella_host=lambda h: tolti.append("registro") or True))
+        self.assertIn("alloggi", obblighi_pendenti(sis, "h1").get("_incerti"))
+        self.assertEqual("obblighi_pendenti", cancella_attivita_host(sis, "h1").get("errore"))
+        with mock.patch("fase156_erasure.logger.critical") as forzata:
+            with self.assertRaises(sqlite3.OperationalError):   # la rotta: 503, si ripreme
+                cancella_attivita_host(sis, "h1", forza=True)
+        self.assertEqual([], tolti, "cancellato qualcosa senza sapere quali sono le sue case")
+        self.assertFalse(forzata.called, "il registro dice «cancellato per forza» e non e' vero")
 
     def test_un_ospite_che_parte_OGGI_e_ancora_dentro_casa(self):
         """`check_out >= oggi` diventa `> oggi`: un ospite che lascia la casa **oggi** smette

@@ -37,6 +37,7 @@ from test_fase160_escrow_garanzia import nella_finestra
 from test_movimenti_giornale import _BancoDeiBonifici, _StripeDeiBonifici
 from test_ritenuta import _Base as _BancoDellaRitenuta
 from test_financial_controller import _BancoOffset, HK as _HK_FC, CI as _CI_FC, CO as _CO_FC
+from test_stanza_fantasma import _LetturaRotta
 import test_race_hold_conferma as _thc
 # PR #314: i banchi delle prove del pezzo 2, montati qui (solo il modulo: le loro classi non
 # entrano in questo file e non si eseguono due volte)
@@ -4470,6 +4471,27 @@ class TestUnBonificoTrattenutoNonPartePiu(_BancoDeiSoldiDelServer):
                         "IL BONIFICO FERMATO NON LO DICE NESSUNO: manca l'allarme "
                         "payout_trattenuto %r" % (righe,))
 
+    def test_se_lo_stato_del_bonifico_NON_SI_LEGGE_il_trattenuto_NON_parte(self):
+        """Variante della voce 345 (26/12): UNA lettura dello stato fallita da' "", che non e'
+        'trattenuto', e il bonifico fermato dalla banca partiva lo stesso."""
+        rif = self._rilasciata_e_ferma("casa-t1b", "pi_t1b")
+        s, c = self.contestazione("pi_t1b", dp="dp_t1b")
+        _deve(s == 200, s, c)
+        _deve(self.sis.payout.stato_di(rif) == "trattenuto", "PREMESSA: il chargeback trattiene")
+        importo = int(self.sis.payout.info(rif)["minori"])
+        vera, scatti = self.sis.payout._apri, []
+
+        def una_volta_sola():
+            con = vera()
+            return con if scatti else _LetturaRotta(con, "SELECT stato FROM payout", scatti)
+        with mock.patch.object(self.sis.payout, "_apri", side_effect=una_volta_sola), \
+                self.ascolta() as righe:
+            self.r._trasferisci_all_host(rif, importo)
+        _deve(len(scatti) == 1, "il guasto finto non e' scattato: prova vuota", scatti)
+        self.assertEqual([], self.connect.bonifici,
+                         "stato illeggibile: parte un bonifico che la banca aveva fatto fermare")
+        self.assertTrue(self.errori_con(righe, "BONIFICO FERMATO"), "%r" % (righe,))
+
     def test_138a_TRATTENUTO_con_la_garanzia_RISOLTA_la_riga_vecchia_NON_paga_e_grida(self):
         # Busta A1 di Claude (27/10), colpo 1 (i): la rotta dell'arbitro riscrive il bonifico
         # 'maturato' con la quota decisa prima di pagare, quindi un 'trattenuto' con la garanzia
@@ -5702,6 +5724,343 @@ class TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic(_OraVeraPerIlPreventivo, _Ba
                          "FB2b: ripresa il giorno dell'arrivo, l'ospite deve riavere quanto deciso "
                          "al primo clic (2 giorni prima), non il rimborso di oggi")
 
+    # ── voce 351 (26/12): date gia' liberate e la garanzia che NON si divide. Il motivo della
+    #    garanzia (FB2b) qui non c'e' ancora: la decisione del primo clic va scritta prima ──
+    def _gemelle(self, giorno_oracolo=None):
+        """Due prenotazioni uguali e pagate, arrivo fra 6 giorni, politica «moderata». La gemella
+        si cancella senza guasti (due giorni prima, o il giorno dato): i suoi conti sono l'ORACOLO."""
+        oggi = datetime.date.today()
+        arrivo = oggi + datetime.timedelta(days=6)
+        ci, co = arrivo.isoformat(), (arrivo + datetime.timedelta(days=2)).isoformat()
+        self.g("POST", "/api/host/pubblica", {"host_id": "demo", "slug": "casam", "titolo": "M",
+               "citta": "Roma", "paese": "IT", "cin": "IT012034B4ABC1DEFG",
+               "descrizione": "x", "prezzo_notte_cents": 10000, "capacita": 2,
+               "servizi": [], "immagini": [], "tassa_pp_notte_cents": 200,
+               "politica_cancellazione": "moderata"}, _HK_BLOCCO)
+        self.g("POST", "/api/host/disponibilita_range", {"alloggio_id": "casam",
+               "da": oggi.isoformat(), "a": (oggi + datetime.timedelta(days=40)).isoformat(),
+               "unita_totali": 2, "prezzo_netto_cents": 10000}, _HK_BLOCCO)
+        rif, vt = self._prenota_m(ci, co, "a@x.it")
+        rif_o, vt_o = self._prenota_m(ci, co, "b@x.it")
+        self._paga(rif, 1)
+        self._paga(rif_o, 2)
+        primo = giorno_oracolo or arrivo - datetime.timedelta(days=2)
+        with self._il_giorno(primo):
+            s, c = self._clic(vt_o)
+        self.assertEqual(s, 200, "ORACOLO: %r" % (c,))
+        return rif, vt, arrivo, primo, self._conti(rif_o)
+
+    def _clic(self, vt):
+        return self.g("POST", "/api/concierge/cancella", {"voucher_token": vt})
+
+    def _primo_clic_a_meta(self, rif, vt, giorno):
+        with self._il_giorno(giorno), mock.patch.object(
+                self.sis.garanzia, "chiudi_proporzionale",
+                side_effect=sqlite3.OperationalError("database is locked")) as rotta:
+            s, c = self._clic(vt)
+        self.assertTrue(rotta.called, "il guasto finto non e' scattato: prova vuota")
+        self.assertEqual((s, self.stato(rif), (self.sis.garanzia.stato(rif) or {}).get("stato")),
+                         (503, "pagato", "in_garanzia"), "PREMESSA: a meta': %r" % (c,))
+        self.assertTrue(self.r._cancellazione_ospite_a_meta(rif), "PREMESSA: date liberate")
+        self.assertEqual([], self.movimenti(rif, "rimborso"), "PREMESSA: nessun rimborso scritto")
+
+    def test_351_ripresa_il_giorno_dell_arrivo_vale_la_decisione_del_primo_clic(self):
+        rif, vt, arrivo, primo, atteso = self._gemelle()
+        self.assertGreater(atteso["host_riceve"] or 0, 0, "ORACOLO: c'e' una penale per l'host")
+        self._primo_clic_a_meta(rif, vt, primo)
+        coda, giorni_visti = self.r._cancella_prenotazione_coda, []
+
+        def spia(v, r_, giorni, fatto):
+            giorni_visti.append(giorni)
+            return coda(v, r_, giorni, fatto)
+        with mock.patch.object(self.r, "_cancella_prenotazione_coda", spia):
+            with self._il_giorno(arrivo):
+                s, c = self._clic(vt)
+        self.assertEqual((s, self._conti(rif)), (200, atteso),
+                         "l'ospite ha cancellato 2 giorni prima e ha premuto due volte: deve "
+                         "riavere quanto deciso allora: %r" % (c,))
+        self.assertEqual([2], giorni_visti, "anche la penale in struttura conta i giorni di allora")
+
+    def test_351_dopo_l_arrivo_la_cancellazione_a_meta_si_puo_ancora_finire(self):
+        rif, vt, arrivo, primo, atteso = self._gemelle()
+        self._primo_clic_a_meta(rif, vt, primo)
+        with self._il_giorno(arrivo + datetime.timedelta(days=1)):
+            s, c = self._clic(vt)
+        self.assertEqual((s, self._conti(rif)), (200, atteso),
+                         "date gia' liberate e «soggiorno iniziato»: i soldi restano fermi per "
+                         "sempre: %r" % (c,))
+
+    def test_351_se_l_ospite_non_ripreme_la_finisce_il_giro_orario(self):
+        rif, vt, arrivo, primo, atteso = self._gemelle()
+        self._primo_clic_a_meta(rif, vt, primo)
+        with self._il_giorno(arrivo + datetime.timedelta(days=1)):
+            self.assertEqual(1, self.r._finisci_cancellazioni_a_meta())
+            self.assertEqual(atteso, self._conti(rif), "rimborso all'ospite e quota all'host")
+            self.assertEqual(0, self.r._finisci_cancellazioni_a_meta(), "finita: niente da rifare")
+            s, c = self._clic(vt)
+        self.assertEqual((s, c.get("stato"), self._conti(rif)), (200, "gia_cancellata", atteso))
+
+    def test_351_il_ripensamento_deciso_al_primo_clic_resta_rimborso_pieno(self):
+        """Entro 48 ore dal pagamento e a 6 giorni dall'arrivo: tutto all'ospite. Il processo muore
+        dopo aver liberato le date; il giro la riprende dopo l'arrivo, a finestra chiusa."""
+        class _Morte(BaseException):
+            pass
+
+        oggi = datetime.date.today()
+        rif, vt, arrivo, _primo, atteso = self._gemelle(giorno_oracolo=oggi)
+        self.assertEqual((1, 0), (len(atteso["rimborsi"]), atteso["host_riceve"] or 0),
+                         "ORACOLO: rimborso pieno, niente all'host: %r" % (atteso,))
+        with mock.patch.object(self.r, "_chiudi_blocco", side_effect=_Morte()):
+            with self._il_giorno(oggi), self.assertRaises(_Morte):
+                self._clic(vt)
+        self.assertTrue(self.r._cancellazione_ospite_a_meta(rif), "PREMESSA: a meta'")
+        with self._il_giorno(arrivo + datetime.timedelta(days=1)):
+            self.r._finisci_cancellazioni_a_meta()
+        self.assertEqual(atteso, self._conti(rif), "il diritto di ripensamento non scade a meta'")
+
+    def test_351_se_la_decisione_non_si_scrive_le_date_restano_all_ospite(self):
+        rif, vt, _arrivo, primo, atteso = self._gemelle()
+        prima = self._conti(rif)
+        chiave = self.sis.pagamenti_pendenti.info(rif)["idem_key"]
+        for guasto in ({"return_value": False},
+                       {"side_effect": sqlite3.OperationalError("database is locked")}):
+            with self.subTest(guasto=guasto), self._il_giorno(primo), mock.patch.object(
+                    self.sis.pagamenti_pendenti, "segna_blocco", **guasto) as rotta:
+                with self.assertLogs("core_auto.server", level="ERROR"):
+                    s, c = self._clic(vt)
+                self.assertTrue(rotta.called, "il guasto finto non e' scattato: prova vuota")
+                self.assertEqual((503, "occupato", prima),
+                                 (s, self.sis.inventario.stato_blocco(chiave), self._conti(rif)),
+                                 "senza la decisione scritta non si tocca niente: %r" % (c,))
+        with self._il_giorno(primo):
+            s, c = self._clic(vt)
+        self.assertEqual((s, self._conti(rif)), (200, atteso), "guasto finito: si cancella: %r" % (c,))
+
+    def test_351_se_non_si_sa_cosa_fu_deciso_non_si_tocca_niente(self):
+        rif, vt, arrivo, primo, atteso = self._gemelle()
+        self._primo_clic_a_meta(rif, vt, primo)
+        prima = self._conti(rif)
+        with self._il_giorno(arrivo):
+            with mock.patch.object(self.sis.inventario, "stato_blocco",
+                                   side_effect=sqlite3.OperationalError("database is locked")) as rotta:
+                with self.assertLogs("core_auto.server", level="ERROR") as reg:
+                    s, c = self._clic(vt)
+            self.assertTrue(rotta.called, "il guasto finto non e' scattato: prova vuota")
+            self.assertEqual((503, prima), (s, self._conti(rif)), "%r" % (c,))
+            self.assertIn("decisione_illeggibile", "\n".join(reg.output))
+            s, c = self._clic(vt)
+        self.assertEqual((s, self._conti(rif)), (200, atteso), "%r" % (c,))
+
+    def test_351_una_decisione_vecchia_con_le_date_ancora_occupate_non_vale(self):
+        """Il clic di un mese prima fu rifiutato (date mai liberate): oggi si decide oggi."""
+        rif, vt, _arrivo, primo, atteso = self._gemelle()
+        self.assertTrue(self.sis.pagamenti_pendenti.segna_blocco(
+            rif, cancellazione_decisa={"giorni": 30, "ripensamento": True}), "PREMESSA")
+        self.assertEqual(0, self.r._finisci_cancellazioni_a_meta(), "date occupate: non e' a meta'")
+        self.assertEqual("pagato", self.stato(rif))
+        with self._il_giorno(primo):
+            s, c = self._clic(vt)
+        self.assertEqual((s, self._conti(rif)), (200, atteso), "%r" % (c,))
+
+    def test_351_una_decisione_scritta_male_non_vale(self):
+        rif, vt, _arrivo, primo, _atteso = self._gemelle()
+        self._primo_clic_a_meta(rif, vt, primo)
+        for rotta in ("due", {"giorni": True}, {"giorni": "2"}, {"ripensamento": True}, [2]):
+            with self.subTest(rotta=rotta):
+                self.assertTrue(self.sis.pagamenti_pendenti.segna_blocco(
+                    rif, cancellazione_decisa=rotta), "PREMESSA")
+                self.assertIsNone(self.r._cancellazione_decisa(rif))
+        self.assertTrue(self.sis.pagamenti_pendenti.segna_blocco(
+            rif, cancellazione_decisa={"giorni": 2, "ripensamento": False}), "PREMESSA")
+        self.assertEqual((2, False), self.r._cancellazione_decisa(rif))
+
+    def test_351_a_garanzia_scaduta_la_quota_dell_host_non_sparisce(self):
+        """La garanzia scade mentre la cancellazione e' a meta': 'annullato' le toglieva la parte
+        della penale per sempre. Resta ferma e si grida; poi il giro finisce e l'host ha la sua."""
+        rif, vt, arrivo, primo, atteso = self._gemelle()
+        self._primo_clic_a_meta(rif, vt, primo)
+        with self.assertLogs("core_auto.server", level="ERROR") as reg:
+            self.r._sblocca_garanzie_scadute(ora_ts=int(time.time()) + 10 ** 8)
+        self.assertIn("cancellazione_a_meta", "\n".join(reg.output))
+        self.assertEqual("in_garanzia", (self.sis.garanzia.stato(rif) or {}).get("stato"))
+        with self._il_giorno(arrivo + datetime.timedelta(days=5)):
+            self.r._finisci_cancellazioni_a_meta()
+        self.assertEqual(atteso, self._conti(rif))
+
+    def test_351_il_giro_non_decide_da_solo_quando_la_decisione_non_vale(self):
+        """Seconda lettura (26/12): il giro prendeva ogni riga con la chiave, anche scritta male, e
+        decideva coi giorni di OGGI. Adesso non muove niente e lo grida: la finisce una persona."""
+        rif, vt, arrivo, primo, _atteso = self._gemelle()
+        self._primo_clic_a_meta(rif, vt, primo)
+        prima = self._conti(rif)
+        for rotta in ({"giorni": "2"}, {"annullata": True}):
+            with self.subTest(rotta=rotta), self._il_giorno(arrivo - datetime.timedelta(days=1)):
+                self.assertTrue(self.sis.pagamenti_pendenti.segna_blocco(
+                    rif, cancellazione_decisa=rotta), "PREMESSA")
+                with self.assertLogs("core_auto.server", level="ERROR") as reg:
+                    self.assertEqual(0, self.r._finisci_cancellazioni_a_meta())
+                self.assertIn("decisione_non_valida", "\n".join(reg.output))
+                self.assertEqual(prima, self._conti(rif), "senza la decisione non si paga nessuno")
+
+    def _rimborsa_dal_pannello(self, rif):
+        rec = self.sis.pagamenti_pendenti.info(rif)
+        return self.g("POST", "/api/admin/rimborso",
+                      {"alloggio_id": rec["alloggio_id"], "check_in": rec["check_in"],
+                       "check_out": rec["check_out"], "idem_key": rec["idem_key"]},
+                      {"X-Admin-Key": "ak"})
+
+    def _clic_rifiutato(self, rif, vt, giorno):
+        """L'ospite clicca, la decisione si scrive e poi l'inventario non risponde: date ancora sue."""
+        with self._il_giorno(giorno), mock.patch.object(
+                self.sis.inventario, "rilascia",
+                side_effect=sqlite3.OperationalError("database is locked")) as rotta:
+            s, c = self._clic(vt)
+        self.assertTrue(rotta.called, "il guasto finto non e' scattato: prova vuota")
+        self.assertEqual((503, False), (s, self.r._cancellazione_ospite_a_meta(rif)),
+                         "PREMESSA: clic rifiutato, date occupate: %r" % (c,))
+        self.assertIn("cancellazione_decisa",
+                      json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"]), "PREMESSA")
+
+    def test_351_il_rimborso_dal_pannello_batte_una_vecchia_decisione_dell_ospite(self):
+        """Clic dell'ospite rifiutato (50%), poi l'admin rende TUTTO e il processo muore appena
+        liberate le date: il giro applicava la decisione dell'ospite e pagava la penale all'host."""
+        class _Morte(BaseException):
+            pass
+
+        rif, vt, _arrivo, primo, _atteso = self._gemelle()
+        self._clic_rifiutato(rif, vt, primo)
+        with self._il_giorno(primo):
+            with mock.patch.object(self.r, "_payout_trattieni", side_effect=_Morte()):
+                with self.assertRaises(_Morte):
+                    self._rimborsa_dal_pannello(rif)
+            self.assertTrue(self.r._cancellazione_ospite_a_meta(rif), "PREMESSA: date liberate")
+            prima = self._conti(rif)
+            self.r._finisci_cancellazioni_a_meta()
+            self.assertEqual(prima, self._conti(rif), "ha deciso l'admin: il giro non tocca niente")
+            s, c = self._rimborsa_dal_pannello(rif)
+        dopo = self._conti(rif)
+        self.assertEqual((200, "rimborsato", 0, None),
+                         (s, dopo["pendente"], dopo["host_riceve"] or 0, dopo["bonifico"]),
+                         "l'admin ripreme e finisce: %r" % (c,))
+        self.assertEqual([json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"])
+                          ["totale_cents"]], dopo["rimborsi"], "tutto all'ospite, una riga sola")
+
+    def _pannello_morto_poi_clic_dell_ospite(self, clic_prima, dove, metodo):
+        """L'admin rende TUTTO e il processo muore in `dove.metodo`, a date gia' libere. Il clic
+        dell'ospite decideva coi giorni di OGGI: 50% invece di tutto, e la penale all'host."""
+        class _Morte(BaseException):
+            pass
+
+        rif, vt, _arrivo, primo, _atteso = self._gemelle()
+        if clic_prima:
+            self._clic_rifiutato(rif, vt, primo)
+        with self._il_giorno(primo):
+            with mock.patch.object(dove, metodo, side_effect=_Morte()):
+                with self.assertRaises(_Morte):
+                    self._rimborsa_dal_pannello(rif)
+            self.assertTrue(self.r._cancellazione_ospite_a_meta(rif), "PREMESSA: date liberate")
+            prima = self._conti(rif)
+            with self.assertLogs("core_auto.server", level="ERROR") as reg:
+                s, c = self._clic(vt)
+                self.assertEqual((409, "cancellazione_da_finire_a_mano", prima),
+                                 (s, c.get("errore"), self._conti(rif)), "%r" % (c,))
+            self.assertIn("decisione_non_valida", "\n".join(reg.output))
+            s, c = self._rimborsa_dal_pannello(rif)
+        dopo = self._conti(rif)
+        self.assertEqual((200, "rimborsato", 0, None),
+                         (s, dopo["pendente"], dopo["host_riceve"] or 0, dopo["bonifico"]),
+                         "l'admin ripreme e finisce: %r" % (c,))
+        self.assertEqual([json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"])
+                          ["totale_cents"]], dopo["rimborsi"], "tutto all'ospite, una riga sola")
+
+    def test_351_pannello_morto_col_clic_vecchio_l_ospite_non_decide(self):
+        self._pannello_morto_poi_clic_dell_ospite(True, self.r, "_payout_trattieni")
+
+    def test_351_pannello_morto_senza_clic_vecchi_l_ospite_non_decide(self):
+        self._pannello_morto_poi_clic_dell_ospite(False, self.r, "_payout_trattieni")
+
+    def test_351_pannello_morto_prima_di_segnare_rimborsato_l_ospite_non_decide(self):
+        self._pannello_morto_poi_clic_dell_ospite(False, self.sis.pagamenti_pendenti,
+                                                  "marca_da_rimborsare")
+
+    def test_351_se_la_vecchia_decisione_non_si_toglie_il_pannello_non_comincia(self):
+        rif, vt, _arrivo, primo, _atteso = self._gemelle()
+        self._clic_rifiutato(rif, vt, primo)
+        prima = self._conti(rif)
+        chiave = self.sis.pagamenti_pendenti.info(rif)["idem_key"]
+        for guasto in ({"return_value": False},
+                       {"side_effect": sqlite3.OperationalError("database is locked")}):
+            with self.subTest(guasto=guasto), self._il_giorno(primo), mock.patch.object(
+                    self.sis.pagamenti_pendenti, "segna_blocco", **guasto) as rotta:
+                with self.assertLogs("core_auto.server", level="ERROR") as reg:
+                    s, c = self._rimborsa_dal_pannello(rif)
+                self.assertTrue(rotta.called, "il guasto finto non e' scattato: prova vuota")
+                self.assertIn("decisione_non_tolta", "\n".join(reg.output))
+                self.assertEqual((503, "occupato", prima),
+                                 (s, self.sis.inventario.stato_blocco(chiave), self._conti(rif)),
+                                 "%r" % (c,))
+
+    def test_351_senza_una_decisione_dell_ospite_il_pannello_non_scrive_niente_da_togliere(self):
+        """Se la scrittura «annullata» partisse sempre, il giorno che fallisce fermerebbe il
+        rimborso di una prenotazione che l'ospite non ha mai chiesto di cancellare."""
+        rif, _vt, _arrivo, primo, _atteso = self._gemelle()
+        pp = self.sis.pagamenti_pendenti
+        vero, tolte = pp.segna_blocco, []
+
+        def segna(riferimento, **campi):
+            if "cancellazione_decisa" in campi:
+                tolte.append(campi)
+                return False
+            return vero(riferimento, **campi)
+
+        with self._il_giorno(primo), mock.patch.object(pp, "segna_blocco", side_effect=segna):
+            s, c = self._rimborsa_dal_pannello(rif)
+        self.assertEqual((200, "rimborsato", []), (s, self._conti(rif)["pendente"], tolte),
+                         "%r" % (c,))
+
+    def _finisci_con(self, esiti):
+        """Il giro su tante cancellazioni a meta' quanti sono gli `esiti` (risposta, o eccezione).
+        Torna quante ne dichiara finite e le righe di registro, coi livelli."""
+        r = RouterHTTP.__new__(RouterHTTP)
+        righe = [{"riferimento": "R%d" % i, "corpo_json": json.dumps({"voucher_token": "t%d" % i})}
+                 for i in range(len(esiti))]
+        r._sys = types.SimpleNamespace(pagamenti_pendenti=types.SimpleNamespace(
+            cancellazioni_da_finire=lambda: righe))
+        r._cancellazione_ospite_a_meta = lambda rif: True
+        r._cancellazione_decisa = lambda rif: (2, False)
+        r._cancella_prenotazione = mock.Mock(side_effect=esiti)
+        with self.assertLogs("core_auto.server", level="INFO") as reg:
+            fase83_server.logger.info("premessa")
+            n = r._finisci_cancellazioni_a_meta()
+        self.assertEqual([json.dumps({"voucher_token": "t%d" % i}) for i in range(len(esiti))],
+                         [c.args[0] for c in r._cancella_prenotazione.call_args_list],
+                         "una che va male non ferma le altre")
+        return n, [(x.levelname, x.getMessage(), bool(x.exc_info)) for x in reg.records[1:]]
+
+    def test_351_una_che_non_si_finisce_grida_e_non_ferma_le_altre(self):
+        n, righe = self._finisci_con([sqlite3.OperationalError("database is locked"),
+                                      (503, {"errore": "service_unavailable"}),
+                                      (200, {"stato": "cancellata"})])
+        self.assertEqual(1, n)
+        self.assertEqual([("ERROR", True), ("ERROR", False)], [(x[0], x[2]) for x in righe[:2]])
+        self.assertIn("R0", righe[0][1])
+        self.assertIn("service_unavailable", righe[1][1])
+        self.assertNotIn("ERROR", [x[0] for x in righe[2:]], "finita: niente allarme")
+
+    def test_351_se_l_ha_gia_finita_l_ospite_il_giro_non_se_ne_prende_il_merito(self):
+        self.assertEqual((0, []), self._finisci_con([(200, {"stato": "gia_cancellata"})]))
+
+    def test_351_se_decide_una_persona_il_giro_non_grida_ogni_ora(self):
+        for errore in ("controversia_aperta", "escrow_gia_liquidato"):
+            with self.subTest(errore=errore):
+                n, righe = self._finisci_con([(409, {"errore": errore})])
+                self.assertEqual((0, ["WARNING"]), (n, [x[0] for x in righe]))
+
+    def test_351_senza_archivi_il_giro_non_esplode(self):
+        r = RouterHTTP.__new__(RouterHTTP)
+        r._sys = types.SimpleNamespace()
+        self.assertEqual(0, r._finisci_cancellazioni_a_meta())
+
 
 class TestIlRimborsoDellAdminColBloccoIncassatoDopo(_OraVeraPerIlPreventivo, _SpieDelBlocco):
     """Limite 8a della voce 143 (voce 179, PROTON 26/10), SPOSTATA qui da test_blocco_carta
@@ -6205,6 +6564,102 @@ class TestUnaContestazioneDiCartaFermaIlBonifico(_BancoDeiSoldiDelServer):
         self.assertTrue(self.errori_con(righe, "bonifico_non_trattenuto", "dp_banco5"),
                         "%r" % (righe,))
 
+    def _contestata_a_garanzia_gia_chiusa(self, slug, pi, dp, *, leggibile):
+        """La garanzia e' gia' chiusa a favore dell'host e il bonifico aspetta ('maturato'): qui
+        l'unico freno e' lo stato del bonifico. Ritorna (risposta al webhook, righe, bonifici)."""
+        import sqlite3
+        rif = self._pagata(slug, pi)
+        self.sis.garanzia.auto_rilascia(ora_ts=int(time.time()) + 40 * 86400, dettagli=True)
+        _deve(self.sis.garanzia.stato(rif)["stato"] == "rilasciato", "PREMESSA: garanzia chiusa")
+        _deve(self.sis.payout.stato_di(rif) == "maturato", "PREMESSA: bonifico in attesa")
+        guasto = mock.patch.object(self.sis.payout, "_apri",
+                                   side_effect=lambda: sqlite3.connect(":memory:"))
+        with self.ascolta() as righe:
+            if leggibile:
+                s, _c = self.contestazione(pi, dp=dp)
+            else:
+                with guasto:                       # si apre, ma la tabella non si legge
+                    s, _c = self.contestazione(pi, dp=dp)
+        self.r._ritenta_bonifici_fermi()           # il giro orario, ad archivio tornato sano
+        return s, righe, list(self.connect.bonifici)
+
+    def test_se_lo_stato_del_bonifico_NON_SI_LEGGE_Stripe_deve_RITENTARE(self):
+        """Variante della voce 345 (26/12): `stato_di` su un errore del database da' "", che qui
+        voleva dire «nessun bonifico da fermare». Il webhook rispondeva 200, Stripe non ritentava
+        e il giro orario pagava l'host coi soldi che la banca ci ha gia' tolto."""
+        s, righe, bonifici = self._contestata_a_garanzia_gia_chiusa(
+            "casa-dsp-cieca", "pi_dsp_cieca", "dp_cieca", leggibile=False)
+        self.assertEqual((503, []), (s, bonifici),
+                         "bonifico illeggibile durante la contestazione: il webhook dice "
+                         "«gestito» e l'host viene pagato")
+        self.assertTrue(self.errori_con(righe, "dp_cieca"), "%r" % (righe,))
+
+    def test_a_bonifico_LEGGIBILE_la_stessa_contestazione_lo_ferma(self):
+        """Controllo della prova qui sopra: ad archivio sano lo stesso giro non paga."""
+        s, _righe, bonifici = self._contestata_a_garanzia_gia_chiusa(
+            "casa-dsp-sana", "pi_dsp_sana", "dp_sana", leggibile=True)
+        self.assertEqual((200, []), (s, bonifici))
+
+    def _da_pagare(self, slug, pi):
+        """Garanzia chiusa a favore dell'host, bonifico 'maturato': il giro orario lo paga."""
+        rif = self._pagata(slug, pi)
+        self.sis.garanzia.auto_rilascia(ora_ts=int(time.time()) + 40 * 86400, dettagli=True)
+        _deve(self.sis.payout.stato_di(rif) == "maturato", "PREMESSA: bonifico in attesa")
+        return rif
+
+    def test_AVVISO_ARRIVATO_ma_non_ancora_registrato_il_bonifico_ASPETTA(self):
+        """Voce 351 (26/12): il webhook non riesce a registrare la contestazione (503) e Stripe la
+        rimanda dopo minuti od ore; in mezzo il giro orario pagava l'host. Un altro host, col
+        numero di pagamento che COMINCIA uguale, si paga lo stesso."""
+        import sqlite3
+        rif = self._da_pagare("casa-arrivo", "pi_arrivo")
+        with mock.patch.object(self.sis.payout, "stato_di",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            s, _c = self.contestazione("pi_arrivo", dp="dp_arrivo")
+        _deve(s == 503, "PREMESSA: contestazione non registrata", s)
+        # senza questo il bonifico sarebbe gia' 'trattenuto' e la prova non guarderebbe niente
+        _deve(self.sis.payout.stato_di(rif) == "maturato", "PREMESSA: bonifico pagabile")
+        altro = self._da_pagare("casa-arrivo-2", "pi_arrivo2")
+        with self.ascolta() as righe:
+            self.r._ritenta_bonifici_fermi()
+        self.assertEqual([altro], [r for (_a, _i, _v, r) in self.connect.bonifici],
+                         "pagato un bonifico che la banca sta contestando (o fermato l'altro)")
+        self.assertTrue(self.errori_con(righe, "BONIFICO FERMATO", rif, "contestazione_in_arrivo"),
+                        "%r" % (righe,))
+        with self.ascolta() as righe:                    # Stripe rimanda lo stesso avviso
+            s, c = self.contestazione("pi_arrivo", dp="dp_arrivo")
+        self.assertEqual((200, "trattenuto"), (s, self.sis.payout.stato_di(rif)), c)
+        self.assertEqual([], self.errori_con(righe, "seconda_contestazione"),
+                         "lo STESSO avviso riconsegnato non e' una seconda contestazione")
+
+    def test_LO_STESSO_AVVISO_dopo_un_mezzo_salvataggio_non_e_una_SECONDA_contestazione(self):
+        """La garanzia si e' fermata, il bonifico no (503): alla riconsegna il registro gridava
+        «guardarle tutte e due su Stripe», ma la contestazione e' una sola."""
+        rif = self._pagata("casa-mezza", "pi_mezza")
+        with mock.patch.object(self.sis.payout, "aggiorna_stato", return_value=False):
+            s, _c = self.contestazione("pi_mezza", dp="dp_mezza")
+        _deve(s == 503 and self.sis.garanzia.stato(rif)["stato"] == "contestato",
+              "PREMESSA: registrata a meta'", s)
+        with self.ascolta() as righe:
+            s, c = self.contestazione("pi_mezza", dp="dp_mezza")
+        self.assertEqual((200, "trattenuto"), (s, self.sis.payout.stato_di(rif)), c)
+        self.assertEqual([], self.errori_con(righe, "seconda_contestazione"), "%r" % (righe,))
+
+    def test_se_gli_AVVISI_non_si_leggono_il_bonifico_ASPETTA_e_poi_parte(self):
+        import sqlite3
+        rif = self._da_pagare("casa-avvisi", "pi_avvisi")
+        with mock.patch.object(self.sis.eventi_stripe, "contestazioni_da_gestire",
+                               side_effect=sqlite3.OperationalError("database is locked")), \
+                self.ascolta() as righe:
+            self.r._ritenta_bonifici_fermi()
+        self.assertEqual([], self.connect.bonifici)
+        self.assertTrue(self.errori_con(righe, "BONIFICO FERMATO", rif,
+                                        "contestazioni_illeggibili"), "%r" % (righe,))
+        self.r._ritenta_bonifici_fermi()                 # archivio tornato sano
+        self.assertEqual([rif], [r for (_a, _i, _v, r) in self.connect.bonifici])
+        with mock.patch.object(self.sis, "eventi_stripe", None):
+            self.assertEqual("", self.r._contestazione_in_arrivo({"stripe_pi": "pi_avvisi"}))
+
     def test_una_garanzia_MAI_APERTA_non_fa_ritentare_ma_il_bonifico_si_ferma(self):
         # senza garanzia il bonifico e' l'UNICA protezione: i giri dei bonifici fermi pagano
         # chi non ha una garanzia aperta
@@ -6459,6 +6914,74 @@ class TestUnaControversiaApertaFermaISoldi(_BancoDeiSoldiDelServer):
         self.assertEqual((409, "controversia_aperta"), (s, (c or {}).get("errore")),
                          "CANCELLATA CON LA CONTROVERSIA APERTA: %s %r" % (s, c))
         self.assertEqual(prima, self._fotografia(rif), "la cancellazione rifiutata ha mosso soldi")
+
+    def _cancella_a_pagamento_illeggibile(self, b):
+        """Variante della voce 345 (26/12): la lettura del pagamento fallisce mentre l'ospite
+        cancella. Prima «in dubbio» voleva dire «pagato» E saltava ogni freno."""
+        scatti = []
+
+        def esplode(rif):
+            scatti.append(rif)
+            raise sqlite3.OperationalError("database is locked")
+        with mock.patch.object(self.sis.pagamenti_pendenti, "info", side_effect=esplode):
+            esito = self._cancella_ospite(b)
+        _deve(scatti, "il guasto finto non e' scattato: prova vuota")
+        return esito
+
+    def test_pagamento_ILLEGGIBILE_con_la_controversia_aperta_l_ospite_NON_cancella(self):
+        b = self._pagata("casa-f1cieca", 2, "pi_f1cieca")
+        rif = b["riferimento"]
+        self._segnalata(rif)
+        prima = self._fotografia(rif)
+        s, c = self._cancella_a_pagamento_illeggibile(b)
+        self.assertEqual(prima, self._fotografia(rif),
+                         "la controversia e' sparita senza che nessuno abbia deciso: %s %r" % (s, c))
+        self.assertEqual(503, s, "%r" % (c,))
+
+    def test_pagamento_ILLEGGIBILE_chi_NON_HA_PAGATO_non_risulta_da_rimborsare(self):
+        self.pubblica("casa-maipagata", "flessibile")
+        b = self.prenota("casa-maipagata", 20)
+        rif = b["riferimento"]
+        _deve(self.sis.pagamenti_pendenti.info(rif)["stato"] == "in_attesa", "PREMESSA: non pagata")
+        s, c = self._cancella_a_pagamento_illeggibile(b)
+        self.assertEqual([], self._fotografia(rif)["rimborsi"],
+                         "rimborso dovuto a chi non ha mai pagato: %s %r" % (s, c))
+        self.assertEqual(503, s, "%r" % (c,))
+
+    def test_pagamento_ILLEGGIBILE_a_garanzia_chiusa_la_riga_dell_host_RESTA(self):
+        """L'ospite ha gia' detto «tutto ok»: quei soldi sono dell'host, che non li ha ancora presi."""
+        b = self._pagata("casa-okcieca", 2, "pi_okcieca")
+        rif = b["riferimento"]
+        _deve(self.sis.garanzia.conferma_ospite(rif).get("ok"), "PREMESSA: garanzia chiusa")
+        prima = self._fotografia(rif)
+        _deve(prima["garanzia"] == "rilasciato" and prima["quota"], "PREMESSA", prima)
+        s, c = self._cancella_a_pagamento_illeggibile(b)
+        self.assertEqual(prima, self._fotografia(rif), "l'host perde la sua riga: %s %r" % (s, c))
+
+    def test_garanzia_ILLEGGIBILE_la_penale_dell_host_non_sparisce(self):
+        """Trovata dalla seconda chat (26/12). Cancellazione con penale: meta' all'ospite, meta'
+        resta all'host. Se il guasto arriva quando la garanzia si DIVIDE, la parte dell'host va a
+        zero e la sua riga sparisce. O si rifiuta senza toccare niente (oggi gia' cosi' quando la
+        garanzia non si legge affatto), o l'host ha la sua parte."""
+        for n, guasto in enumerate((None, "stato", "chiudi_proporzionale")):
+            with self.subTest(guasto=guasto):
+                b = self._pagata("casa-penale%d" % n, 2, "pi_penale%d" % n)
+                rif = b["riferimento"]
+                prima = self._fotografia(rif)
+                if guasto:
+                    with mock.patch.object(self.sis.garanzia, guasto, side_effect=
+                                           sqlite3.OperationalError("database is locked")) as rotta:
+                        s, c = self._cancella_ospite(b)
+                    _deve(rotta.called, "il guasto finto non e' scattato: prova vuota")
+                else:
+                    s, c = self._cancella_ospite(b)
+                    _deve(s == 200, "PREMESSA: a macchina sana si cancella", s, c)
+                dopo = self._fotografia(rif)
+                if s >= 500:
+                    self.assertEqual(prima, dopo, "rifiutata ma qualcosa si e' mosso")
+                    continue
+                self.assertEqual(([10000], prima["quota"] // 2), (dopo["rimborsi"], dopo["quota"]),
+                                 "l'host ha perso la sua parte della penale: %s %r" % (s, c))
 
     def test_F1_con_la_controversia_aperta_l_host_NON_cancella(self):
         b = self._pagata("casa-f1b", 2, "pi_f1b")
@@ -7817,6 +8340,32 @@ class TestUnaControversiaApertaFermaISoldi(_BancoDeiSoldiDelServer):
         self.assertTrue(self.errori_con(righe, "NON TOLTA", "NON e' stata fermata"),
                         "LA RIGA RIMASTA PAGABILE NON LA DICE NESSUNO: %r" % (righe,))
 
+    def test_351_l_arbitro_col_registro_dei_bonifici_che_non_si_legge_decide_e_lo_grida(self):
+        """Voce 351 (26/12): da quando `stato_di` solleva invece di dire «nessun bonifico», una
+        decisione gia' scritta non deve finire in un 500: si risponde e si grida che la riga non
+        e' ferma. Il guasto e' quello vero (il registro non si legge e non si scrive)."""
+        def rotto(*a, **k):
+            raise sqlite3.OperationalError("database is locked")
+
+        for n, (percento, scritta) in enumerate(((100, "NON TOLTA"), (50, "NON RIALLINEATO"))):
+            with self.subTest(percento=percento):
+                b = self._pagata("casa-351r%d" % n, 2, "pi_351r%d" % n)
+                rif, pd = b["riferimento"], self.sis.payout
+                _deve(self.sis.garanzia.contesta(rif, "non corrisponde").get("ok")
+                      and pd.stato_di(rif) == "maturato",
+                      "PREMESSA: garanzia contestata, bonifico non fermato", pd.info(rif))
+                with mock.patch.object(pd, "stato_di", rotto), \
+                        mock.patch.object(pd, "aggiorna_stato", rotto), \
+                        mock.patch.object(pd, "info", return_value=None), \
+                        mock.patch.object(pd, "rimuovi", return_value=False), \
+                        self.ascolta() as righe:
+                    s, c = self._arbitro(rif, percento)
+                self.assertEqual((200, "risolto"),
+                                 (s, self.sis.garanzia.stato(rif)["stato"]), "%r" % (c,))
+                self.assertTrue(self.errori_con(righe, scritta, "NON e' stata fermata"),
+                                "LA RIGA PAGABILE NON LA DICE NESSUNO: %r" % (righe,))
+                self.assertNotIn("parte da sola", (c or {}).get("nota", ""), "%r" % (c,))
+
     def test_A2_5b_rimborso_pieno_dopo_una_penale_compensata_sulla_riga_lo_dice(self):
         """Trovato per strada col colpo 5 (consegne del 28/10): la penale di un'altra cancellazione
         dello stesso host ha gia' usato una parte della riga (la compensazione vera di fase177),
@@ -8771,6 +9320,50 @@ class TestM1bcdLeAltreStradeDellIncassoNonRegistrato(_BancoDelBonificoLegato):
         self.assertIn("|exc_info:OperationalError", riga,
                       "l'allarme non porta la traccia del passo esploso: %r" % riga)
 
+    def test_se_lo_stato_del_bonifico_NON_SI_LEGGE_l_incasso_non_dice_FATTO(self):
+        """Variante della voce 345 (26/12): il bonifico dell'host resta 'in_attesa' e la rilettura
+        che doveva accorgersene fallisce ("" non e' 'in_attesa'): si rispondeva «fatto», Stripe non
+        ritentava piu' e nessun giro guarda i bonifici 'in_attesa'."""
+        rif = self.pagata("casa-m1n", "pi_m1n", bloccata=False)["riferimento"]
+        rec = self.sis.pagamenti_pendenti.info(rif)
+        con = self.sis.payout._apri()
+        try:
+            with con:
+                con.execute("UPDATE payout SET stato='in_attesa' WHERE prenotazione_id=?", (rif,))
+        finally:
+            con.close()
+        vera, scatti = self.sis.payout._apri, []
+        with mock.patch.object(self.sis.payout, "_apri", side_effect=lambda: _LetturaRotta(
+                vera(), "SELECT stato FROM payout", scatti)):
+            esito = self.r._riasserisci_incasso(rec, rif)
+        _deve(scatti, "il guasto finto non e' scattato: prova vuota")
+        _deve(self.sis.payout.stato_di(rif) == "in_attesa", "PREMESSA: il bonifico non e' maturato")
+        self.assertIs(False, esito, "il bonifico dell'host e' fermo per sempre e si dice «fatto»")
+
+    def _riga_del_bonifico(self, rif, catalogo):
+        corpo = {"netto_host_cents": 10000, "valuta": "EUR",
+                 "payment_url": "https://checkout.stripe.test/cs_x"}
+        with catalogo, self.ascolta() as righe:
+            self.r._registra_payout(rif, "casa-senza-host", corpo)
+        return self.sis.payout.info(rif), righe
+
+    def test_se_NON_SI_LEGGE_di_chi_e_la_casa_il_bonifico_mancante_si_GRIDA(self):
+        """Variante della voce 345 (26/12): lettura dell'host fallita = "", e la riga del bonifico
+        non nasceva in silenzio: l'ospite paga e l'host non verra' mai pagato."""
+        riga, righe = self._riga_del_bonifico("R-senza-host", mock.patch.object(
+            self.sis.catalogo, "host_di_alloggio",
+            side_effect=sqlite3.OperationalError("database is locked")))
+        _deve(riga is None, "PREMESSA: la riga non e' nata", riga)
+        self.assertTrue(self.errori_con(righe, "BONIFICO SENZA RIGA"),
+                        "l'host non verra' pagato e nessuno lo dice: %r" % (righe,))
+
+    def test_con_l_host_LEGGIBILE_la_riga_del_bonifico_nasce_e_tace(self):
+        """Controllo della prova qui sopra."""
+        riga, righe = self._riga_del_bonifico("R-con-host", mock.patch.object(
+            self.sis.catalogo, "host_di_alloggio", return_value="host1"))
+        self.assertEqual(10000, (riga or {}).get("minori"))
+        self.assertEqual([], self.errori_con(righe, "BONIFICO SENZA RIGA"))
+
     def test_M1b_a_segno_riuscito_l_allarme_tace(self):
         # l'altra direzione (ferrea 10): il segno scritto e' il caso di ogni giorno
         rif = self.pagata("casa-m1m", "pi_m1m", bloccata=True)["riferimento"]
@@ -9154,6 +9747,32 @@ class TestDopoUnaContestazioneDiCartaLaCancellazioneNonLasciaUnBonificoFantasma(
                          "nel dubbio la riga si toglie: un bonifico partito potrebbe sparire")
         self.assertTrue(self.avvisi_con(righe, "giornale illeggibile",
                                         "|exc_info:OperationalError"), "%r" % (righe,))
+
+    def test_se_lo_stato_del_bonifico_NON_SI_LEGGE_il_fermo_dice_FALLITO(self):
+        """Variante della voce 345 (26/12): stato illeggibile = "", `aggiorna_stato` falliva a sua
+        volta, il suo False si buttava via e il fermo rispondeva «fatto»: il rimborso credeva
+        bloccato un bonifico ancora pagabile."""
+        import sqlite3
+        b = self.pagata("casa-d1g", "pi_d1g", bloccata=False)
+        rif = b["riferimento"]
+        _deve(self.sis.payout.stato_di(rif) == "maturato", "PREMESSA: bonifico pagabile")
+        with mock.patch.object(self.sis.payout, "_apri",
+                               side_effect=lambda: sqlite3.connect(":memory:")):
+            esito = self.r._payout_trattieni(rif)
+        self.assertEqual("maturato", self.sis.payout.stato_di(rif), "PREMESSA: non fermato")
+        self.assertIs(False, esito, "il bonifico e' ancora pagabile e il fermo dice «fatto»")
+
+    def test_se_il_bonifico_GIA_PARTITO_non_si_segna_trattenuto_il_fermo_dice_FALLITO(self):
+        """Variante della voce 345 (26/12): la scrittura su un bonifico gia' in viaggio poteva
+        fallire e il suo False si buttava via: nessuno lo avrebbe piu' guardato."""
+        b = self.pagata("casa-d1h", "pi_d1h", bloccata=False)
+        rif = b["riferimento"]
+        _deve(self.sis.payout.aggiorna_stato(rif, "in_transito"), "PREMESSA: bonifico in viaggio")
+        with mock.patch.object(self.sis.payout, "aggiorna_stato", return_value=False):
+            self.assertIs(False, self.r._payout_trattieni(rif))
+        self.assertIs(True, self.r._payout_trattieni(rif))
+        self.assertEqual("trattenuto", self.sis.payout.stato_di(rif))
+        self.assertIs(True, self.r._payout_trattieni("rif_mai_visto"), "niente da fermare: fatto")
 
     def test_senza_giornale_la_riga_RESTA(self):
         # mutante sopravvissuto del 12/10 (riga del `return True` senza giornale)
@@ -9577,6 +10196,34 @@ class TestIlPagamentoAMano(_BancoDeiBonifici):
                                  "il pagamento a mano non e' nel giornale, o c'e' due volte")
                 self.assertTrue(self.sis.finanza.verifica_catena()["ok"])
                 self.assertEqual(stripe.inattesi, [])
+
+    def test_registro_ILLEGGIBILE_i_due_pulsanti_a_mano_non_dicono_GIA_FATTO(self):
+        """Variante della voce 345 (26/12): col registro che non si legge «lo pago io a mano»
+        rispondeva «non da pagare» (chi preme lo crede gia' pagato) e «bonifico fatto» un guasto
+        senza nome. Ora tutti e due dicono che il registro non si legge, e non cambia niente."""
+        import sqlite3
+        stripe = _StripeDeiBonifici(self._rifiuto_di_stripe(), ricorda_chiavi=False,
+                                    eseguito_prima=False)
+        rif, netto = self._bonifico_con(stripe)
+        self._soggiorno_confermato(rif)
+        self.r._trasferisci_all_host(rif, netto)
+        guasto = mock.patch.object(self.sis.payout, "stato_di",
+                                   side_effect=sqlite3.OperationalError("database is locked"))
+        with guasto, self.assertLogs("core_auto.server", "ERROR") as log:
+            codice, risposta = self._lo_pago_io_a_mano(rif)
+        self.assertEqual((503, "registro_illeggibile"), (codice, risposta.get("errore")), risposta)
+        self.assertTrue(any("BONIFICO A MANO NON PRESO IN CARICO" in r and rif in r
+                            for r in log.output), log.output)
+        self.assertEqual("maturato", self.sis.payout.stato_di(rif))
+        codice, risposta = self._lo_pago_io_a_mano(rif)
+        self.assertEqual(200, codice, "PREMESSA: ad archivio sano si prende in carico %r" % risposta)
+        with guasto, self.assertLogs("core_auto.server", "ERROR") as log:
+            codice, risposta = self.g("POST", "/api/admin/payout/bonifico_fatto",
+                                      {"riferimento": rif}, {"X-Admin-Key": "ak"})
+        self.assertEqual((503, "registro_illeggibile"), (codice, risposta.get("errore")), risposta)
+        self.assertTrue(any("BONIFICO FATTO NON CHIUSO" in r and rif in r for r in log.output),
+                        log.output)
+        self.assertEqual("in_transito", self.sis.payout.stato_di(rif))
 
     def test_R1_il_lo_pago_io_a_mano_rilegge_Stripe_e_si_ferma_se_non_e_sicuro(self):
         """Il pulsante non si fida del registro: chiede a Stripe se il bonifico c'e' gia'. Se c'e'
@@ -12320,10 +12967,10 @@ class _GaranziaCheChiede:
     """La garanzia ridotta al giro orario: tiene la domanda «questa si salta?» e non rilascia."""
 
     def __init__(self):
-        self.salta_se = None
+        self.salta_se = self.aspetta_se = None
 
-    def auto_rilascia(self, ora_ts=None, dettagli=False, salta_se=None):
-        self.salta_se = salta_se
+    def auto_rilascia(self, ora_ts=None, dettagli=False, salta_se=None, aspetta_se=None):
+        self.salta_se, self.aspetta_se = salta_se, aspetta_se
         return []
 
 
@@ -12584,10 +13231,25 @@ class TestPR314PezzoDueLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
         r._cancellazione_ospite_a_meta = lambda rif: True
         r._sblocca_garanzie_scadute(ora_ts=0)
         with self.assertLogs("core_auto.server", level="ERROR") as reg:
-            self.assertIs(gz.salta_se("R-VA2"), True)
+            self.assertIs(gz.aspetta_se("R-VA2", 0), True)
         self.assertIn("cancellazione_a_meta", reg.output[0])
-        r._cancellazione_ospite_a_meta = lambda rif: False
+        # voce 351 (26/12): ASPETTA, non «salta»: saltata diventava 'annullato' e la parte dell'host
+        # nella penale spariva
         self.assertIs(gz.salta_se("R-VA2"), False)
+        r._cancellazione_ospite_a_meta = lambda rif: False
+        self.assertIs(gz.aspetta_se("R-VA2", 0), False)
+
+    def test_351_se_non_si_sa_se_e_a_meta_la_garanzia_fa_come_prima_ma_si_dice(self):
+        """La scelta di prima (caso 13, voce 353) resta: nel dubbio l'host si paga. Ma si legge."""
+        gz = _GaranziaCheChiede()
+        r = RouterHTTP.__new__(RouterHTTP)
+        r._sys = types.SimpleNamespace(garanzia=gz, pagamenti_pendenti=_PendenteFinto(self._PAGATA))
+        r._cancellazione_ospite_a_meta = mock.Mock(side_effect=RuntimeError("inventario giu'"))
+        r._sblocca_garanzie_scadute(ora_ts=0)
+        with self.assertLogs("core_auto.server", level="WARNING") as reg:
+            self.assertIs(gz.aspetta_se("R-VA2", 0), False)
+        self.assertEqual("WARNING", reg.records[0].levelname)
+        self.assertIsInstance(reg.records[0].exc_info, tuple)
 
     def _cancellazione_con(self, esiti, pagata=True):
         """Il banco della paga in struttura: una prenotazione online cancellata con l'inventario
@@ -13316,15 +13978,15 @@ class TestPR316IlTettoDiCassaDellaCancellazione(_BancoDeiSoldiDelServer):
     """Pezzo 4 (PR #316): sopravvissuti del giudice a fase83 :8930 (`and` -> `or`, `in` ->
     `not in`), la condizione che decide se la garanzia e' GIA' uscita. Le prove del taglio
     stavano in test_escrow_gia_liquidato, fuori dagli occhi del giudice, e dal 2026-10-11 il
-    freno davanti (409 escrow_gia_liquidato) le ferma prima. Il taglio resta la seconda difesa
-    per quando l'archivio dei pagamenti non risponde: qui lo si prova in quella strada, e
-    dall'altro lato si prova che NON taglia la cancellazione morta a meta' e ripresa (FB2),
+    freno davanti (409 escrow_gia_liquidato) le ferma prima. Dal 26/12 (voce 351) si ferma prima
+    anche l'archivio dei pagamenti muto: il taglio resta la seconda difesa, qui lo si prova
+    spegnendo a mano il freno davanti (D19), e dall'altro lato si prova che NON taglia la cancellazione morta a meta' e ripresa (FB2),
     dove la garanzia l'ha divisa proprio lei."""
 
     class _Morte(BaseException):          # come TestFB2...: il processo muore
         pass
 
-    def test_garanzia_gia_dell_host_e_archivio_muto_il_rimborso_e_tagliato(self):
+    def test_garanzia_gia_dell_host_senza_il_freno_davanti_il_rimborso_e_tagliato(self):
         self.pubblica("casa-316t", "flessibile")
         b = self.prenota("casa-316t", 20)
         rif, pagato = b["riferimento"], int(b["prezzo_guest_cents"])
@@ -13335,11 +13997,17 @@ class TestPR316IlTettoDiCassaDellaCancellazione(_BancoDeiSoldiDelServer):
         st = self.sis.garanzia.stato(rif)
         gia_host = int(st["host_riceve_cents"])
         _deve(st["stato"] == "rilasciato" and gia_host > 0, "PREMESSA: garanzia all'host", st)
+        prima = self._conti(rif)
         guasto = mock.patch.object(self.sis.pagamenti_pendenti, "info",
                                    side_effect=RuntimeError("archivio dei pagamenti muto"))
-        with guasto, self.ascolta() as righe:
+        with guasto:
             s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": b["voucher_token"]})
-        self.assertEqual(200, s, "PREMESSA: con l'archivio muto il freno davanti non scatta: %r"
+        self.assertEqual((503, prima), (s, self._conti(rif)),
+                         "con l'archivio dei pagamenti muto non si tocca niente: %r" % (c,))
+        spento = mock.patch.object(self.r, "_garanzia_gia_divisa", return_value=False)
+        with spento, self.ascolta() as righe:
+            s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": b["voucher_token"]})
+        self.assertEqual(200, s, "PREMESSA: col freno davanti spento si arriva al taglio: %r"
                          % (c,))
         self.assertEqual(pagato - gia_host, int(c["rimborso_soggiorno_cents"]),
                          "PERDITA: rimborso promesso %r su %d incassati, %d gia' all'host"
@@ -13586,12 +14254,19 @@ class TestI9IlBonificoAspettaSeIlCorpoERotto(_BancoDeiBonifici):
         with con:
             con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?", ("{rotto", rif))
         con.close()
-        with self.assertLogs("core_auto.server", level="ERROR") as log:
-            self.r._trasferisci_all_host(rif, netto)
-        self.assertEqual(stripe.bonifici, [], "bonifico partito su un corpo rotto")
-        self.assertEqual(self.sis.payout.stato_di(rif), "maturato")
-        self.assertTrue(any("corpo_illeggibile" in r.getMessage() for r in log.records
-                            if r.levelname == "ERROR"), log.output)
+        # Voce 351 (26/12): il primo a leggere il corpo adesso e' il freno della contestazione in
+        # arrivo; la difesa di prima (l'addebito) resta seconda e si prova da sola, senza archivio
+        for archivio, riga in ((self.sis.eventi_stripe, "BONIFICO FERMATO | "),
+                               (None, "BONIFICO FERMO | ")):
+            with self.subTest(riga=riga), \
+                    mock.patch.object(self.sis, "eventi_stripe", archivio), \
+                    self.assertLogs("core_auto.server", level="ERROR") as log:
+                self.r._trasferisci_all_host(rif, netto)
+                self.assertEqual(stripe.bonifici, [], "bonifico partito su un corpo rotto")
+                self.assertEqual(self.sis.payout.stato_di(rif), "maturato")
+                self.assertTrue(any("codice: corpo_illeggibile" in r.getMessage()
+                                    and r.getMessage().startswith(riga) for r in log.records
+                                    if r.levelname == "ERROR"), log.output)
 
     def test_a_corpo_sano_il_bonifico_parte(self):
         stripe = _StripeDeiBonifici(None, ricorda_chiavi=True)
@@ -15627,6 +16302,42 @@ class TestLaChatDellOspiteConArchivioMuto(unittest.TestCase):
         gestore = html[inizio:html.index("chFile')", inizio)]
         for pezzo in ("try{", "catch(", "else{", "BVL.riprova", "BVL.op_ko", "status>=500"):
             self.assertIn(pezzo, gestore, gestore)
+
+    def test_chat_ILLEGGIBILE_la_pagina_non_dice_NESSUN_MESSAGGIO(self):
+        """Voce 351 (26/12): il server ora risponde 503 invece di una chat vuota, ma la pagina non
+        guardava la risposta e scriveva lo stesso «nessun messaggio». La funzione si ESEGUE (node)
+        con quattro risposte: chat vuota, chat piena, 503, rete caduta."""
+        import subprocess  # nosec B404 - lancia solo node con lo script scritto qui sotto
+        from fase83_server import pagina_voucher_html
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        with mock.patch.object(self.sis, "pagamenti_pendenti",
+                               types.SimpleNamespace(info=lambda _r: {"stato": "pagato"})):
+            html = pagina_voucher_html(self.sis, self.v, "it")
+        a = html.index("function esc(x)", html.index("id='chMsg'"))
+        codice = html[a:html.index("document.getElementById('chSend')", a)]
+        prova = """
+const BVL = {nessun_msg: 'NESSUNO', riprova: 'RIPROVA', apri_foto: 'FOTO'}, tk = 't';
+const box = {innerHTML: 'PRIMA', scrollTop: 0, scrollHeight: 0};
+const document = {getElementById: () => box};
+let fetch;
+%s
+(async () => {
+  const visti = [];
+  for (const r of [{status: 200, json: async () => ({messaggi: []})},
+                   {status: 200, json: async () => ({messaggi: [{testo: 'ciao'}]})},
+                   {status: 503, json: async () => ({errore: 'x'})}, null]) {
+    box.innerHTML = 'PRIMA';
+    fetch = () => r ? Promise.resolve(r) : Promise.reject(new Error('rete'));
+    carica(); await new Promise(f => setTimeout(f, 5));
+    visti.push(['NESSUNO', 'ciao', 'RIPROVA', 'PRIMA'].filter(p => box.innerHTML.includes(p))[0]);
+  }
+  console.log(visti.join(','));
+})();
+""" % codice
+        esito = subprocess.run([node, "-e", prova], capture_output=True, text=True, timeout=60)  # nosec B603  # noqa: S603
+        self.assertEqual("NESSUNO,ciao,RIPROVA,RIPROVA", esito.stdout.strip(), esito.stderr[-400:])
 
     def test_venti_prove_nello_stesso_istante_non_superano_il_tetto(self):
         # GARA (cassetta degli attrezzi 20/11): il tetto si contava PRIMA di salvare, senza
@@ -18963,6 +19674,21 @@ class TestF_UnBonificoTornatoIndietroSiScriveNelLibro(_BancoDeiBonifici):
         self.assertEqual(self.sis.payout.stato_di(rif), "in_transito", "niente a meta'")
         s, c = self._storno(tr, netto)                     # Stripe riprova
         self.assertEqual(s, 200, c)
+        self.assertEqual(self._tornati(rif), [netto])
+        self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
+
+    def test_stato_del_bonifico_ILLEGGIBILE_fa_riprovare_stripe(self):
+        """Variante della voce 345 (26/12): stato illeggibile = "" non e' 'in_transito', quindi il
+        bonifico tornato non si fermava e Stripe riceveva «gestito»."""
+        rif, netto, tr = self._partito()
+        vera, scatti = self.sis.payout._apri, []
+        with mock.patch.object(self.sis.payout, "_apri", side_effect=lambda: _LetturaRotta(
+                vera(), "SELECT stato FROM payout", scatti)):
+            s, c = self._storno(tr, netto)
+        self.assertTrue(scatti, "il guasto finto non e' scattato: prova vuota")
+        self.assertEqual(self.sis.payout.stato_di(rif), "in_transito", "premessa: non fermato")
+        self.assertEqual(s, 503, c)
+        self.assertEqual(self._storno(tr, netto)[0], 200)  # Stripe riprova, ad archivio sano
         self.assertEqual(self._tornati(rif), [netto])
         self.assertEqual(self.sis.payout.stato_di(rif), "trattenuto")
 

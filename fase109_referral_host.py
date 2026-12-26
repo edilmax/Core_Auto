@@ -32,18 +32,24 @@ class ReferralHost:
         self._mem: Dict[str, Any] = {}
 
     def _leggi(self) -> Dict[str, Any]:
+        """Voce 351 (26/12): vuoto SOLO se il file non c'e' ancora. Un file che non si legge o
+        rotto SOLLEVA: preso per vuoto, il primo invito dopo lo riscriveva da capo e i crediti
+        di tutti gli host sparivano. Chi chiama non scrive niente."""
         if not self._p:
             return self._mem
         try:
             with open(self._p, encoding="utf-8") as f:
-                return json.load(f) or {}
-        except Exception:
+                d = json.load(f) or {}
+        except FileNotFoundError:
             return {}
+        if not isinstance(d, dict):
+            raise ValueError("archivio degli inviti con una forma sconosciuta")
+        return d
 
-    def _scrivi(self, d: Dict[str, Any]) -> None:
+    def _scrivi(self, d: Dict[str, Any]) -> bool:
         if not self._p:
             self._mem = d
-            return
+            return True
         try:
             dn = os.path.dirname(self._p) or "."
             fd, tmp = tempfile.mkstemp(dir=dn, suffix=".tmp")
@@ -54,8 +60,11 @@ class ReferralHost:
             finally:
                 if os.path.exists(tmp):
                     os.remove(tmp)
+            return True
         except Exception:
-            logger.warning("ReferralHost._scrivi fallita (ISOLATA)", exc_info=True)
+            logger.error("ReferralHost._scrivi fallita: inviti e crediti NON salvati",
+                         exc_info=True)
+            return False
 
     def _bonus(self, n_qualificati: int) -> int:
         for soglia, val in self._tiers:
@@ -78,8 +87,7 @@ class ReferralHost:
         if str(nuovo_host_id) in ref:
             return False                                  # referee già associato (dedup)
         ref[str(nuovo_host_id)] = {"referrer": str(referrer), "qualificato": False}
-        self._scrivi(d)
-        return True
+        return self._scrivi(d)
 
     def conferma_qualifica(self, nuovo_host_id: str) -> int:
         """Referee fa la prima prenotazione → bonus al referrer. Ritorna il bonus (0 se n/a)."""
@@ -94,8 +102,7 @@ class ReferralHost:
         bonus = self._bonus(n)
         crediti = d.setdefault("crediti", {})
         crediti[referrer] = int(crediti.get(referrer, 0)) + bonus
-        self._scrivi(d)
-        return bonus
+        return bonus if self._scrivi(d) else 0        # non salvato = non dato
 
     def crediti(self, host_id: str) -> int:
         return int(self._leggi().get("crediti", {}).get(str(host_id), 0))
@@ -109,7 +116,8 @@ class ReferralHost:
         usato = min(disp, chiesto)
         if usato > 0:
             d.setdefault("crediti", {})[str(host_id)] = disp - usato
-            self._scrivi(d)
+            if not self._scrivi(d):
+                return 0                              # non tolto dal saldo = niente sconto
         return usato
 
 

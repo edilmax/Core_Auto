@@ -41,7 +41,9 @@ def _norm(email: Any) -> str:
 # --------------------------------------------------------------- opt-out durevole
 class StoreOptOut:
     """Insieme durevole di email disiscritte. Scrittura ATOMICA (temp+rename): mai un file
-    mezzo-scritto. Isolato: errore in lettura -> insieme vuoto; errore in scrittura -> log."""
+    mezzo-scritto. Voce 351 (26/12): vuota SOLO se il file non c'e' ancora. Una lista che non si
+    legge o e' rotta SOLLEVA: presa per vuota si riscriveva a chi ha detto di no, e il primo
+    disiscritto dopo cancellava tutti gli altri. Una scrittura fallita torna False."""
 
     def __init__(self, percorso: str) -> None:
         self._p = percorso
@@ -50,11 +52,13 @@ class StoreOptOut:
         try:
             with open(self._p, encoding="utf-8") as f:
                 d = json.load(f) or {}
-            return {_norm(e) for e in d.get("optout", []) if _norm(e)}
-        except Exception:
+        except FileNotFoundError:
             return set()
+        if not isinstance(d, dict):
+            raise ValueError("lista dei disiscritti con una forma sconosciuta")
+        return {_norm(e) for e in d.get("optout", []) if _norm(e)}
 
-    def _scrivi_set(self, s: set) -> None:
+    def _scrivi_set(self, s: set) -> bool:
         try:
             d = os.path.dirname(self._p) or "."
             fd, tmp = tempfile.mkstemp(dir=d, suffix=".tmp")
@@ -65,8 +69,10 @@ class StoreOptOut:
             finally:
                 if os.path.exists(tmp):
                     os.remove(tmp)
+            return True
         except Exception:
-            logger.warning("StoreOptOut.scrivi fallita (ISOLATA)", exc_info=True)
+            logger.error("StoreOptOut.scrivi fallita: disiscrizione NON salvata", exc_info=True)
+            return False
 
     def aggiungi(self, email: str) -> bool:
         e = _norm(email)
@@ -76,8 +82,7 @@ class StoreOptOut:
         if e in s:
             return True                                # già disiscritto (idempotente)
         s.add(e)
-        self._scrivi_set(s)
-        return True
+        return self._scrivi_set(s)
 
     def contiene(self, email: str) -> bool:
         return _norm(email) in self._leggi_set()
@@ -128,7 +133,8 @@ class MotoreOutreachDurevole(MotoreRadarOutreach):
         try:
             self._store.aggiungi(email)                # disco (sopravvive al riavvio)
         except Exception:
-            logger.warning("persistenza opt-out fallita (ISOLATA)", exc_info=True)
+            logger.error("persistenza opt-out fallita: disiscrizione NON salvata, al riavvio si "
+                         "perde", exc_info=True)
 
 
 # --------------------------------------------------- adattatore invio email reale
