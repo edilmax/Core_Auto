@@ -54,6 +54,8 @@ collaudi/audit/8_numeri_discordi.md|66e2976dd5a1
 collaudi/audit/8_numeri_discordi.md|7c5354c7fdfe
 collaudi/audit/8_numeri_discordi.md|aa7c7824aed4
 collaudi/audit/8_numeri_discordi.md|bdec054086ff
+deploy/commissioni.html|0f6c3c15706e
+deploy/host.html|18c409483a94
 deploy/kit-marketing.html|3fe914d0f647
 fase163_accettazioni.py|776935222914
 fase185_testi_legali.py|ec7ae133555f

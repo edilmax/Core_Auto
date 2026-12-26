@@ -34,24 +34,41 @@ class TestMotorePagaStruttura(unittest.TestCase):
         # niente negativi, mai
         for k, v in r.items():
             self.assertGreaterEqual(v, 0, "%s negativo: %s" % (k, r))
-        # conservazione + totale ospite = prezzo + fee
-        self.assertEqual(r["ospite_paga_totale_cents"], max(0, prezzo) + r["fee_cents"])
+        # conservazione + totale ospite = prezzo, quanto online (voce 316)
+        self.assertEqual(r["ospite_paga_totale_cents"], prezzo)
         self.assertEqual(A + S, r["ospite_paga_totale_cents"])
         # host prende TUTTO dal saldo (no giro storto)
         self.assertEqual(r["host_incassa_cents"], S)
-        # NON SI PERDE MAI: quello che incassiamo online copre il costo Stripe peggiore
-        if A > 0:
+        # NON SI PERDE MAI: quello che incassiamo online copre il costo Stripe peggiore. Sotto i
+        # 50 centesimi Stripe rifiuta l'addebito, e ci si arriva solo con un soggiorno che costa meno
+        if A >= 50:
             self.assertGreater(A - _stripe_peggiore(A), 0, "PERDITA su %s" % r)
+        else:
+            self.assertEqual(A, prezzo)
         # margine PIENO quando l'anticipo non e' tosato (saldo > 0)
         if S > 0 and A > 0:
             self.assertGreaterEqual(r["gateway_cents"], _stripe_peggiore(A))
 
     @_S
     @given(prezzo=st.integers(min_value=1, max_value=5_000_000),
+           tassa=st.integers(min_value=0, max_value=100_000),
            notti=st.integers(min_value=1, max_value=60))
-    def test_fee_sempre_150_per_notte(self, prezzo, notti):
-        r = PS.calcola(prezzo, notti, 0)
-        self.assertEqual(r["fee_cents"], 150 * notti)
+    def test_il_servizio_e_il_tre_per_cento_del_soggiorno_senza_tassa(self, prezzo, tassa, notti):
+        r = PS.calcola(prezzo + tassa, notti, 0, base_servizio_cents=prezzo)
+        self.assertEqual(r["fee_cents"], prezzo * 3 // 100)
+
+    @_S
+    @given(prezzo=st.integers(min_value=0, max_value=5_000_000),
+           notti=st.integers(min_value=1, max_value=60),
+           giorni=st.integers(min_value=0, max_value=60),
+           politica=st.sampled_from(("flessibile", "moderata", "rigida", "non_rimborsabile")))
+    def test_la_penale_mai_oltre_la_notte_ne_oltre_la_politica(self, prezzo, notti, giorni, politica):
+        penale = PS.penale_cents(prezzo, notti, giorni, politica)
+        trattenuto = CANC.calcola_rimborso(prezzo, giorni, politica=politica)["trattenuto_cents"]
+        self.assertEqual(penale, min(trattenuto, prezzo // notti))
+        self.assertLessEqual(penale, PS.penale_cents(prezzo, notti, 0, politica))
+        self.assertEqual(PS.penale_cents(prezzo, notti, giorni, politica,
+                                         entro_ripensamento=True), 0)
 
 
 class TestRampaCommissioni(unittest.TestCase):
@@ -355,11 +372,11 @@ class TestRelazioniMetamorficheSullaControversia(unittest.TestCase):
 #    inventarle, e ogni relazione qui sotto dichiara la sua famiglia.
 #
 # ⛔ E L'AVVERTIMENTO CHE HA CAMBIATO IL DISEGNO (Potter, «Metamorphic Relations for
-#    Backtests»): LE COMPONENTI A COSTO FISSO NON SCALANO. Qui la fee e' fissa per notte e
-#    il gateway ha un minimo, una parte fissa e un punto fisso iterativo: una relazione
-#    «raddoppio il prezzo, raddoppia tutto» sarebbe FALSA, e un allarme che accusa innocenti
-#    viene spento. Percio' qui non c'e' nessuna relazione moltiplicativa sul prezzo: quella
-#    sulle notti c'e' perche' la fee e' l'unica parte davvero lineare, ed e' stato misurato.
+#    Backtests»): LE COMPONENTI A COSTO FISSO NON SCALANO. Qui il gateway ha un minimo, una
+#    parte fissa e un punto fisso iterativo: una relazione «raddoppio il prezzo, raddoppia
+#    tutto» sarebbe FALSA, e un allarme che accusa innocenti viene spento. Percio' l'unica
+#    relazione moltiplicativa sul prezzo e' quella del SERVIZIO (voce 316), che e' una
+#    percentuale secca: scala a meno dell'arrotondamento, e le notti non la spostano.
 #
 # 🔑 OGNI RELAZIONE E' SCRITTA UNA VOLTA SOLA, come predicato sugli ingressi concreti. La
 #    usano sia i test con `hypothesis` (che generano gli ingressi) sia la matrice qui sotto
@@ -400,11 +417,13 @@ def _mr_valuta_estera_costa_di_piu(prezzo, notti, comm):
     return compresso or estera["gateway_cents"] > euro["gateway_cents"]
 
 
-def _mr_fee_lineare_nelle_notti(prezzo, notti, k):
-    """MOLTIPLICATIVA — k volte le notti, k volte la fee. E' l'unica parte lineare del
+def _mr_servizio_segue_il_prezzo(prezzo, notti, k):
+    """MOLTIPLICATIVA — k volte il soggiorno, k volte il servizio (a meno dei centesimi persi
+    nell'arrotondamento, meno di k), e le notti non lo spostano. E' l'unica parte lineare del
     motore: tutto il resto ha componenti fisse e non scala (vedi il cappello)."""
-    return (PS.calcola(prezzo, notti * k, 0)["fee_cents"]
-            == k * PS.calcola(prezzo, notti, 0)["fee_cents"])
+    uno = PS.calcola(prezzo, notti, 0)["fee_cents"]
+    tanti = PS.calcola(prezzo * k, notti * k, 0)["fee_cents"]
+    return 0 <= tanti - k * uno < k and PS.calcola(prezzo, notti * k, 0)["fee_cents"] == uno
 
 
 def _mr_anticipo_piu_saldo(prezzo, notti, comm):
@@ -505,9 +524,9 @@ class TestRelazioniMetamorficheSulDenaro(unittest.TestCase):
     @_S
     @given(prezzo=_P, notti=st.integers(min_value=1, max_value=18),
            k=st.integers(min_value=2, max_value=5))
-    def test_MR4_la_fee_e_lineare_nelle_notti(self, prezzo, notti, k):
-        self.assertTrue(_mr_fee_lineare_nelle_notti(prezzo, notti, k),
-                        "fee non lineare (prezzo=%d notti=%d k=%d)" % (prezzo, notti, k))
+    def test_MR4_il_servizio_segue_il_prezzo_e_non_le_notti(self, prezzo, notti, k):
+        self.assertTrue(_mr_servizio_segue_il_prezzo(prezzo, notti, k),
+                        "servizio non lineare (prezzo=%d notti=%d k=%d)" % (prezzo, notti, k))
 
     @_S
     @given(prezzo=_P, notti=_N, comm=_C)
@@ -639,7 +658,7 @@ def _guasto_valuta_estera_ignorata():
     PS.calcola = rotto
 
 
-def _guasto_fee_forfettaria():
+def _guasto_servizio_forfettario():
     def rotto(prezzo, notti, comm, **kw):
         r = dict(_VERO_PS(prezzo, notti, comm, **kw))
         r["fee_cents"] = 150
@@ -690,8 +709,8 @@ def _tutte_le_relazioni():
         ("MR3 valuta estera costa di piu'",
          lambda: all(_mr_valuta_estera_costa_di_piu(p, n, c)
                      for p in _PREZZI for n in _NOTTI for c in _COMM)),
-        ("MR4 fee lineare nelle notti",
-         lambda: all(_mr_fee_lineare_nelle_notti(p, n, k)
+        ("MR4 il servizio segue il prezzo",
+         lambda: all(_mr_servizio_segue_il_prezzo(p, n, k)
                      for p in _PREZZI for n in (1, 2, 7) for k in (2, 3, 5))),
         ("MR5 anticipo+saldo = totale",
          lambda: all(_mr_anticipo_piu_saldo(p, n, c)
@@ -726,7 +745,7 @@ _GUASTI = (
     ("rimborso: ripensamento ignorato", _guasto_ripensamento_ignorato),
     ("paga: commissione col segno +", _guasto_commissione_col_segno_piu),
     ("paga: valuta estera ignorata", _guasto_valuta_estera_ignorata),
-    ("paga: fee forfettaria", _guasto_fee_forfettaria),
+    ("paga: servizio forfettario", _guasto_servizio_forfettario),
     ("paga: un centesimo sparisce", _guasto_un_centesimo_sparisce),
     ("paga: tetto silenzioso sul totale", _guasto_tetto_silenzioso_sul_totale),
 )

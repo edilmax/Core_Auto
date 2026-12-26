@@ -11,14 +11,19 @@ contano i soldi:
      prova che il ramo differenzia davvero (non e' un no-op).
 Il gate DARK e' acceso qui (PAGA_STRUTTURA_ATTIVO=1) per provare il comportamento reale.
 """
+import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 
+import fase83_server
 import fase85_pagamenti_stripe as _stripe
+import fase86_email
 import fase188_paga_struttura as PS
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
@@ -633,11 +638,16 @@ class TestPagaStrutturaE2E(unittest.TestCase):
 import fase183_carta_offsession as _carta_mod
 
 _CARTA_CALLS = []
+_CARTA_ADDEBITI = []       # (importo chiesto a Stripe, chiave anti-doppio) di ogni addebito
 _CARTA_DECLINE = [False]
 
 
 def _fake_carta_fetch(metodo, url, body, headers):
     _CARTA_CALLS.append((metodo, url))
+    if metodo == "POST" and url.endswith("/payment_intents"):
+        from urllib.parse import parse_qs
+        _CARTA_ADDEBITI.append((int(parse_qs(body.decode())["amount"][0]),
+                                headers.get("Idempotency-Key")))
     if metodo == "GET" and "/checkout/sessions/" in url:
         return {"customer": "cus_test", "payment_intent": "pi_test"}
     if metodo == "GET" and "/payment_intents/" in url:
@@ -649,22 +659,23 @@ def _fake_carta_fetch(metodo, url, body, headers):
     return {}
 
 
-class TestPenaleStrutturaFase3(unittest.TestCase):
-    """PENALE cancellazione tardiva / no-show (regola fondatore: <24h -> prima notte sulla
-    carta salvata). High-signal: confini (>=24h vs <24h), invariante (importo = prima notte),
-    modalita' d'errore (carta assente/rifiutata, flag off) -> mai un addebito indebito o un crash."""
+class _BancoPenaleStruttura(unittest.TestCase):
+    """Il banco delle prenotazioni in struttura: sistema vero su file, Stripe finto."""
+
+    TARIFFA = {"psp_bps": 0}
+    STRIPE = staticmethod(_fake_fetch)
 
     @classmethod
     def setUpClass(cls):
         cls._o1 = _stripe.ProviderStripe._fetch_reale
         cls._o2 = _carta_mod.ProviderCarta._fetch_reale
-        _stripe.ProviderStripe._fetch_reale = staticmethod(_fake_fetch)
+        _stripe.ProviderStripe._fetch_reale = staticmethod(cls.STRIPE)
         _carta_mod.ProviderCarta._fetch_reale = staticmethod(_fake_carta_fetch)
 
     @classmethod
     def tearDownClass(cls):
-        _stripe.ProviderStripe._fetch_reale = cls._o1
-        _carta_mod.ProviderCarta._fetch_reale = cls._o2
+        _stripe.ProviderStripe._fetch_reale = staticmethod(cls._o1)
+        _carta_mod.ProviderCarta._fetch_reale = staticmethod(cls._o2)
 
     def setUp(self):
         self._flag = os.environ.get("PAGA_STRUTTURA_ATTIVO")
@@ -673,33 +684,37 @@ class TestPenaleStrutturaFase3(unittest.TestCase):
         _FAIL_ANTICIPO[0] = False
         _CARTA_DECLINE[0] = False
         del _CARTA_CALLS[:]
+        del _CARTA_ADDEBITI[:]
         self.dir = tempfile.mkdtemp()
         d = self.dir
         self.sys = crea_sistema(ConfigCasaVIP(
             abilitato=True, segreto_hmac=b"S" * 32, con_registrazione_host=True,
             db_catalogo=f"{d}/c.db", db_inventario=f"{d}/i.db", db_registro_host=f"{d}/r.db",
             db_accettazioni=f"{d}/acc.db", db_pendenti=f"{d}/p.db", db_payout=f"{d}/pay.db",
-            db_garanzia=f"{d}/g.db", db_tassa_comunale=f"{d}/t.db",
-            commissione_bps=1000, psp_bps=0, stripe_secret_key="sk",
+            db_garanzia=f"{d}/g.db", db_tassa_comunale=f"{d}/t.db", db_finanza=f"{d}/f.db",
+            commissione_bps=1000, stripe_secret_key="sk",
             stripe_webhook_secret=WH, stripe_success_url="https://x/ok",
-            stripe_cancel_url="https://x/no"))
+            stripe_cancel_url="https://x/no", **self.TARIFFA))
         self.r = crea_router(self.sys, host_key="hk", admin_key="ak",
                              base_url="https://bookinvip.com")
         s, c = self.r.gestisci("POST", "/api/host/registrazione", {}, json.dumps(
             {"email": "h@ps.it", "password": "password1", "accetta_termini": True,
              "accetta_clausole": True, "accetta_privacy": True, "doc_sha256": doc_sha256(),
              "versione": CONTRATTO_HOST_VERSIONE}), {})
-        self.tok = c["token"]
+        self.tok, self.hid = c["token"], c["host_id"]
+        self._pubblica("casa", "flessibile", 30000)
+
+    def _pubblica(self, slug, politica, prezzo):
         import datetime
         oggi = datetime.date.today()
         self.g("POST", "/api/host/pubblica",
-               {"slug": "casa", "titolo": "Casa", "citta": "Roma", "prezzo_notte_cents": 30000,
+               {"slug": slug, "titolo": "Casa", "citta": "Roma", "prezzo_notte_cents": prezzo,
                 "paese": "IT", "cin": "IT012034B4ABC1DEFG",
-                "capacita": 4, "politica_cancellazione": "flessibile"}, {"X-Host-Token": self.tok})
+                "capacita": 4, "politica_cancellazione": politica}, {"X-Host-Token": self.tok})
         self.g("POST", "/api/host/disponibilita_range",
-               {"alloggio_id": "casa", "da": oggi.isoformat(),
+               {"alloggio_id": slug, "da": oggi.isoformat(),
                 "a": (oggi + datetime.timedelta(days=40)).isoformat(),
-                "unita_totali": 5, "prezzo_netto_cents": 30000}, {"X-Host-Token": self.tok})
+                "unita_totali": 5, "prezzo_netto_cents": prezzo}, {"X-Host-Token": self.tok})
 
     def tearDown(self):
         if self._flag is None:
@@ -711,9 +726,9 @@ class TestPenaleStrutturaFase3(unittest.TestCase):
     def g(self, m, p, b=None, h=None):
         return self.r.gestisci(m, p, {}, json.dumps(b) if b is not None else None, h or {})
 
-    def _prenota_paga(self, ci, co):
+    def _prenota_paga(self, ci, co, slug="casa"):
         s, q = self.g("POST", "/api/concierge/quote",
-                      {"alloggio_id": "casa", "check_in": ci, "check_out": co, "party": 2})
+                      {"alloggio_id": slug, "check_in": ci, "check_out": co, "party": 2})
         self.assertEqual(s, 200, q)
         s, b = self.g("POST", "/api/concierge/book",
                       {"quote_token": q["quote_token"], "email": "cli@ps.it",
@@ -736,7 +751,12 @@ class TestPenaleStrutturaFase3(unittest.TestCase):
         ci = oggi + datetime.timedelta(days=giorni_da_oggi)
         return ci.isoformat(), (ci + datetime.timedelta(days=notti)).isoformat()
 
-    # ── CONFINE: <24h addebita la prima notte; >=24h no ──
+
+class TestPenaleStrutturaFase3(_BancoPenaleStruttura):
+    """PENALE della cancellazione tardiva: modalita' d'errore (carta assente/rifiutata, flag off)
+    -> mai un addebito indebito o un crash. Quanto si addebita e a chi va: classe qui sotto."""
+
+    # ── CONFINE ──
     def test_tardiva_sotto_24h_addebita_prima_notte(self):
         ci, co = self._dates(0, notti=1)          # check-in OGGI -> < 24h
         q, b = self._prenota_paga(ci, co)
@@ -746,9 +766,8 @@ class TestPenaleStrutturaFase3(unittest.TestCase):
         self.assertEqual(s, 200, c)
         pen = c.get("penale_struttura") or {}
         self.assertTrue(pen.get("applicata"), "penale non applicata a <24h: %s" % pen)
-        # INVARIANTE: importo == PRIMA NOTTE (prezzo_guest / notti)
-        atteso = q["prezzo_guest_cents"] // 1
-        self.assertEqual(pen.get("importo_cents"), atteso, "penale != prima notte")
+        # voce 316: la penale e' quella della politica dell'host (flessibile, il giorno stesso: meta')
+        self.assertEqual(pen.get("importo_cents"), q["prezzo_guest_cents"] // 2)
         # e un addebito e' partito davvero sulla carta
         self.assertTrue(any(m == "POST" and u.endswith("/payment_intents") for m, u in _CARTA_CALLS))
 
@@ -798,6 +817,849 @@ class TestPenaleStrutturaFase3(unittest.TestCase):
         if pen:
             self.assertFalse(pen.get("applicata"))
         self.assertFalse(any(m == "POST" and u.endswith("/payment_intents") for m, u in _CARTA_CALLS))
+
+
+_FEE = {"anticipo": 40, "charge": 175}      # quanto si e' preso Stripe sui due pagamenti
+
+
+def _stripe_che_legge(url, body, headers):
+    """Come `_fake_fetch`, ma sa dire l'addebito e la commissione vera di un pagamento."""
+    coda = url.rsplit("/", 1)[-1]
+    if not body and "/payment_intents/pi_" in url:
+        return {"id": coda, "status": "succeeded", "latest_charge": "ch_" + coda[3:]}
+    if not body and "/charges/ch_" in url:
+        return {"id": coda, "balance_transaction": "txn_" + coda[3:]}
+    if not body and "/balance_transactions/txn_" in url:
+        return {"id": coda, "fee": _FEE[coda[4:]], "net": 0, "currency": "eur"}
+    return _fake_fetch(url, body, headers)
+
+
+class _ConnectFinto:
+    def __init__(self):
+        self.bonifici = []
+
+    def trasferisci(self, acct, importo, valuta, rif, **legame):
+        self.bonifici.append((acct, importo, valuta, rif, legame.get("source_transaction")))
+        return "tr_%d" % len(self.bonifici)
+
+
+class _BancoSoldiStruttura(_BancoPenaleStruttura):
+    """Tariffa tecnica vera (5% + 0,25), host collegato a Stripe, una casa «rigida» da 100,00."""
+
+    TARIFFA = {"psp_bps": 500, "psp_fisso_cents": 25}
+    STRIPE = staticmethod(_stripe_che_legge)
+
+    def setUp(self):
+        super().setUp()
+        self.connect = self.sys.connect = _ConnectFinto()
+        self.sys.registro_host.imposta_stripe_account(self.hid, "acct_h")
+        self._pubblica("cento", "rigida", 10000)
+
+    def _evento(self, tipo, oggetto):
+        pl = json.dumps({"type": tipo, "data": {"object": oggetto}})
+        return self.r.gestisci("POST", "/api/payments/webhook", {}, pl,
+                               {"Stripe-Signature": firma_di_test(pl, WH, int(time.time()))})
+
+    def _wh(self, rif):
+        return self._evento("checkout.session.completed",
+                            {"id": "cs_pen", "payment_intent": "pi_anticipo",
+                             "metadata": {"riferimento": rif}})
+
+    def _pagata(self, slug="cento", giorni=5, notti=1):
+        q, b = self._prenota_paga(*self._dates(giorni, notti), slug=slug)
+        self.assertEqual(b.get("modo_pagamento"), "in_struttura", b)
+        self.assertEqual(self._wh(b["riferimento"])[0], 200)
+        return q, b
+
+    def _cancellata(self, slug="cento", giorni=5, notti=1, entro_48_ore=False):
+        q, b = self._pagata(slug, giorni, notti)
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=entro_48_ore):
+            s, c = self._cancella(b["voucher_token"])
+        self.assertEqual(s, 200, c)
+        return b, c
+
+    def _giro(self, giorni):
+        """Il giro orario, `giorni` dopo la cancellazione."""
+        self.r._matura_penali_struttura(ora_ts=int(time.time()) + giorni * 86400)
+        self.r._ritenta_bonifici_fermi()
+
+    def _righe(self, rif):
+        return sorted((m["tipo"], m["importo_cents"]) for m in self.sys.finanza.movimenti(rif))
+
+
+class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
+    """Voce 316 (deciso dal fondatore il 25/12/2026): la penale e' la minore fra la politica
+    scelta dall'host e una notte; va all'HOST tolta la tariffa tecnica, dopo l'attesa. Prima si
+    addebitava la prima notte intera, solo sotto le 24 ore, e i soldi restavano a noi."""
+
+    def test_rigida_dieci_giorni_prima_paga_una_notte_su_tre(self):
+        b, c = self._cancellata(giorni=10, notti=3)          # la politica direbbe 150,00
+        self.assertEqual(_CARTA_ADDEBITI, [(10000, "penale_struttura:" + b["riferimento"])])
+        self.assertEqual(c["penale_struttura"]["importo_cents"], 10000)
+
+    def test_moderata_sei_giorni_prima_non_paga_niente(self):
+        self._pubblica("mode", "moderata", 10000)
+        self._cancellata(slug="mode", giorni=6)
+        self.assertEqual(_CARTA_ADDEBITI, [])
+
+    def test_entro_48_ore_niente_penale_e_l_anticipo_torna(self):
+        b, c = self._cancellata(giorni=10, notti=3, entro_48_ore=True)
+        self.assertEqual(_CARTA_ADDEBITI, [])
+        self.assertEqual(c["rimborso_cents"], b["anticipo_online_cents"])
+
+    def test_entro_48_ore_ma_a_due_giorni_dall_arrivo_la_penale_c_e(self):
+        _b, c = self._cancellata(giorni=2, entro_48_ore=True)
+        self.assertEqual((len(_CARTA_ADDEBITI), c["rimborso_cents"]), (1, 0))
+
+    def test_nessuno_paga_piu_di_quanto_ha_letto_nel_preventivo(self):
+        for politica in ("flessibile", "moderata", "rigida", "non_rimborsabile"):
+            with self.subTest(politica):
+                slug = "p-" + politica.replace("_", "-")
+                self._pubblica(slug, politica, 10000)
+                del _CARTA_ADDEBITI[:]
+                q, b = self._pagata(slug, giorni=0, notti=3)
+                self.assertEqual(self._cancella(b["voucher_token"])[0], 200)
+                self.assertEqual([i for i, _k in _CARTA_ADDEBITI],
+                                 [q["paga_in_struttura"]["penale_cents"]])
+
+    def test_all_host_la_penale_meno_la_tariffa_tecnica_dopo_l_attesa(self):
+        b, _c = self._cancellata()                            # 100,00 di penale
+        rif = b["riferimento"]
+        self._giro(PS.ATTESA_PENALE_GIORNI - 1)
+        self.assertEqual(self.connect.bonifici, [], "partito prima dell'attesa")
+        self.assertEqual(self.sys.payout.info(rif)["stato"], "in_attesa")
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self._giro(PS.ATTESA_PENALE_GIORNI + 2)               # un secondo giro non lo ripaga
+        # 100,00 - 5% - 0,25 = 94,75, legato all'addebito della PENALE, non a quello dell'anticipo
+        self.assertEqual(self.connect.bonifici, [("acct_h", 9475, "EUR", rif, "ch_charge")])
+        self.assertEqual(self.sys.payout.info(rif)["stato"], "in_transito")
+
+    def test_host_senza_stripe_la_penale_resta_da_pagare_a_mano(self):
+        self.sys.registro_host.imposta_stripe_account(self.hid, "")
+        self._cancellata()
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual(self.connect.bonifici, [])
+        self.assertEqual(self.sys.payout.da_pagare(self.hid, "EUR"), 9475)
+
+    def test_carta_rifiutata_all_host_non_si_promette_niente(self):
+        _CARTA_DECLINE[0] = True
+        b, c = self._cancellata()
+        rif = b["riferimento"]
+        self.assertFalse(c["penale_struttura"]["applicata"])
+        self.assertIsNone(self.sys.payout.info(rif))
+        self.assertIsNone(self.sys.garanzia.stato(rif))
+        self.assertNotIn("penale_struttura", [t for t, _i in self._righe(rif)])
+
+    def test_la_banca_contesta_la_penale_il_bonifico_si_ferma(self):
+        b, _c = self._cancellata()
+        rif = b["riferimento"]
+        with self.assertLogs("core_auto", level="ERROR"):
+            self._evento("charge.dispute.created",
+                         {"id": "dp_pen", "payment_intent": "pi_charge", "amount": 10000,
+                          "currency": "eur", "reason": "fraudulent"})
+        self.assertEqual(self.sys.payout.info(rif)["stato"], "trattenuto")
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual(self.connect.bonifici, [])
+
+    def _contestazione(self, tipo, pagamento, stato="needs_response"):
+        with self.assertLogs("core_auto", level="ERROR"):
+            self.assertEqual(self._evento("charge.dispute." + tipo, {
+                "id": "dp_" + pagamento, "payment_intent": pagamento, "amount": 10000,
+                "currency": "eur", "reason": "fraudulent", "status": stato})[0], 200)
+
+    def test_contestato_il_solo_anticipo_la_penale_arriva_lo_stesso_all_host(self):
+        b, _c = self._cancellata()
+        self._contestazione("created", "pi_anticipo")
+        self.assertEqual(self.sys.payout.info(b["riferimento"])["stato"], "in_attesa")
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual([x[1] for x in self.connect.bonifici], [9475])
+
+    def test_la_banca_ci_da_ragione_sulla_penale_e_l_host_viene_pagato(self):
+        """Fermato dalla contestazione, il bonifico non aveva piu' nessuna strada: «Risolvi» vuole
+        una garanzia contestata, e questa e' gia' divisa."""
+        for stato, pagati in (("lost", []), ("won", [9475]), ("warning_closed", [9475])):
+            with self.subTest(stato):
+                del self.connect.bonifici[:]
+                b, _c = self._cancellata()
+                pi = "pi_" + stato                       # ogni penale ha il suo pagamento
+                self.assertTrue(self.sys.pagamenti_pendenti.segna_blocco(b["riferimento"],
+                                                                         penale_pi=pi))
+                self._contestazione("created", pi)
+                self._contestazione("closed", pi, stato)
+                self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+                self.assertEqual([x[1] for x in self.connect.bonifici], pagati)
+
+    def test_vinta_la_contestazione_di_un_altro_pagamento_la_penale_resta_ferma(self):
+        """La penale e' ancora contestata: vincere sull'anticipo, o su un pagamento che non e'
+        nostro, non la libera, e a Stripe si risponde che l'avviso e' arrivato."""
+        b, _c = self._cancellata()
+        self._contestazione("created", "pi_charge")
+        for altro in ("pi_anticipo", "pi_di_nessuno"):
+            self._contestazione("closed", altro, "won")
+            self.assertEqual(self.sys.payout.info(b["riferimento"])["stato"], "trattenuto", altro)
+
+    def test_una_contestazione_vinta_non_ripaga_un_bonifico_gia_partito_e_tornato(self):
+        """Partito, poi tornato indietro da Stripe: anche li' e' 'trattenuto', ma decide una
+        persona (`_bonifico_a_mano`)."""
+        b, _c = self._cancellata()
+        rif = b["riferimento"]
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        with self.assertLogs("core_auto", level="ERROR"):
+            self._evento("transfer.reversed", {
+                "id": "tr_1", "amount": 9475, "amount_reversed": 9475, "currency": "eur",
+                "reversed": True, "metadata": {"riferimento": rif}})
+        self._contestazione("closed", "pi_charge", "won")
+        self.assertEqual(self.sys.payout.info(rif)["stato"], "trattenuto")
+
+    def test_senza_il_pagamento_della_penale_salvato_nessun_bonifico(self):
+        """Sarebbe partito legato all'anticipo, e una contestazione non lo avrebbe fermato."""
+        _q, b = self._pagata()
+        vera = self.sys.pagamenti_pendenti.segna_blocco
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                mock.patch.object(self.sys.pagamenti_pendenti, "segna_blocco",
+                                  side_effect=lambda rif, **k: "penale_pi" not in k and vera(rif, **k)), \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            self._cancella(b["voucher_token"])
+        self.assertIn("mancano: penale_pi, garanzia, bonifico |", "\n".join(log.output))
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual(self.connect.bonifici, [])
+
+    def test_risposta_di_stripe_persa_si_richiede_con_la_stessa_chiave(self):
+        """La carta puo' essere gia' stata addebitata: «non riuscita» lasciava l'ospite senza
+        saperlo e l'host senza la penale. Con la stessa chiave Stripe non addebita due volte."""
+        vera, chiavi = self.sys.carta.addebita, []
+
+        def persa(volte):
+            def _addebita(**k):
+                chiavi.append(k["idem"])
+                return ({"stato": "fallito", "motivo": "eccezione"} if len(chiavi) <= volte
+                        else vera(**k))
+            return _addebita
+        with mock.patch.object(self.sys.carta, "addebita", side_effect=persa(1)):
+            b, c = self._cancellata()
+        self.assertTrue(c["penale_struttura"]["applicata"], c)
+        self.assertEqual(chiavi, ["penale_struttura:" + b["riferimento"]] * 2)
+        self.assertEqual(self.sys.payout.info(b["riferimento"])["minori"], 9475)
+        del chiavi[:]
+        with mock.patch.object(self.sys.carta, "addebita", side_effect=persa(9)), \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            _b, c = self._cancellata()
+        self.assertEqual((len(chiavi), c["penale_struttura"]["applicata"]), (2, False))
+        self.assertIn("esito_sconosciuto", "\n".join(log.output))
+
+    def test_una_carta_rifiutata_non_si_ritenta_e_non_e_un_esito_sconosciuto(self):
+        _CARTA_DECLINE[0] = True
+        with self.assertLogs("core_auto", level="ERROR") as log:
+            self._cancellata()
+        self.assertEqual(len(_CARTA_ADDEBITI), 1)
+        righe = "\n".join(log.output)
+        self.assertIn("card_declined", righe)
+        self.assertNotIn("esito_sconosciuto", righe)
+
+    def test_le_48_ore_si_guardano_una_volta_sola(self):
+        """Scadute fra il rimborso e la penale: anticipo reso e penale addebitata lo stesso."""
+        _q, b = self._pagata(giorni=10, notti=3)
+        dentro = [True]
+        with mock.patch.object(fase83_server, "_entro_ripensamento", side_effect=lambda v: dentro[0]), \
+                mock.patch.object(self.r, "_email_cancellazione",
+                                  side_effect=lambda *a: dentro.__setitem__(0, False)):
+            _s, c = self._cancella(b["voucher_token"])
+        self.assertFalse(dentro[0], "premessa: le 48 ore sono scadute a meta'")
+        self.assertEqual(c["rimborso_cents"], b["anticipo_online_cents"])
+        self.assertEqual(_CARTA_ADDEBITI, [])
+
+    def test_dopo_uno_storno_si_chiede_alla_banca_della_penale_non_dell_anticipo(self):
+        """Il bonifico tornato indietro era quello della penale: ripagarlo a mano con la penale
+        contestata e' una perdita; con contestato il solo anticipo, che e' nostro, no."""
+        for contestato, atteso in (("pi_charge", (409, "contestazione_banca")),
+                                   ("pi_anticipo", (200, None))):
+            with self.subTest(contestato=contestato):
+                b, _c = self._cancellata()
+                rif = b["riferimento"]
+                self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+                self.assertEqual(self.connect.bonifici[-1][1:4], (9475, "EUR", rif), "premessa")
+                tid = "tr_%d" % len(self.connect.bonifici)
+                with self.assertLogs("core_auto", level="ERROR"):
+                    self.assertEqual(self._evento("transfer.reversed", {
+                        "id": tid, "amount": 9475, "amount_reversed": 9475, "currency": "eur",
+                        "reversed": True, "metadata": {"riferimento": rif}})[0], 200)
+                self.assertEqual(self.sys.payout.info(rif)["stato"], "trattenuto", "premessa")
+                tornato = {"ok": True, "bonifico": {"id": tid, "importo_cents": 9475,
+                                                    "valuta": "eur", "stornato": True,
+                                                    "stornato_tutto": True}}
+                with mock.patch.object(self.connect, "bonifico_di", create=True,
+                                       return_value=tornato), \
+                        mock.patch.object(self.sys.stripe, "contestazione_di", side_effect=lambda pi, c=contestato: {
+                            "ok": True, "contestato": pi == c, "motivo": "",
+                            "addebito": True}):
+                    s, c = self.r.gestisci("POST", "/api/admin/payout/pagato_a_mano", {},
+                                           json.dumps({"riferimento": rif}), {"X-Admin-Key": "ak"})
+                self.assertEqual((s, c.get("errore")), atteso, c)
+
+    def test_chi_cancella_legge_nella_sua_lingua_quanto_gli_e_stato_addebitato(self):
+        """La pagina diceva solo «Cancellata. Rimborso 0.00 EUR»: l'addebito della penale lo si
+        scopriva dalla banca, che e' il modo in cui nasce una contestazione."""
+        for lingua in ("it", "en", "es", "fr", "de", "pt", "ja", "zh"):
+            with self.subTest(lingua), \
+                    mock.patch.object(self.r, "_lang_da_voucher", return_value=lingua):
+                _b, c = self._cancellata()
+                testo = c["penale_struttura"]["testo"]
+                self.assertIn(self.r._fmt_importo(10000, "EUR"), testo)
+                self.assertTrue(testo.startswith(
+                    fase83_server.ETICHETTE_UI["v_penale"][lingua].split("{")[0]), testo)
+        self.assertEqual(len(set(fase83_server.ETICHETTE_UI["v_penale"].values())), 8)
+        _CARTA_DECLINE[0] = True
+        _b, c = self._cancellata()
+        self.assertNotIn("testo", c["penale_struttura"], "carta rifiutata: niente da dire")
+
+    def test_l_email_di_cancellazione_dice_la_penale_addebitata(self):
+        """L'email diceva solo «non è previsto rimborso»: chi non guarda la pagina scopriva la
+        penale dalla banca. Carta rifiutata o 48 ore: niente penale, e l'email non la nomina."""
+        frase = fase83_server.ETICHETTE_UI["v_penale"]["it"].split("{")[0]
+        for rifiutata, entro_48_ore, attesa in ((False, False, 1), (True, False, 0),
+                                                (False, True, 0)):
+            _CARTA_DECLINE[0] = rifiutata
+            with self.subTest(rifiutata=rifiutata, entro_48_ore=entro_48_ore), \
+                    mock.patch.object(self.r, "_lang_da_voucher", return_value="it"), \
+                    mock.patch.object(self.r, "_email_bg") as posta:
+                _b, c = self._cancellata(giorni=10, entro_48_ore=entro_48_ore)
+                email = [a.args for a in posta.call_args_list
+                         if a.args[1] == fase86_email.oggetto("c_ogg", "it")]
+                self.assertEqual(len(email), 1, posta.call_args_list)
+                self.assertEqual(email[0][2].count(frase), attesa, email[0][2])
+                if attesa:
+                    self.assertIn(c["penale_struttura"]["testo"], email[0][2])
+
+    def test_l_email_di_cancellazione_porta_ancora_il_credito_viaggio(self):
+        b, _c = self._cancellata()
+        with mock.patch.object(self.r, "_email_bg") as posta:
+            for credito in (900, None):
+                self.r._email_cancellazione(b["riferimento"], 0, "EUR", credito, "PENALE-X")
+        con, senza = [a.args[2] for a in posta.call_args_list]
+        self.assertEqual([("9.00 EUR" in t, "PENALE-X" in t) for t in (con, senza)],
+                         [(True, True), (False, True)])
+
+    def test_un_host_a_cui_dobbiamo_una_penale_non_si_cancella(self):
+        """Anche mentre la banca decide: se ci da' ragione, quei soldi partono verso di lui."""
+        self._cancellata()
+        for passo in ("in_attesa", "trattenuto"):
+            with self.subTest(passo):
+                s, c = self.g("POST", "/api/admin/cancella_attivita", {"host_id": self.hid},
+                              {"X-Admin-Key": "ak"})
+                self.assertEqual((s, c.get("obblighi")),
+                                 (409, {"payout_dovuto": {"EUR": 9475}}), c)
+            self._contestazione("created", "pi_charge")
+
+    def test_una_penale_arrivata_in_banca_all_host_non_e_da_recuperare(self):
+        """Il giro orario gridava «da recuperare» su ogni penale pagata: qualcuno avrebbe ripreso
+        all'host soldi suoi. Oltre la quota della garanzia grida ancora."""
+        for quota, attesi in ((9475, 0), (9474, 1)):
+            b, _c = self._cancellata()
+            rif = b["riferimento"]
+            self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+            self.connect.stato_versamento = lambda _a, _r: {"stato": "arrivato"}
+            vero = self.sys.garanzia.stato
+            with self.subTest(quota), mock.patch.object(
+                    self.sys.garanzia, "stato",
+                    side_effect=lambda r, vero=vero, quota=quota: dict(
+                        vero(r), host_riceve_cents=quota)), \
+                    self.assertLogs("core_auto", level="INFO") as log:
+                self.assertEqual(self.r._segui_bonifici_in_viaggio(), 1)
+            self.assertEqual(self.sys.payout.info(rif)["stato"], "pagato")
+            self.assertEqual("\n".join(log.output).count("da recuperare"), attesi, log.output)
+
+    def test_il_costo_non_scritto_non_fa_pagare_l_host_due_volte(self):
+        """Il bonifico era gia' pronto e l'ERROR diceva «vanno completati a mano»: pagato a mano,
+        e una settimana dopo di nuovo dal giro orario."""
+        _q, b = self._pagata()
+        vero = self.sys.finanza.esiste_evento
+
+        def esiste(evento):
+            if evento.startswith("costo_gateway:penale:"):
+                raise RuntimeError("libro occupato")
+            return vero(evento)
+        with mock.patch.object(self.sys.finanza, "esiste_evento", esiste), \
+                mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            self._cancella(b["voucher_token"])
+        self.assertEqual(self.sys.payout.info(b["riferimento"])["stato"], "in_attesa")
+        testo = "\n".join(log.output)
+        self.assertNotIn("PENALE NON CONSEGNATA", testo)
+        self.assertIn("COSTO DELLA PENALE NON SCRITTO", testo)
+        self.assertIn("RuntimeError: libro occupato", testo)
+
+    def test_venti_cancellazioni_insieme_una_penale_e_un_bonifico(self):
+        _q, b = self._pagata()
+        rif, via, esiti = b["riferimento"], threading.Barrier(20), []
+
+        def clic():
+            via.wait()
+            esiti.append(self._cancella(b["voucher_token"])[0])
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False):
+            fili = [threading.Thread(target=clic) for _ in range(20)]
+            for f in fili:
+                f.start()
+            for f in fili:
+                f.join()
+        self.assertEqual(esiti, [200] * 20)
+        self.assertEqual(_CARTA_ADDEBITI, [(10000, "penale_struttura:" + rif)])
+        via = threading.Barrier(20)
+
+        def giro():
+            via.wait()
+            self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        fili = [threading.Thread(target=giro) for _ in range(20)]
+        for f in fili:
+            f.start()
+        for f in fili:
+            f.join()
+        self.assertEqual([x[1] for x in self.connect.bonifici], [9475])
+        self.assertEqual([i for t, i in self._righe(rif) if t == "penale_struttura"], [10000])
+
+    def test_il_guardiano_tace_su_una_penale_in_attesa_e_su_una_pagata(self):
+        """Un bonifico all'host su una prenotazione cancellata, qui, e' giusto: un allarme ogni
+        giorno insegnerebbe a ignorarli tutti."""
+        import fase182_riconciliazione as ric
+        import fase186_guardiano as guardiano
+        b, _c = self._cancellata()
+        soldi = {"bonifico_fermo", "payout_orfano", "payout_su_rimborsata", "escrow_su_rimborsata",
+                 "escrow_bloccato", "bonifico_a_mano_mai_confermato", "controllo_cieco"}
+        for passo in ("in_attesa", "in_transito"):
+            with self.subTest(passo), mock.patch.object(ric, "riconcilia", return_value={"ok": True}):
+                self.assertEqual(self.sys.payout.info(b["riferimento"])["stato"], passo)
+                trovate = guardiano.scansiona(self.sys)["anomalie"]
+                self.assertEqual(soldi & set(trovate), set(), trovate)
+            self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+
+    def test_l_attesa_e_sette_giorni_esatti(self):
+        b, _c = self._cancellata()
+        ts = [r["ts"] for r in self.sys.payout.tutti(stato="in_attesa")
+              if r["prenotazione_id"] == b["riferimento"]][0]
+        scade = ts + PS.ATTESA_PENALE_GIORNI * 86400
+        self.assertEqual(self.r._matura_penali_struttura(ora_ts=scade - 1), 0)
+        self.assertEqual(self.r._matura_penali_struttura(ora_ts=scade), 1)
+        self.assertEqual(self.r._matura_penali_struttura(ora_ts=scade), 0)
+
+    def test_il_giro_non_matura_quello_che_l_ospite_online_non_ha_ancora_pagato(self):
+        self._pubblica("online", "rigida", 10000)
+        s, q = self.g("POST", "/api/concierge/quote", dict(
+            zip(("check_in", "check_out"), self._dates(5)), alloggio_id="online", party=2))
+        self.assertEqual(s, 200, q)
+        s, b = self.g("POST", "/api/concierge/book",
+                      {"quote_token": q["quote_token"], "email": "cli@ps.it"})
+        self.assertEqual((s, self.sys.payout.info(b["riferimento"])["stato"]), (201, "in_attesa"), b)
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual(self.sys.payout.info(b["riferimento"])["stato"], "in_attesa")
+
+    def test_una_penale_che_inciampa_non_ferma_le_altre_e_grida(self):
+        rifs = [self._cancellata()[0]["riferimento"] for _ in range(2)]
+        vero, inciampa = self.sys.garanzia.stato, []
+
+        def stato(rif):
+            if not inciampa:
+                inciampa.append(rif)
+                raise RuntimeError("archivio occupato")
+            return vero(rif)
+        with mock.patch.object(self.sys.garanzia, "stato", stato), \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            self.assertEqual(self.r._matura_penali_struttura(
+                ora_ts=int(time.time()) + 8 * 86400), 1)
+        self.assertIn("PENALE NON MATURATA", "\n".join(log.output))
+        self.assertIn("RuntimeError: archivio occupato", "\n".join(log.output))
+        self.assertEqual(sorted(self.sys.payout.info(r)["stato"] for r in rifs),
+                         ["in_attesa", "maturato"])
+
+    def test_la_tariffa_sulla_penale_segue_la_moneta_dell_annuncio(self):
+        """Stripe converte e prende di piu' (7%), e la sua quota fissa e' in euro: 0,25 si scrive
+        nella moneta dell'annuncio. Senza il cambio del giorno resta la cifra in euro."""
+        self.sys.concierge._psp_bps_estera = 700
+        for quota, netto in ((400, 8900), (None, 9275)):
+            _q, b = self._pagata()            # il cambio manca solo dopo: senza, non si prenota
+            with self.subTest(quota=quota), \
+                    mock.patch.object(self.r, "_valuta_estera", return_value=True), \
+                    mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                    mock.patch.object(self.sys.concierge, "_fisso_nella_valuta", return_value=quota):
+                self._cancella(b["voucher_token"])
+                self.assertEqual(self.sys.payout.info(b["riferimento"])["minori"], netto)
+
+    def test_una_penale_mangiata_dalla_tariffa_non_apre_un_bonifico_da_zero(self):
+        for penale, netto in ((10, None), (26, None), (27, 1)):
+            rif = self._pagata()[1]["riferimento"]
+            with self.subTest(penale=penale):
+                self.r._penale_all_host(rif, {"alloggio_id": "cento", "valuta": "EUR"}, self.hid,
+                                        penale, "pi_charge")
+                p = self.sys.payout.info(rif)
+                self.assertEqual(p and p["minori"], netto)
+                self.assertEqual(self.sys.garanzia.stato(rif) is None, netto is None)
+                # la tariffa non prende mai piu' della penale
+                self.assertIn(("commissione", penale - (netto or 0)), self._righe(rif))
+        rif = self._pagata()[1]["riferimento"]
+        with mock.patch.object(self.sys.pagamenti_pendenti, "segna_blocco", return_value=False), \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            self.r._penale_all_host(rif, {"alloggio_id": "cento", "valuta": "EUR"}, self.hid, 26, "pi")
+        self.assertIn("mancano: penale_pi |", "\n".join(log.output), "niente bonifico da rimpiangere")
+
+    def test_una_scrittura_che_manca_grida_col_suo_nome_e_la_cancellazione_risponde(self):
+        for archivio, funzione, esito, nome in (
+                ("pagamenti_pendenti", "segna_blocco", False, "penale_pi, garanzia, bonifico"),
+                ("finanza", "movimento", None, "penale_struttura, commissione"),
+                ("garanzia", "chiudi_proporzionale", {"ok": False}, "garanzia"),
+                ("payout", "registra_in_attesa", False, "bonifico")):
+            _q, b = self._pagata()
+            with self.subTest(nome), \
+                    mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                    mock.patch.object(getattr(self.sys, archivio), funzione, return_value=esito), \
+                    self.assertLogs("core_auto", level="ERROR") as log:
+                s, c = self._cancella(b["voucher_token"])
+                self.assertEqual((s, c["penale_struttura"]["applicata"]), (200, True), c)
+                righe = [r for r in log.output if "scritture_mancanti" in r]
+                self.assertEqual(len(righe), 1, log.output)
+                self.assertIn("mancano: %s |" % nome, righe[0])
+
+    def test_se_la_consegna_all_host_esplode_l_ospite_legge_lo_stesso_l_addebito(self):
+        _q, b = self._pagata()
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                mock.patch.object(self.r, "_penale_all_host", side_effect=RuntimeError("x")), \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            s, c = self._cancella(b["voucher_token"])
+        self.assertEqual((s, c["penale_struttura"]["applicata"],
+                          c["penale_struttura"]["importo_cents"]), (200, True, 10000), c)
+        self.assertIn("passo_esploso", "\n".join(log.output))
+        self.assertIn("RuntimeError: x", "\n".join(log.output), "senza il punto del guasto non si ripara")
+
+    def test_la_moneta_della_penale_e_quella_dell_annuncio_dappertutto(self):
+        _q, b = self._pagata()
+        rif = b["riferimento"]
+        v = dict(self.sys.firma.decodifica(b["voucher_token"]), valuta="USD")
+        c = self.r._forse_penale_struttura(rif, v, 5, False)
+        self.assertIn(self.r._fmt_importo(10000, "USD"), c["testo"])
+        self.assertEqual(self.sys.payout.info(rif)["valuta"], "USD")
+        self.assertEqual({m["valuta"] for m in self.sys.finanza.movimenti(rif)
+                          if ":penale:" in m["evento_id"] and m["tipo"] == "commissione"
+                          or m["tipo"] == "penale_struttura"}, {"USD"})
+
+    def test_il_costo_della_penale_si_chiede_una_volta_e_nella_moneta_di_stripe(self):
+        rif, costo = "REF-COSTO", {"ok": True, "fee_cents": 175, "valuta": "eur", "motivo": ""}
+        with mock.patch.object(self.sys.stripe, "commissione_effettiva", return_value=costo) as chiesto:
+            for _ in range(2):
+                self.r._costo_della_penale(rif, "pi_x", self.hid, "USD")
+            self.assertEqual(chiesto.call_count, 1)
+            self.assertEqual([(m["tipo"], m["importo_cents"], m["valuta"].upper())
+                              for m in self.sys.finanza.movimenti(rif)], [("costo_gateway", 175, "EUR")])
+            with mock.patch.object(self.sys, "finanza", None):
+                self.r._costo_della_penale("REF-ALTRO", "pi_y", self.hid, "EUR")
+            self.assertEqual(chiesto.call_count, 1, "senza libro non c'e' dove scriverlo")
+
+    def test_senza_un_archivio_il_giro_delle_penali_non_esplode(self):
+        for archivio in ("payout", "garanzia"):
+            with self.subTest(archivio), mock.patch.object(self.sys, archivio, None):
+                self.assertEqual(self.r._matura_penali_struttura(), 0)
+
+    def test_il_giro_orario_matura_le_penali_e_poi_paga_anche_se_il_primo_passo_esplode(self):
+        """Il collegamento: il giro vive dentro `servi()`, quindi si eseguono i suoi primi due
+        passi presi dal sorgente vero, con un router finto."""
+        import ast
+        with open(fase83_server.__file__, encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        tick = [n for n in ast.walk(albero)
+                if isinstance(n, ast.FunctionDef) and n.name == "_tick_garanzia"]
+        ciclo = [n for n in tick[0].body if isinstance(n, ast.While)][0]
+        # fra < >: la copertura cerca su disco ogni altro nome e si ferma se non lo trova
+        passi = compile(ast.Module(body=ciclo.body[:2], type_ignores=[]), "<giro>", "exec")
+        for guasto in (None, RuntimeError("penali ferme")):
+            router = mock.Mock()
+            router._matura_penali_struttura.side_effect = guasto
+            with self.assertLogs("core_auto", level="INFO") as log:
+                fase83_server.logger.info("premessa")
+                exec(passi, {"router": router,  # noqa: S102 -- il sorgente nostro, letto qui sopra
+                             "logger": fase83_server.logger})  # nosec B102
+            self.assertEqual([c[0] for c in router.method_calls],
+                             ["_matura_penali_struttura", "_ritenta_bonifici_fermi"])
+            self.assertEqual("RuntimeError: penali ferme" in "\n".join(log.output), bool(guasto))
+
+    def test_il_registro_dice_quale_pagamento_e_contestato_e_dov_e_il_bonifico(self):
+        for pagamento, giorni, detto in (
+                ("pi_anticipo", 0, "solo_anticipo_penale_non_toccata"),
+                ("pi_charge", 0, "garanzia_fermata"),
+                ("pi_charge", PS.ATTESA_PENALE_GIORNI + 1, "bonifico_gia_partito")):
+            with self.subTest(detto):
+                b, _c = self._cancellata()
+                pi = pagamento
+                if pagamento == "pi_charge":             # ogni penale ha il suo pagamento
+                    pi = "pi_" + detto
+                    self.sys.pagamenti_pendenti.segna_blocco(b["riferimento"], penale_pi=pi)
+                self._giro(giorni)
+                with self.assertLogs("core_auto", level="ERROR") as log:
+                    self.r._contestazione_carta({"id": "dp_" + detto, "payment_intent": pi,
+                                                 "amount": 1, "currency": "eur"})
+                self.assertIn("sottocodice: %s |" % detto, "\n".join(log.output))
+
+    def test_senza_tariffa_tecnica_non_manca_nessuna_scrittura(self):
+        _q, b = self._pagata()
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                mock.patch.object(self.sys.concierge, "_psp_bps", 0), \
+                mock.patch.object(self.sys.concierge, "_psp_fisso", 0), \
+                mock.patch.object(self.sys.concierge, "_fisso_nella_valuta", return_value=0), \
+                self.assertLogs("core_auto", level="WARNING") as log:
+            self._cancella(b["voucher_token"])
+        self.assertEqual(self.sys.payout.info(b["riferimento"])["minori"], 10000)
+        self.assertNotIn("scritture_mancanti", "\n".join(log.output))
+
+    def test_quali_risposte_di_stripe_lasciano_il_dubbio_sull_addebito(self):
+        for motivo, volte in (("eccezione", 2), ("risposta_non_valida", 2), ("processing", 2),
+                              ("api_error", 2), ("idempotency_key_in_use", 2), ("http_503", 2),
+                              # il primo tentativo puo' aver addebitato, poi Stripe e' occupato
+                              ("rate_limit", 2), ("lock_timeout", 2),
+                              ("http_402", 1), ("expired_card", 1), ("requires_action", 1)):
+            with self.subTest(motivo), \
+                    mock.patch.object(self.sys.carta, "addebita",
+                                      return_value={"stato": "fallito", "motivo": motivo}) as carta, \
+                    self.assertLogs("core_auto", level="ERROR") as log:
+                self._cancellata()
+                self.assertEqual(carta.call_count, volte)
+                self.assertEqual("esito_sconosciuto" in "\n".join(log.output), volte == 2)
+
+    def test_una_penale_dovuta_e_non_presa_grida(self):
+        """L'host ci perde la penale e nessun giro la riprova: senza un ERROR non lo sa nessuno.
+        Quando di penale non ce n'e', silenzio."""
+        def errori(prepara, **come):
+            _q, b = self._pagata()
+            with prepara, mock.patch.object(fase83_server, "_entro_ripensamento", **come), \
+                    self.assertLogs("core_auto", level="ERROR") as log:
+                fase83_server.logger.error("METRO")      # assertLogs vuole almeno una riga
+                s, c = self._cancella(b["voucher_token"])
+            self.assertEqual((s, _CARTA_ADDEBITI), (200, []), c)
+            return [r for r in log.output if "METRO" not in r]
+        for codice, guasto in (
+                ("carta_non_recuperata", mock.patch.object(
+                    self.sys.carta, "dettagli_pagamento_da_sessione", return_value=None)),
+                ("carta_non_attiva", mock.patch.object(self.sys, "carta", None)),
+                ("blocco_globale", mock.patch.object(
+                    self.r, "_transazioni_bloccate", return_value=True)),
+                ("passo_esploso", mock.patch.object(PS, "penale_cents", side_effect=ValueError))):
+            with self.subTest(codice):
+                righe = errori(guasto, return_value=False)
+                self.assertEqual(len(righe), 1, righe)
+                self.assertIn("PENALE STRUTTURA non riuscita", righe[0])
+                self.assertIn("codice: " + codice, righe[0])
+                self.assertEqual("Traceback" in righe[0], codice == "passo_esploso")   # dove
+        with mock.patch.object(PS, "penale_cents", return_value=0) as nessuna:
+            self.assertEqual(errori(contextlib.nullcontext(), return_value=False), [])
+            self.assertEqual(nessuna.call_args[1], {"entro_ripensamento": False})   # e' passata di li'
+
+    def test_penale_vinta_e_registro_fermo_stripe_ritenta(self):
+        b, _c = self._cancellata()
+        self._contestazione("created", "pi_charge")
+        chiusa = {"id": "dp_pi_charge", "payment_intent": "pi_charge", "amount": 10000,
+                  "currency": "eur", "status": "won"}
+        for guasto in ({"return_value": False}, {"side_effect": RuntimeError("fermo")}):
+            with mock.patch.object(self.sys.payout, "riallinea_maturato", **guasto), \
+                    self.assertLogs("core_auto", level="WARNING") as log:
+                self.assertEqual(self._evento("charge.dispute.closed", chiusa)[0], 503)
+            self.assertIn("penale_vinta_ferma", "\n".join(log.output))
+            self.assertEqual("RuntimeError: fermo" in "\n".join(log.output), "side_effect" in guasto)
+        # la prenotazione non si legge: non e' «nessuna penale», e Stripe non lo ridirebbe piu'
+        for stato, atteso in (("won", 503), ("lost", 200)):
+            with mock.patch.object(self.sys.pagamenti_pendenti, "per_payment_intent",
+                                   side_effect=RuntimeError("occupato")), \
+                    self.assertLogs("core_auto", level="ERROR"):
+                self.assertEqual(self._evento("charge.dispute.closed",
+                                              dict(chiusa, status=stato))[0], atteso, stato)
+        # il registro dei bonifici non si legge: `info` direbbe «nessun bonifico»
+        occupato = mock.Mock(**{"execute.side_effect": sqlite3.OperationalError("locked")})
+        with mock.patch.object(self.sys.payout, "_apri", return_value=occupato), \
+                self.assertLogs("core_auto", level="ERROR"):
+            self.assertIsNone(self.sys.payout.info(b["riferimento"]))
+            self.assertEqual(self._evento("charge.dispute.closed", chiusa)[0], 503)
+        with self.assertLogs("core_auto", level="ERROR"):
+            self.assertEqual(self._evento("charge.dispute.closed", chiusa)[0], 200)
+        self.assertEqual(self.sys.payout.info(b["riferimento"])["stato"], "maturato")
+
+    def test_il_costo_della_penale_non_letto_subito_si_legge_quando_matura(self):
+        vero = self.sys.stripe.commissione_effettiva
+        no = {"ok": False, "fee_cents": 0, "netto_cents": 0, "valuta": "", "motivo": "presto"}
+        _q, b = self._pagata()
+        rif, costo = b["riferimento"], ("costo_gateway", _FEE["charge"])
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                mock.patch.object(self.sys.stripe, "commissione_effettiva", return_value=no):
+            self._cancella(b["voucher_token"])
+        self.assertNotIn(costo, self._righe(rif))
+        letti = []
+        with mock.patch.object(self.sys.stripe, "commissione_effettiva",
+                               side_effect=lambda pi: letti.append(pi) or vero(pi)):
+            self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual(self._righe(rif).count(costo), 1)
+        self.assertEqual(letti, ["pi_charge"], "si legge il pagamento della PENALE")
+
+
+class TestLAnticipoEntraNeiConti(_BancoSoldiStruttura):
+    """Voce 323: l'anticipo e' il nostro guadagno e il giornale non lo vedeva (ZERO righe, misura
+    del 25/12/2026): mancava al commercialista, e ogni notte la riconciliazione l'avrebbe preso
+    per un avviso di Stripe perso. Mai il totale ne' la tassa: li prende l'host di persona."""
+
+    def _attese(self, b):
+        a = b["anticipo_online_cents"]
+        return [("commissione", a), ("costo_gateway", _FEE["anticipo"]), ("incasso", a)]
+
+    def test_le_righe_del_solo_anticipo_e_all_host_non_si_deve_niente(self):
+        _q, b = self._pagata(notti=3)
+        self.assertEqual(self._righe(b["riferimento"]), self._attese(b))
+        saldi = self.sys.finanza.saldi()
+        self.assertEqual(saldi.get("debiti_vs_host", 0), 0)
+        self.assertEqual(saldi["cassa_piattaforma"], b["anticipo_online_cents"] - _FEE["anticipo"])
+
+    def test_venti_avvisi_uguali_insieme_le_righe_restano_una_volta(self):
+        _q, b = self._prenota_paga(*self._dates(5), slug="cento")
+        via, esiti = threading.Barrier(20), []
+
+        def avviso():
+            via.wait()
+            esiti.append(self._wh(b["riferimento"])[0])
+        fili = [threading.Thread(target=avviso) for _ in range(20)]
+        for f in fili:
+            f.start()
+        for f in fili:
+            f.join()
+        self.assertEqual(set(esiti), {200})
+        self.assertEqual(self._righe(b["riferimento"]), self._attese(b))
+
+    def test_il_libro_non_scrive_stripe_ritenta_e_le_righe_nascono(self):
+        _q, b = self._prenota_paga(*self._dates(5), slug="cento")
+        with mock.patch.object(self.sys.finanza, "movimento", return_value=None):
+            with self.assertLogs("core_auto", level="ERROR"):
+                self.assertEqual(self._wh(b["riferimento"])[0], 503)
+        self.assertEqual(self._wh(b["riferimento"])[0], 200)
+        self.assertEqual(self._righe(b["riferimento"]), self._attese(b))
+
+    def test_col_libro_fermo_l_ospite_riceve_una_sola_conferma(self):
+        """Pagamento TARDIVO: ogni ritentativo di Stripe rifa' tutta la conferma, email compresa.
+        Pagamento in tempo: il ritentativo scrive solo le righe, e l'email e' gia' partita."""
+        pp, inv = self.sys.pagamenti_pendenti, self.sys.inventario
+        for tardivo, prima_volta in ((True, 0), (False, 1)):
+            with self.subTest(tardivo=tardivo):
+                _q, b = self._prenota_paga(*self._dates(10), slug="cento")
+                rif = b["riferimento"]
+                rec = pp.info(rif)
+                if tardivo:
+                    self.assertTrue(pp.scadi(rif))
+                    pp.scadenza_finita(rif)
+                    inv.rilascia(rec["alloggio_id"], rec["check_in"], rec["check_out"],
+                                 idem_key=rec["idem_key"])
+                with mock.patch.object(self.r, "_email_pagamento_confermato") as email:
+                    with mock.patch.object(self.sys.finanza, "movimento", return_value=None), \
+                            self.assertLogs("core_auto", level="ERROR"):
+                        self.assertEqual([self._wh(rif)[0] for _ in range(3)], [503] * 3)
+                    self.assertEqual(email.call_count, prima_volta)
+                    self.assertEqual([self._wh(rif)[0] for _ in range(2)], [200] * 2)
+                    self.assertEqual(email.call_count, 1)
+                self.assertEqual(self._righe(rif), self._attese(b))
+
+    def test_le_righe_dell_anticipo_portano_l_host_e_la_moneta_dell_annuncio(self):
+        rec = {"riferimento": "REF-USD", "host_id": self.hid, "corpo_json": json.dumps(
+            {"anticipo_online_cents": 1400, "valuta": "USD", "stripe_pi": "pi_anticipo"})}
+        with mock.patch.object(self.r, "_costo_gateway_dal_gestore") as costo:
+            self.assertTrue(self.r._anticipo_nei_conti(rec, "REF-USD"))
+        self.assertEqual(costo.call_args[0][2:], (self.hid, "USD"))
+        self.assertEqual({(m["tipo"], m["soggetto"], m["valuta"])
+                          for m in self.sys.finanza.movimenti("REF-USD")},
+                         {(t, "host:" + self.hid, "USD") for t in ("incasso", "commissione")})
+        with mock.patch.object(self.r, "_costo_gateway_dal_gestore", side_effect=RuntimeError("giu'")), \
+                self.assertLogs("core_auto", level="WARNING") as log:
+            self.assertFalse(self.r._anticipo_nei_conti(rec, "REF-USD"))
+        self.assertIn("RuntimeError: giu'", "\n".join(log.output))
+
+    def test_cancellata_prima_che_stripe_ritenti_l_anticipo_non_risulta_da_rendere(self):
+        """Libro fermo al primo avviso, l'ospite cancella, Stripe ritenta: la prenotazione era gia'
+        confermata, quindi mancano le righe dell'anticipo, non un rimborso (o un secondo)."""
+        for entro_48_ore in (False, True):
+            with self.subTest(entro_48_ore=entro_48_ore):
+                _q, b = self._prenota_paga(*self._dates(10), slug="cento")
+                rif, a = b["riferimento"], b["anticipo_online_cents"]
+                with mock.patch.object(self.sys.finanza, "movimento", return_value=None):
+                    with self.assertLogs("core_auto", level="ERROR"):
+                        self.assertEqual(self._wh(rif)[0], 503)
+                _CARTA_DECLINE[0] = True                     # qui non si guarda la penale
+                with mock.patch.object(fase83_server, "_entro_ripensamento",
+                                       return_value=entro_48_ore):
+                    self.assertEqual(self._cancella(b["voucher_token"])[0], 200)
+                with mock.patch.object(self.sys.finanza, "movimento", return_value=None):
+                    with self.assertLogs("core_auto", level="ERROR"):
+                        self.assertEqual(self._wh(rif)[0], 503, "libro ancora fermo")
+                self.assertEqual(self._wh(rif)[0], 200)
+                resi = [("rimborso", a), ("storno_commissione", a)] if entro_48_ore else []
+                self.assertEqual(self._righe(rif), sorted(self._attese(b) + resi))
+
+    def test_lo_storno_che_non_si_scrive_fa_ritentare_stripe(self):
+        """Le righe dell'anticipo entrano, quella dello storno no: rispondere «fatto» lasciava per
+        sempre nel libro un ricavo reso all'ospite, e Stripe quell'avviso non lo ripete."""
+        _q, b = self._prenota_paga(*self._dates(10), slug="cento")
+        rif, a, fc = b["riferimento"], b["anticipo_online_cents"], self.sys.finanza
+        with mock.patch.object(fc, "movimento", return_value=None):
+            with self.assertLogs("core_auto", level="ERROR"):
+                self.assertEqual(self._wh(rif)[0], 503)
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=True):
+            self.assertEqual(self._cancella(b["voucher_token"])[0], 200)
+        vero = fc.movimento
+        with mock.patch.object(fc, "movimento", side_effect=lambda **k: (
+                None if k["tipo"] == "storno_commissione" else vero(**k))):
+            with self.assertLogs("core_auto", level="ERROR") as log:
+                self.assertEqual(self._wh(rif)[0], 503)
+        self.assertIn("storno_non_scritto", "\n".join(log.output))
+        self.assertEqual(self._wh(rif)[0], 200)
+        self.assertEqual(self._righe(rif), sorted(
+            self._attese(b) + [("rimborso", a), ("storno_commissione", a)]))
+
+    def test_nelle_48_ore_l_anticipo_reso_non_lascia_un_ricavo(self):
+        b, _c = self._cancellata(giorni=10, entro_48_ore=True)
+        a = b["anticipo_online_cents"]
+        self.assertEqual(self._righe(b["riferimento"]),
+                         sorted(self._attese(b) + [("rimborso", a), ("storno_commissione", a)]))
+        saldi = self.sys.finanza.saldi()
+        for conto in ("ricavi_commissioni", "debiti_vs_host", "debiti_vs_ospite"):
+            self.assertEqual(saldi.get(conto, 0), 0, conto)
+
+    def test_la_penale_nel_libro_entra_ed_esce_verso_l_host(self):
+        b, _c = self._cancellata()
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual(self._righe(b["riferimento"]),
+                         sorted(self._attese(b) + [("penale_struttura", 10000),
+                                                   ("commissione", 525),
+                                                   ("costo_gateway", _FEE["charge"]),
+                                                   ("payout_host", 9475)]))
+        self.assertEqual(self.sys.finanza.saldi().get("debiti_vs_host", 0), 0)
+
+    def _riconcilia(self, b, *addebiti):
+        import fase182_riconciliazione as ric
+
+        def stripe(percorso, params, chiave):
+            if percorso == "checkout/sessions":
+                return {"data": [{"id": "cs_pen", "payment_status": "paid", "currency": "eur",
+                                  "amount_total": b["anticipo_online_cents"],
+                                  "payment_intent": "pi_anticipo",
+                                  "metadata": {"riferimento": b["riferimento"]}}]}
+            return {"data": [{"reporting_category": c, "currency": "eur", "amount": i}
+                             for c, i in addebiti]}
+        return ric.riconcilia(self.sys.finanza, "sk", fetch=stripe)
+
+    def test_la_riconciliazione_notturna_tace_su_un_anticipo_e_su_una_penale(self):
+        b, _c = self._cancellata()
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        esito = self._riconcilia(b, ("charge", b["anticipo_online_cents"]), ("charge", 10000),
+                                 ("transfer", -9475))
+        self.assertEqual((esito["fantasmi"], esito["solo_stripe"]), (0, []))
+        self.assertTrue(esito["ok"], esito["confronti"])
+
+    def test_la_riconciliazione_grida_se_una_penale_manca_dal_libro(self):
+        _q, b = self._pagata()
+        esito = self._riconcilia(b, ("charge", b["anticipo_online_cents"]), ("charge", 10000))
+        self.assertFalse(esito["ok"])
+
+    def test_il_dac7_non_scambia_l_anticipo_per_il_guadagno_dell_host(self):
+        import datetime
+        self._cancellata()
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        anno = datetime.datetime.now().year
+        self.assertEqual(self.sys.finanza.aggrega_dac7(anno), {})
 
 
 if __name__ == "__main__":

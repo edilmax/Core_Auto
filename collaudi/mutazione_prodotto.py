@@ -248,22 +248,22 @@ MUTANTI = [
      "cancellando un'in-struttura si rimborsa il PREZZO PIENO mai incassato online (solo l'anticipo e' passato da noi): perdita secca"),
 
     ("fase83_server.py",
-     "if ore >= 24:",
-     "if ore >= 99999:",
-     "test_paga_struttura_e2e",
-     "la penale (prima notte) scatta anche con >24h di preavviso: addebito indebito sulla carta del cliente"),
+     "entro_ripensamento=_entro_ripensamento(v) and giorni >= 3)\n            if penale <= 0:",
+     "entro_ripensamento=False)\n            if penale <= 0:",
+     "test_paga_struttura_avanzato.TestConfineDelGiornoEsatto",
+     "chi cancella nelle 48 ore, con l'arrivo a 3 giorni o piu', paga la penale lo stesso: addebito indebito sulla carta salvata"),
 
     ("fase83_server.py",
-     "if ore >= 24:",
-     "if ore > 24:",
-     "test_paga_struttura_avanzato.TestConfine24hEsatto",
-     "OFF-BY-ONE al confine: a ESATTAMENTE 24h di preavviso la penale scatta lo stesso (addebito indebito sulla carta salvata di chi ha disdetto in tempo)"),
+     "entro_ripensamento=_entro_ripensamento(v) and giorni >= 3)\n            if penale <= 0:",
+     "entro_ripensamento=_entro_ripensamento(v) and giorni > 3)\n            if penale <= 0:",
+     "test_paga_struttura_avanzato.TestConfineDelGiornoEsatto",
+     "OFF-BY-ONE al confine: a ESATTAMENTE 3 giorni dall'arrivo il ripensamento non vale piu' (addebito indebito sulla carta di chi ha disdetto in tempo)"),
 
-    ("fase83_server.py",
-     "penale = prezzo // notti",
-     "penale = prezzo",
-     "test_paga_struttura_avanzato",
-     "la penale addebita il TOTALE del soggiorno invece della sola prima notte: addebito enormemente gonfiato"),
+    ("fase188_paga_struttura.py",
+     "    return min(trattenuto, max(0, _intero(prezzo_cents)) // max(1, _intero(notti, 1)))",
+     "    return trattenuto",
+     "test_paga_struttura test_paga_struttura_avanzato",
+     "la penale perde il tetto di una notte: si addebita tutto quello che dice la politica, fino al TOTALE del soggiorno"),
 
     # ── GATE STATO-PAGAMENTO del voucher (PIN/controversia mai prima del pagamento) ──────
     ("fase83_server.py",
@@ -932,7 +932,9 @@ def scegli_sorveglianti(sorveglianti, tetto, modulo, radice=None, indizi=None):
 #    voce senza campi diventa rosso lo stesso giorno (D18 punto 4).
 # ⛔⛔ NON DICHIARATI, E VOLUTAMENTE — `fase188_paga_struttura.calcola`, righe 118 e 120
 #     (`if comm + fee + gateway > anticipo:`, `>` -> `>=`), trovati SOPRAVVISSUTI da un giro
-#     vero il 2026-08-21.
+#     vero il 2026-08-21. ✅ Dal 25/12/2026 (voce 316) quelle due righe NON ESISTONO PIU':
+#     commissione e servizio si tagliano prima, e i due punti sono spariti col codice. Il
+#     ragionamento resta, perche' spiega le due guardie qui sotto.
 #
 #     Sono **dimostrati equivalenti con z3** (`unsat` su ogni comm>=0, fee>=0, gateway>=0 e
 #     qualunque anticipo; controprova: togliendo `fee >= 0` il controesempio salta fuori
@@ -1837,15 +1839,34 @@ def tetto_col_guasto(bersaglio):
     return max(600, 1.5 * _TEMPI.get(bersaglio, 0) + 60)
 
 
-def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8):
+def pezzo_richiesto(argv):
+    """`--pezzo K --di N` dal comando: (K, N); senza nessuno dei due e' il giro intero, (0, 1).
+    Un pezzo a meta' o fuori da 0..N-1 FERMA il giro: non proverebbe niente e uscirebbe verde."""
+    if "--pezzo" not in argv and "--di" not in argv:
+        return 0, 1
+    try:
+        k, di = (int(argv[argv.index(nome) + 1]) for nome in ("--pezzo", "--di"))
+    except (ValueError, IndexError):
+        sys.exit("FERMO: `--pezzo K --di N` vuole tutti e due i numeri: %s" % " ".join(argv[1:]))
+    if not 0 <= k < di:
+        sys.exit("FERMO: pezzo %d fuori da 0..%d: non proverebbe nessun punto" % (k, di - 1))
+    return k, di
+
+
+def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8, pezzo=(0, 1)):
     """Genera i mutanti SULLE RIGHE APPENA CAMBIATE e chiede: qualcuno se ne accorgerebbe?
 
     Ritorna (esiti, rinunce). Ogni esito dice riga, guasto e verdetto. I tetti servono a
     non far durare un giro mezz'ora, e quando tagliano lo DICONO: un tetto silenzioso fa
     sembrare «coperto» cio' che non e' stato nemmeno provato.
+
+    `pezzo=(k, di)` (25/12/2026): prova solo i punti k, k+di, k+2di... Il conto dei punti e il
+    tetto restano quelli del giro INTERO, uguale su ogni macchina; quanti ne toccano agli altri
+    pezzi sta in `rinunce["degli_altri_pezzi"]`.
     """
     esiti, rinunce = [], {"oltre_il_tetto": 0, "senza_sorveglianti": 0, "generatore": {},
-                          "senza_dedicato": []}
+                          "senza_dedicato": [], "degli_altri_pezzi": 0}
+    (k_mio, di), conto = pezzo, -1
     for percorso, righe in sorted(righe_toccate(base).items()):
         pieno = os.path.join(REPO, percorso)
         sorgente = _leggi_intatto(pieno)
@@ -1867,13 +1888,17 @@ def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8):
             rinunce["senza_dedicato"].append(percorso)
         righe_testo = sorgente.splitlines()
         for m in mutanti:
+            conto += 1
+            if conto % di != k_mio:
+                rinunce["degli_altri_pezzi"] += 1
+                continue
             motivo = _e_equivalente(percorso, righe_testo, m)
             if motivo:
                 # Non si prova nemmeno: non c'e' niente da vedere, ed e' scritto perche'.
                 esiti.append({"file": percorso, "riga": m["riga"], "verdetto": "equivalente",
                               "danno": m["danno"], "nota": motivo[:70]})
                 continue
-            if len(esiti) >= tetto:
+            if conto >= tetto:
                 rinunce["oltre_il_tetto"] += 1
                 continue
             if not sorveglianti:
@@ -1908,6 +1933,9 @@ def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8):
                     # i test non hanno finito: non e' ne' ucciso ne' sopravvissuto, a meno che
                     # un file dopo non lo uccida.
                     _v = "non_determinabile"
+            # Subito, non a fine giro: il 25/12 il job annullato dopo 5 ore non aveva scritto niente
+            print("  punto %d: %s %s:%s (%s)" % (conto, _v, percorso, m["riga"], bersaglio),
+                  flush=True)
             if _v == "base_rossa":
                 esiti.append({"file": percorso, "riga": m["riga"], "verdetto": _v,
                               "danno": "i test killer non sono verdi sul codice sano",
@@ -2653,13 +2681,15 @@ if __name__ == "__main__" and "--diff" in sys.argv:
     _i = sys.argv.index("--diff")
     _base = (sys.argv[_i + 1] if len(sys.argv) > _i + 1 and not sys.argv[_i + 1].startswith("--")
              else "HEAD~1")
-    # Il tetto si DICHIARA da fuori (in CI: job `caselle`): i punti oltre il tetto non sono
+    # Il tetto si DICHIARA da fuori (in CI: job `giudice-diff`): i punti oltre il tetto non sono
     # provati, e qui sotto il verdetto li conta rossi -- tagliare e' una scelta visibile.
     _tetto = int(sys.argv[sys.argv.index("--tetto") + 1]) if "--tetto" in sys.argv else 40
+    _pezzo = pezzo_richiesto(sys.argv)
     print("=" * 90)
-    print("MUTANTI GENERATI SUL DIFF  (base: %s · tetto: %d)" % (_base, _tetto))
+    print("MUTANTI GENERATI SUL DIFF  (base: %s · tetto: %d · pezzo %d, da 0 a %d)"
+          % (_base, _tetto, _pezzo[0], _pezzo[1] - 1), flush=True)
     print("=" * 90)
-    _esiti, _rinunce = giro_sul_diff(_base, tetto=_tetto)
+    _esiti, _rinunce = giro_sul_diff(_base, tetto=_tetto, pezzo=_pezzo)
     _sopr = [e for e in _esiti if e["verdetto"] == "sopravvissuto"]
     _scop = [e for e in _esiti if e["verdetto"] == "scoperto"]
     for e in _esiti:
@@ -2670,6 +2700,9 @@ if __name__ == "__main__" and "--diff" in sys.argv:
     print("provati: %d · uccisi: %d · SOPRAVVISSUTI: %d · SCOPERTI: %d · NON DETERMINABILI: %d"
           % (len(_esiti), sum(1 for e in _esiti if e["verdetto"] == "ucciso"),
              len(_sopr), len(_scop), len(_nd)))
+    if _rinunce["degli_altri_pezzi"]:
+        print("punti che toccano agli altri pezzi, NON giudicati qui: %d"
+              % _rinunce["degli_altri_pezzi"])
     for e in _nd:
         print("::warning title=Punto NON ESAMINATO in %s::riga %s -- i test non hanno finito "
               "in tempo: %s" % (e["file"], e["riga"], e["danno"]))
@@ -2693,7 +2726,9 @@ if __name__ == "__main__" and "--diff" in sys.argv:
     #    passo che il gate stava per aspettare. Guardia:
     #    `test_pipeline_ci.TestLaMisuraSegueIlCodice.test_IL_DIFF_ESCE_ROSSO_ANCHE_SE_HA_LASCIATO_PUNTI_FUORI`.
     _uscita, _motivi = verdetto_modulo(_esiti, _rinunce)
-    if not _esiti and not _rinunce["oltre_il_tetto"]:
+    if not _esiti and _rinunce["degli_altri_pezzi"]:
+        print("\nNessun punto in questo pezzo: li giudicano gli altri.")
+    elif not _esiti and not _rinunce["oltre_il_tetto"]:
         print("\nNessun punto di mutazione sulle righe di produzione cambiate rispetto a %s "
               "(nessuna riga, o righe senza punti): niente da giudicare." % _base)
     if _uscita:

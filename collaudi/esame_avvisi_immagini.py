@@ -104,13 +104,16 @@ ECCEZIONI = {
     # contrib/infback9 (se il codice fosse compilato, il nome sarebbe esportato e visibile
     # anche in una libreria senza simboli di debug). Vale solo per zlib 1.3.2-r1 e scade in
     # 30 giorni: o nginx pubblica un'immagine con zlib nuova, o si rimisura.
+    # RIMISURATA IL 25/12/2026 (era scaduta il 24, giro notturno 51770056463 rosso): l'immagine del compose (05bbdd39)
+    # e la nginx:1.31.11-alpine piu' nuova (sha256:25a0ee12..., 14/12) hanno ancora zlib 1.3.2-r1 e busybox 1.37.0-r31;
+    # la prova regge (`inflateBack9` manca). Rinnovate quel giorno anche le voci di busybox qui sotto, stessa misura.
     ("zlib", "ALPINE-CVE-2026-4738"): {
         "motivo": "il codice difettoso (contrib/infback9) non e' compilato nella libz dell'immagine",
         "versione": "1.3.2-r1",
         "file": "usr/lib/libz.so.",
         "simboli_assenti": ("inflateBack9",),
-        "dal": "2026-11-24",
-        "scadenza": "2026-12-24",
+        "dal": "2026-12-25",
+        "scadenza": "2027-01-24",
     },
 }
 
@@ -255,7 +258,7 @@ ECCEZIONI.update({
         "prove": ({"file": "lib/apk/db/installed", "esatto": True, "presenti": ("P:busybox\n", "P:nginx\n"),
                    "simboli_assenti": ("P:busybox-extras", "P:openrc")},
                   {"file": "bin/busybox", "esatto": True, "presenti": ("BusyBox",), "simboli_assenti": ("httpd",)}),
-        "contesto_nginx": True, "dal": "2026-12-14", "scadenza": "2026-12-28"},
+        "contesto_nginx": True, "dal": "2026-12-25", "scadenza": "2027-01-08"},
     ("openssl", "ALPINE-CVE-2026-120666"): {
         "motivo": "la falla e' in AES-SIV, che non e' un cifrario di TLS: nginx e libssl non lo nominano",
         "versione": "3.5.9-r1",
@@ -290,14 +293,14 @@ ECCEZIONI.update({
         "versione": "1.37.0-r31",
         "prove": tuple({"file": f, "esatto": True, "presenti": ("#!/bin/sh",),
                         "simboli_assenti": ("sub(",) + _NON_SCARICANO} for f in _SCRIPT_DI_AVVIO_NGINX),
-        "contesto_nginx": True, "dal": "2026-12-16", "scadenza": "2026-12-30"},
+        "contesto_nginx": True, "dal": "2026-12-25", "scadenza": "2027-01-08"},
     ("busybox", "ALPINE-CVE-2026-38754"): {
         "motivo": "la falla e' in ash con un testo scelto da chi attacca: ash gira solo all'avvio, negli script "
                   "dell'immagine, su testi dell'immagine, del compose e di Docker; gli script non scaricano niente",
         "versione": "1.37.0-r31",
         "prove": tuple({"file": f, "esatto": True, "presenti": ("#!/bin/sh",), "simboli_assenti": _NON_SCARICANO}
                        for f in _SCRIPT_DI_AVVIO_NGINX),
-        "contesto_nginx": True, "dal": "2026-12-16", "scadenza": "2026-12-30"},
+        "contesto_nginx": True, "dal": "2026-12-25", "scadenza": "2027-01-08"},
 })
 
 # 17/12/2026 sera. Il giro manuale 50140468011 su 31bee87 era ROSSO per tre falle nuove di busybox 1.37.0-r31, tutte
@@ -317,7 +320,7 @@ ECCEZIONI.update({
         "versione": "1.37.0-r31",
         "prove": tuple({"file": f, "esatto": True, "presenti": ("#!/bin/sh",), "simboli_assenti": _NON_SCARICANO}
                        for f in _SCRIPT_DI_AVVIO_NGINX),
-        "contesto_nginx": True, "dal": "2026-12-17", "scadenza": "2026-12-30"}
+        "contesto_nginx": True, "dal": "2026-12-25", "scadenza": "2027-01-08"}
     for cve, motivo in (
         ("ALPINE-CVE-2025-60876", "la falla e' in wget con un indirizzo scelto da chi attacca: dentro nginx wget non "
                                   "gira mai (nessun controllo di salute, nessun comando nel compose) e gli script "

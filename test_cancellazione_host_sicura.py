@@ -151,6 +151,33 @@ class TestObblighiPendenti(_Base):
                         "una prenotazione pagata non risulta come soldo in ballo: %s" % o)
 
 
+    def _in_attesa(self, rif, host_id, motivo):
+        self.assertTrue(self.sys.garanzia.apri(rif, 9475, alloggio_id="casa"))
+        self.assertTrue(self.sys.garanzia.chiudi_proporzionale(rif, 9475, motivo=motivo)["ok"])
+        self.assertTrue(self.sys.payout.registra_in_attesa(rif, host_id, 9475, "EUR"))
+
+    def test_una_penale_in_attesa_e_un_obbligo(self):
+        """Voce 316: la penale di un «paga in struttura» aspetta sette giorni prima di partire,
+        ma e' gia' dell'host."""
+        self._in_attesa("P1", self.hid, "penale_struttura:P1")
+        self._in_attesa("P2", self.hid, "penale_struttura:P2")
+        self.assertEqual(self._obblighi().get("payout_dovuto"), {"EUR": 18950})
+
+    def test_gli_altri_in_attesa_non_sono_soldi_dell_host(self):
+        """Un ospite che non ha pagato, o la penale di un ALTRO host, non bloccano niente."""
+        self.assertTrue(self.sys.payout.registra_in_attesa("MAI", self.hid, 9475, "EUR"))
+        self._in_attesa("ALTRA", self.hid, "cancellazione:ALTRA")
+        self._in_attesa("SUA", "un-altro-host", "penale_struttura:SUA")
+        self.assertNotIn("payout_dovuto", self._obblighi())
+
+    def test_se_gli_in_attesa_non_si_leggono_resta_il_dubbio(self):
+        def rotto(**_k):
+            raise RuntimeError("archivio occupato")
+        self.sys.payout.tutti = rotto
+        with self.assertLogs("fase156_erasure", level="WARNING"):
+            self.assertIn("payout", self._obblighi().get("_incerti", []))
+
+
 class TestNonSiCancellaConSoldiInBallo(_Base):
 
     def test_host_con_prenotazione_NON_si_cancella(self):

@@ -65,7 +65,10 @@ TIPI_GIORNALE = ("nota_debito", "nota_credito", "penale_offset", "penale_incassa
                  "secondo_pagamento",
                  # (f) 13/12 («autorizzato»): un bonifico all'host stornato su Stripe
                  # (fase83 webhook `transfer.reversed`)
-                 "bonifico_tornato")
+                 "bonifico_tornato",
+                 # voce 316 (25/12, «autorizzato»): la penale di chi cancella un «paga in
+                 # struttura», presa dalla carta dell'OSPITE (`penale_incassata` e' quella dell'host)
+                 "penale_struttura")
 
 # mappatura tipo -> (conto_dare, conto_avere) per i movimenti ordinari: partita doppia
 # leggibile a colpo d'occhio nell'audit (cassa piattaforma vs debiti verso host/ospite/comune).
@@ -136,6 +139,9 @@ _CONTI_MOVIMENTO = {
     # questa riga il libro diceva «host pagato» e la cassa non li aveva. Il DAC7 non lo legge:
     # se una contestazione persa cambia il reddito dell'host lo dice il commercialista.
     "bonifico_tornato":   ("cassa_piattaforma", "debiti_vs_host"),
+    # `penale_struttura` (voce 316): entra dalla carta dell'ospite ed e' dell'host, come un
+    # incasso; un tipo suo perche' non e' il soggiorno (DAC7, confronto delle sessioni di Stripe).
+    "penale_struttura":   ("cassa_piattaforma", "debiti_vs_host"),
 }
 
 
@@ -499,6 +505,12 @@ class FinancialController:
             return {}
         per_rif: Dict[str, Dict[str, Any]] = {}
         for r in self.stream_giornale():
+            # voce 323 (25/12): l'anticipo del «paga in struttura» e' il NOSTRO guadagno, non il
+            # corrispettivo dell'host, che quello lo prende di persona. Senza questa riga di
+            # incasso la prenotazione non ha una data, e qui sotto non si conta (voce 324: cosa
+            # chiede la norma per i soldi presi di persona lo dice il professionista).
+            if str(r["evento_id"]).startswith("anticipo_struttura:"):
+                continue
             rif = r["riferimento"]
             tipo = r["tipo"]
             imp = int(r["importo_cents"] or 0)

@@ -44,7 +44,7 @@ permissions:
 # ============================================================================
 #  BLOCCANTI (entrano nel job finale "gate"):
 #    money-smoke · full-suite · full-suite-311 · copertura · mutazione · caselle ·
-#    qualita · w3c · accessibilita · atheris · immagine · browser · hypothesis-soldi ·
+#    giudice-diff · qualita · w3c · accessibilita · atheris · immagine · browser · hypothesis-soldi ·
 #    zap-copia
 #  NON BLOCCANTI (fuori dal "gate", di proposito):
 #    lint-severo  -> lint severo su codice gia' scritto: informativo, si legge il log
@@ -462,7 +462,8 @@ jobs:
   # ==========================================================================
   #  L'8/10 `collaudi/piano.py` contava 25 caselle da fare e 21 erano SOLO SCADUTE: le
   #  unioni cambiavano il codice dei blocchi e nessuno rimisurava, perche' rimisurare era
-  #  un gesto a mano. Da qui lo fa rispettare il gate, con due passi, tutti e due bloccanti:
+  #  un gesto a mano. Da qui lo fa rispettare il gate, con due controlli, tutti e due bloccanti
+  #  (dal 25/12 il secondo e' un job a parte, `giudice-diff`, qui sotto):
   #   1. il CRICCHETTO: una casella spuntata su master che questa PR fa diventare vuota
   #      ferma l'unione, se la CI la sa rimisurare (si rimisura NELLA STESSA PR e la scheda
   #      si committa con lei); ogni riga che la PR scrive nella scheda la CI la RIFA'
@@ -531,8 +532,42 @@ jobs:
         env:
           TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
         run: python collaudi/scheda.py --cricchetto HEAD^1 --riesegui
-      - name: Mutazione sulle righe cambiate
-        run: python collaudi/mutazione_prodotto.py --diff HEAD^1 --tetto 80
+
+  # ==========================================================================
+  #  IL GIUDICE SULLE RIGHE CAMBIATE, DIVISO FRA PIU' MACCHINE (25/12/2026)
+  # ==========================================================================
+  #  E' il punto 2 descritto sopra `caselle`, e fino al 25/12 ne era l'ultimo passo. PR #444:
+  #  77 punti, 74 con test_fase83_server come prima prova; in fila hanno superato 4 ore e 38
+  #  minuti e il job (tetto 300) e' stato annullato SENZA un verdetto (giro 51804215493). Gli
+  #  stessi punti, le stesse prove e lo stesso verdetto, ma ogni macchina ne prova uno ogni N.
+  #  Il tetto di 80 resta della PR intera, non del pezzo. Un pezzo rosso o annullato rende rosso
+  #  il job, quindi il gate.
+  #  ⛔ `--di` E' IL NUMERO DI VOCI DELLA MATRICE: se diverge, una parte dei guasti non la prova
+  #  nessuno. Guardia: test_pipeline_ci.TestLaMisuraSegueIlCodice.
+  giudice-diff:
+    # ⚠️ NON ANCORA MISURATO A PEZZI: il 25/12 un punto e' costato ALMENO 217 s (77 punti non
+    # finiti in 278 minuti), quindi 8 punti almeno mezz'ora. Un guasto che blocca le prove costa
+    # fino a 8 file da 600 s o piu': il tetto resta quello largo di `caselle`, si stringe quando
+    # c'e' la durata vera.
+    timeout-minutes: 300
+    runs-on: ubuntu-24.04
+    strategy:
+      # Un pezzo rosso NON ferma gli altri: servono gli esiti di tutti.
+      fail-fast: false
+      matrix:
+        pezzo: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2                  # HEAD^1 deve esistere: e' la base del confronto
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.9'
+          cache: pip
+      - name: Dipendenze di test
+        run: pip install -r requirements.txt hypothesis pyyaml coverage z3-solver
+      - name: La sua parte dei guasti sulle righe cambiate
+        run: python collaudi/mutazione_prodotto.py --diff HEAD^1 --tetto 80 --pezzo ${{ matrix.pezzo }} --di 10
 
   # ==========================================================================
   #  LA MACCHINA A STATI DI HYPOTHESIS SUI SOLDI (dal 2026-12-17) — BLOCCA
@@ -1775,6 +1810,7 @@ jobs:
       - full-suite-311
       - copertura
       - mutazione
+      - giudice-diff
       - caselle
       - qualita
       - w3c
@@ -1795,6 +1831,7 @@ jobs:
           echo "copertura ......... ${{ needs.copertura.result }}"
           echo "mutazione ......... ${{ needs.mutazione.result }}"
           echo "caselle ........... ${{ needs.caselle.result }}"
+          echo "giudice-diff ...... ${{ needs['giudice-diff'].result }}"
           echo "qualita ........... ${{ needs.qualita.result }}"
           echo "w3c ............... ${{ needs.w3c.result }}"
           echo "accessibilita ..... ${{ needs.accessibilita.result }}"
@@ -1814,6 +1851,7 @@ jobs:
             echo "| copertura | ${{ needs.copertura.result }} |"
             echo "| mutazione | ${{ needs.mutazione.result }} |"
             echo "| caselle | ${{ needs.caselle.result }} |"
+            echo "| giudice-diff | ${{ needs['giudice-diff'].result }} |"
             echo "| qualita | ${{ needs.qualita.result }} |"
             echo "| w3c | ${{ needs.w3c.result }} |"
             echo "| accessibilita | ${{ needs.accessibilita.result }} |"
@@ -1864,7 +1902,7 @@ jobs:
           ${{ contains(needs.*.result, 'failure')
           || contains(needs.*.result, 'cancelled')
           || contains(needs.*.result, 'skipped')
-          || join(needs.*.result, ' ') != 'success success success success success success success success success success success success success success' }}
+          || join(needs.*.result, ' ') != 'success success success success success success success success success success success success success success success' }}
         run: |
           echo "::error title=CI ROSSA::Almeno un job bloccante non e' verde, OPPURE non ha consegnato nessun esito. Guarda la tabella qui sopra: se un job ha esito diverso da 'success' e' quello da aprire; se una riga e' VUOTA quel job non e' mai partito (guasto di GitHub o runner mai assegnato) e il suo controllo NON e' stato fatto."
           exit 1

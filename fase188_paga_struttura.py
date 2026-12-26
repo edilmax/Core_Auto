@@ -1,32 +1,29 @@
 """
-CORE_AUTO - Fase 188: "Paga in Struttura" — calcolo ANTICIPO online + SALDO in loco.
+CORE_AUTO - Fase 188: "Paga in Struttura" — calcolo ANTICIPO online + SALDO in loco + PENALE.
 
-STRATEGIA (fondatore, decisa 2026-07-22 dopo analisi dei colossi):
-Due modi di pagare, e la differenza e' voluta e TRASPARENTE (si mostrano ENTRAMBI i prezzi):
-
-  - PAGA ONLINE  -> PREZZO PULITO (0% fee ospite): e' qui che teniamo la coerenza del brand,
-    ed e' l'opzione consigliata (soldi in garanzia da noi, protezione totale).
-  - PAGA IN STRUTTURA -> l'ospite paga un po' di PIU' (una fee di servizio, 1.50/notte), come
-    fa Booking (in struttura costa qualche euro in piu' che online). L'host incassa UGUALE: il
-    sovrapprezzo lo paga l'ospite che sceglie la comodita' di pagare di persona. Sono briciole,
-    ma e' giusto guadagnare qualcosa su un servizio in piu' (e piu' rischioso) per noi.
+REGOLA (fondatore, 23-25/12/2026, voce 316): l'OSPITE spende quanto online, il prezzo pulito, e
+non paga nessun servizio. Il servizio «paga in struttura» lo paga l'HOST, in percentuale sul
+soggiorno (prima era una cifra a notte a carico dell'ospite).
 
 COSA PRENDIAMO ONLINE (subito, dalla carta, tutto nostro):
-  1. la NOSTRA COMMISSIONE (rampa 0/8/10% per anzianita' host, fase98) -> incassata SUBITO,
-     zero rischio di non essere pagati (meglio di Booking che fattura l'host a fine mese);
-  2. la FEE di servizio paga-in-struttura (1.50/notte, a carico OSPITE);
-  3. la COPERTURA CARTA (costo Stripe del caso peggiore extra-UE + 30c di sicurezza), assorbita
-     dall'host come la tariffa tecnica (5%, 7% in valuta estera) -> BookinVIP NON ci perde
-     MAI, nemmeno su 1 notte con
-     carta straniera (l'obiezione del fondatore, verificata dal test).
+  1. la NOSTRA COMMISSIONE (rampa per anzianita' host, fase98) -> incassata SUBITO, zero rischio
+     di non essere pagati (meglio di Booking che fattura l'host a fine mese);
+  2. il SERVIZIO paga-in-struttura (`SERVIZIO_BPS` del soggiorno, a carico dell'HOST);
+  3. la COPERTURA CARTA (costo Stripe del caso peggiore extra-UE + un margine di sicurezza),
+     assorbita dall'host come la tariffa tecnica -> BookinVIP NON ci perde MAI, nemmeno su 1
+     notte con carta straniera (l'obiezione del fondatore, verificata dal test).
 
 Il SALDO (prezzo - quello che abbiamo preso noi) lo paga l'ospite all'host, DI PERSONA. Quei
 soldi non passano mai da noi -> in caso di disputa NON possiamo rimborsarli (lo diciamo chiaro
 nel box trasparenza): la nostra garanzia vale solo su cio' che incassiamo online. NIENTE giro
 storto: l'host prende il suo netto DIRETTAMENTE in loco, noi non gli restituiamo nulla.
 
-Invarianti: ospite_paga_totale == prezzo + fee; anticipo_online + saldo_in_loco == ospite_paga
-_totale; host_incassa == prezzo - commissione - gateway (== saldo, tutto diretto, mai negativo).
+LA PENALE di chi cancella (`penale_cents`) e' quella della politica scelta dall'host, come
+online, ma mai piu' di UNA notte. Va all'host tolta la tariffa tecnica, dopo
+`ATTESA_PENALE_GIORNI`: la muove fase83 (`_forse_penale_struttura`, `_matura_penali_struttura`).
+
+Invarianti: ospite_paga_totale == prezzo; anticipo_online + saldo_in_loco == ospite_paga_totale;
+anticipo_online == commissione + servizio + gateway; host_incassa == saldo (mai negativo).
 Tutto in UNITA' MINORI INTERE. Calcolo PURO: niente rete/Stripe/stato -> testabile a tavolino.
 """
 from __future__ import annotations
@@ -36,9 +33,14 @@ from typing import Any, Dict
 # Il ripiego della tariffa tecnica ha una fonte sola: il perche' sta nel commento
 # accanto a GATEWAY_BPS, qui sotto. L'import sta in cima perche' e' il suo posto.
 from fase98_policy_commissione import PAGAMENTO_BPS_DEFAULT as _PSP_BPS_DEFAULT
+from fase111_cancellazione import calcola_rimborso
+
+SERVIZIO_BPS = 300                 # il servizio paga-in-struttura, sul soggiorno: lo paga l'HOST
+# Quanto aspetta la penale prima di andare all'host: chi non la riconosce la contesta alla sua
+# banca, e un bonifico gia' partito andrebbe ripreso dall'host.
+ATTESA_PENALE_GIORNI = 7
 
 # Soglie (unita' minori intere della valuta dell'alloggio).
-FEE_PER_NOTTE_CENTS = 150          # sovrapprezzo OSPITE per il paga-in-struttura: 1.50/notte
 # La copertura carta che l'host assorbe DEVE coprire il costo Stripe del CASO PEGGIORE (carta
 # extra-UE ~ 0.25 fisso + 3.25%), PIU' 30c di sicurezza (voluti dal fondatore): fisso 0.55
 # (0.25 Stripe + 0.30 sicurezza) + 3.25%. Cosi' BookinVIP non ci perde mai. Mai < 0.50.
@@ -70,32 +72,36 @@ def _intero(v: Any, default: int = 0) -> int:
 
 
 def calcola(prezzo_cents: Any, notti: Any, commissione_cents: Any, *,
+            base_servizio_cents: Any = None,
             psp_bps: int = _PSP_BPS_DEFAULT,
             valuta_estera: bool = False,
-            fee_per_notte_cents: int = FEE_PER_NOTTE_CENTS,
+            servizio_bps: int = SERVIZIO_BPS,
             gateway_minimo_cents: int = GATEWAY_MINIMO_CENTS,
             gateway_fisso_cents: int = GATEWAY_FISSO_CENTS,
             gateway_bps: int = GATEWAY_BPS,
             gateway_bps_cambio: int = GATEWAY_BPS_CAMBIO) -> Dict[str, int]:
     """Ripartizione 'paga in struttura' per UN soggiorno (tutti cents interi).
 
-    Input: prezzo TOTALE del soggiorno (== prezzo online pulito), notti, commissione gia'
-    calcolata dalla rampa (0 nei primi 90 giorni). Output:
-      ospite_paga_totale_cents -> quanto paga l'ospite scegliendo 'in struttura' (= prezzo + fee)
-      anticipo_online_cents    -> addebitato SUBITO sulla carta (commissione + fee + carta) = tutto nostro
-      saldo_in_loco_cents      -> pagato all'host di persona (== ospite_paga_totale - anticipo)
+    Input: prezzo TOTALE del soggiorno (== prezzo online pulito, tassa di soggiorno compresa),
+    notti, commissione gia' calcolata dalla rampa. `base_servizio_cents`: il soggiorno SENZA la
+    tassa di soggiorno, che e' del Comune e su cui il servizio non si prende (assente = il
+    prezzo). Output:
+      ospite_paga_totale_cents -> quanto spende l'ospite scegliendo 'in struttura' (= prezzo)
+      anticipo_online_cents    -> addebitato SUBITO sulla carta (commissione + servizio + carta)
+      saldo_in_loco_cents      -> pagato all'host di persona (== prezzo - anticipo)
       commissione_cents        -> ricavo BookinVIP (rampa sul prezzo)
-      fee_cents                -> sovrapprezzo ospite per il servizio (ricavo BookinVIP)
+      fee_cents                -> il servizio, a carico dell'HOST (ricavo BookinVIP)
       gateway_cents            -> copertura carta assorbita dall'HOST
-      host_incassa_cents       -> netto host = prezzo - commissione - gateway (tutto dal saldo, diretto)
-      noi_incassiamo_cents     -> commissione + fee (il gateway copre Stripe, non e' ricavo)
+      host_incassa_cents       -> netto host (== saldo, tutto diretto)
+      noi_incassiamo_cents     -> commissione + servizio (il gateway copre Stripe, non e' ricavo)
     Robusto: input assurdi -> valori coerenti, mai negativi, mai solleva."""
     prezzo = max(0, _intero(prezzo_cents))
     n = max(1, _intero(notti, 1))
     comm = min(prezzo, max(0, _intero(commissione_cents)))       # la commissione non supera il prezzo
     bps = max(0, _intero(psp_bps, _PSP_BPS_DEFAULT))
-    fee = max(0, _intero(fee_per_notte_cents, 0)) * n            # a carico OSPITE
-    ospite_totale = prezzo + fee
+    base = max(0, _intero(base_servizio_cents, prezzo))
+    # commissione e servizio insieme mai oltre il prezzo: il saldo dell'host non va sotto zero
+    servizio = min(base * max(0, _intero(servizio_bps)) // 10000, prezzo - comm)
 
     # se l'annuncio non e' nella valuta in cui incassiamo, al caso peggiore della carta si
     # AGGIUNGE la conversione: senza, la copertura resta sotto costo (misurato).
@@ -108,39 +114,41 @@ def calcola(prezzo_cents: Any, notti: Any, commissione_cents: Any, *,
         per_psp = bps * addebito // 10000
         return max(gateway_minimo_cents, per_stripe, per_psp)
 
-    # anticipo online = commissione + fee + copertura carta (tutto nostro). Il gateway dipende
-    # dall'anticipo: e' un PUNTO FISSO (anticipo = comm + fee + _gw(anticipo)). Iterando converge
-    # in pochi passi (l'incremento cala di ~3,25% a passo); iterare invece di fare 2 sole passate
-    # rende il gateway ESATTO a QUALSIASI grandezza -> niente sotto-copertura di Stripe nemmeno
-    # su prenotazioni enormi (bug provato dal test P0 a 1M: 2 passate lasciavano un buco di ~2€).
-    anticipo = comm + fee + _gw(comm + fee)
+    # anticipo online = commissione + servizio + copertura carta (tutto nostro). Il gateway dipende
+    # dall'anticipo: e' un PUNTO FISSO (anticipo = comm + servizio + _gw(anticipo)). Iterando
+    # converge in pochi passi (l'incremento cala di ~3,25% a passo); iterare invece di fare 2 sole
+    # passate rende il gateway ESATTO a QUALSIASI grandezza -> niente sotto-copertura di Stripe
+    # nemmeno su prenotazioni enormi (bug provato dal test P0 a 1M: 2 passate lasciavano un buco).
+    nostro = comm + servizio
+    anticipo = nostro + _gw(nostro)
     for _ in range(8):
-        nuovo = comm + fee + _gw(anticipo)
+        nuovo = nostro + _gw(anticipo)
         if nuovo == anticipo:
             break
         anticipo = nuovo
-    anticipo = min(anticipo, ospite_totale)                     # mai piu' del totale (prezzi minuscoli)
-    gateway = _gw(anticipo)
-    # su un totale minuscolo comm+fee+gateway potrebbero superare l'anticipo: si comprime prima
-    # il gateway, poi la fee, poi la commissione, entro l'anticipo. L'host non va mai negativo.
-    gateway = min(gateway, max(0, anticipo - comm - fee))
-    if comm + fee + gateway > anticipo:
-        fee = max(0, anticipo - comm - gateway)
-    if comm + fee + gateway > anticipo:
-        comm = max(0, anticipo - fee - gateway)
-
-    saldo = ospite_totale - anticipo
-    host_incassa = prezzo - comm - gateway                      # == saldo (tutto diretto in loco)
-    noi_incassiamo = comm + fee
+    # su un prezzo minuscolo la copertura carta si riduce: mai piu' del prezzo, e mai sotto
+    # commissione + servizio, che insieme non lo superano
+    anticipo = min(anticipo, prezzo)
+    saldo = prezzo - anticipo
 
     return {
-        "ospite_paga_totale_cents": ospite_totale,
+        "ospite_paga_totale_cents": prezzo,
         "anticipo_online_cents": anticipo,
         "saldo_in_loco_cents": saldo,
         "commissione_cents": comm,
-        "fee_cents": fee,
-        "gateway_cents": gateway,
-        "host_incassa_cents": host_incassa,
-        "noi_incassiamo_cents": noi_incassiamo,
+        "fee_cents": servizio,
+        "gateway_cents": anticipo - nostro,
+        "host_incassa_cents": saldo,                            # tutto diretto in loco
+        "noi_incassiamo_cents": nostro,
         "notti": n,
     }
+
+
+def penale_cents(prezzo_cents: Any, notti: Any, giorni_all_arrivo: Any, politica: Any, *,
+                 entro_ripensamento: bool = False) -> int:
+    """La penale di chi cancella un «paga in struttura»: quella della politica dell'host
+    (fase111, la stessa dell'online), ma mai piu' di UNA notte. Con `giorni_all_arrivo` a zero
+    e' la piu' alta possibile: quella che l'ospite legge prima di pagare. Dati non validi -> 0."""
+    trattenuto = calcola_rimborso(prezzo_cents, giorni_all_arrivo, politica=politica,
+                                  entro_ripensamento=entro_ripensamento)["trattenuto_cents"]
+    return min(trattenuto, max(0, _intero(prezzo_cents)) // max(1, _intero(notti, 1)))

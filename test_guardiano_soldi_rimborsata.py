@@ -155,6 +155,48 @@ class TestSoldiSuRimborsata(unittest.TestCase):
         rep = G.scansiona(s, ora=CLOCK)
         self.assertNotIn("escrow_su_rimborsata", rep["anomalie"])
 
+    # --- LA PENALE (voce 316, 25/12): su una prenotazione rimborsata la quota che la garanzia
+    # divisa assegna all'host e' sua, e chi paga (`_trasferisci_sotto_chiave`) la paga ---
+    def _con_garanzia_divisa(self, quota, stato="maturato", pendente="rimborsato"):
+        s = _sistema()
+        _pendente(s.pagamenti_pendenti, "PEN", pendente)
+        _payout(s.payout, "PEN", stato)                    # 5000
+        self.assertTrue(s.garanzia.apri("PEN", 5000, alloggio_id="allog-1", ora_checkin_ts=ORA))
+        self.assertTrue(
+            s.garanzia.chiudi_proporzionale("PEN", quota, motivo="cancellazione:PEN")["ok"])
+        return G.scansiona(s, ora=CLOCK)["anomalie"]
+
+    def test_la_penale_dell_host_non_e_una_perdita(self):
+        for stato in ("maturato", "in_transito", "pagato"):
+            with self.subTest(stato):
+                self.assertNotIn("payout_su_rimborsata", self._con_garanzia_divisa(5000, stato))
+
+    def test_un_bonifico_oltre_la_quota_della_penale_grida(self):
+        for quota in (4999, 0):
+            with self.subTest(quota):
+                self.assertIn("payout_su_rimborsata", self._con_garanzia_divisa(quota))
+
+    def test_se_ha_cancellato_l_host_grida_anche_con_la_garanzia_divisa(self):
+        self.assertIn("payout_su_rimborsata",
+                      self._con_garanzia_divisa(5000, pendente="cancellata_host"))
+
+    def test_una_garanzia_non_divisa_non_copre_il_bonifico(self):
+        """'rilasciato' assegna all'host tutto l'importo: sopra un rimborso e' proprio la perdita."""
+        s = _sistema()
+        _pendente(s.pagamenti_pendenti, "RIL", "rimborsato")
+        _payout(s.payout, "RIL", "maturato")
+        self.assertTrue(s.garanzia.apri("RIL", 5000, alloggio_id="allog-1", ora_checkin_ts=ORA))
+        self.assertTrue(s.garanzia.conferma_ospite("RIL")["ok"])
+        self.assertEqual(s.garanzia.stato("RIL")["host_riceve_cents"], 5000)
+        self.assertIn("payout_su_rimborsata", G.scansiona(s, ora=CLOCK)["anomalie"])
+
+    def test_senza_l_archivio_delle_garanzie_grida(self):
+        s = _sistema()
+        _pendente(s.pagamenti_pendenti, "SG", "rimborsato")
+        _payout(s.payout, "SG", "maturato")
+        s.garanzia = None
+        self.assertIn("payout_su_rimborsata", G.scansiona(s, ora=CLOCK)["anomalie"])
+
     def test_tutto_sano_e_pulito(self):
         s = _sistema()
         _pendente(s.pagamenti_pendenti, "S1", "pagato")

@@ -11,9 +11,10 @@ casuale (migliaia di combinazioni prezzo × notti × commissione × psp) e su OG
 verificano gli invarianti P0. Un solo controesempio = rosso.
 
 NOTA sul "deposito minimo 5€": e' del modello VECCHIO, SUPERATO. Oggi l'anticipo =
-commissione + fee(1,50/notte) + copertura carta; la copertura carta garantisce da sola che non
-si perde mai (fisso 0,55 > 0,25 di Stripe, + 3,25% del caso peggiore extra-UE). Questo test lo
-DIMOSTRA numericamente, cosi' la scelta di modello resta blindata.
+commissione + servizio (in percentuale, lo paga l'host: voce 316) + copertura carta; la copertura
+carta garantisce da sola che non si perde mai (fisso 0,55 > 0,25 di Stripe, + 3,25% del caso
+peggiore extra-UE). Questo test lo DIMOSTRA numericamente, cosi' la scelta di modello resta
+blindata.
 """
 import random
 import unittest
@@ -21,10 +22,13 @@ import unittest
 import fase188_paga_struttura as PS
 
 # soglie del modello (le rileggiamo dal modulo: se cambiano nel codice, il test le segue)
-FEE = PS.FEE_PER_NOTTE_CENTS
+SERVIZIO = PS.SERVIZIO_BPS
 GW_MIN = PS.GATEWAY_MINIMO_CENTS
 GW_FIX = PS.GATEWAY_FISSO_CENTS
 GW_BPS = PS.GATEWAY_BPS
+# sotto i 50 centesimi Stripe rifiuta l'addebito (docs.stripe.com/currencies#minimum-and-maximum-
+# charge-amounts): li' non si incassa e non si paga niente
+MINIMO_STRIPE = 50
 
 
 def _stripe_peggiore(x):
@@ -50,35 +54,39 @@ class TestInvariantiP0(unittest.TestCase):
         # 1) NIENTE NEGATIVI, mai (nessuna voce sotto zero, in nessuno scenario)
         for k, v in r.items():
             self.assertGreaterEqual(v, 0, "NEGATIVO %s %s" % (k, ctx))
-        # 2) TOTALE OSPITE = prezzo + fee ; CONSERVAZIONE anticipo+saldo == totale
-        self.assertEqual(OT, P + F, "totale ospite != prezzo+fee " + ctx)
+        # 2) TOTALE OSPITE = prezzo, uguale all'online ; CONSERVAZIONE anticipo+saldo == totale
+        self.assertEqual(OT, P, "totale ospite != prezzo " + ctx)
         self.assertEqual(A + S, OT, "anticipo+saldo != totale " + ctx)
-        # 3) NIENTE GIRO STORTO: host prende TUTTO dal saldo (== prezzo - comm - gateway)
+        # 3) NIENTE GIRO STORTO: host prende TUTTO dal saldo (== prezzo - comm - servizio - gateway)
         self.assertEqual(H, S, "host_incassa != saldo " + ctx)
-        self.assertEqual(H, P - C - G, "host_incassa != prezzo-comm-gateway " + ctx)
-        # 4) NOI = commissione + fee (il gateway copre Stripe, non e' ricavo)
-        self.assertEqual(N, C + F, "noi != comm+fee " + ctx)
+        self.assertEqual(H, P - C - F - G, "host_incassa != prezzo-comm-servizio-gateway " + ctx)
+        # 4) NOI = commissione + servizio (il gateway copre Stripe, non e' ricavo). Il servizio e'
+        #    la sua percentuale, tagliata solo se la commissione si e' gia' presa quasi tutto
+        self.assertEqual(N, C + F, "noi != comm+servizio " + ctx)
+        self.assertEqual(F, min(P * SERVIZIO // 10000, P - C), "servizio sbagliato " + ctx)
         # 5) la commissione non supera mai il prezzo (clamp)
         self.assertLessEqual(C, P, "commissione > prezzo " + ctx)
         # 6) l'anticipo non supera mai quello che paga l'ospite (prezzi minuscoli)
         self.assertLessEqual(A, OT, "anticipo > totale ospite " + ctx)
-        # 7) P0 SOLDI — NON SI PERDE MAI, in NESSUNO scenario: quello che incassiamo online
-        #    (l'anticipo, tutto nostro) copre SEMPRE il costo Stripe del caso peggiore, quindi
-        #    cio' che ci RESTA e' strettamente positivo. Questo e' l'invariante vero e vale
-        #    ovunque, anche nei prezzi assurdi (fee > prezzo: un host che mette 30 notti a 1€).
-        if A > 0:
+        # 7) P0 SOLDI — NON SI PERDE MAI: quello che incassiamo online (l'anticipo, tutto nostro)
+        #    copre SEMPRE il costo Stripe del caso peggiore, quindi cio' che ci RESTA e'
+        #    strettamente positivo. Vale per ogni addebito che Stripe accetta. L'unico modo di
+        #    stare sotto il minimo e' un soggiorno INTERO che costa meno del minimo.
+        if A >= MINIMO_STRIPE:
             netto_reale = A - _stripe_peggiore(A)
             self.assertGreater(netto_reale, 0, "netto reale <= 0 -> PERDITA " + ctx)
-            # 7b) MARGINE PIENO (guadagno >= commissione+fee) quando l'anticipo NON e' stato
+            # 7b) MARGINE PIENO (guadagno >= commissione+servizio) quando l'anticipo NON e' stato
             #     tosato al tetto, cioe' quando resta un saldo > 0 (ogni annuncio con prezzi
-            #     sensati: commissione 0/8/10% e fee piccola). Li' il gateway e' quello pieno
-            #     `_gw(anticipo)` e supera sempre Stripe. Se invece comm+fee assurdi divorano
-            #     tutto (saldo 0), non c'e' margine pieno ma NON si perde (garantito sopra).
+            #     sensati). Li' il gateway e' quello pieno `_gw(anticipo)` e supera sempre Stripe.
+            #     Se invece comm+servizio assurdi divorano tutto (saldo 0), non c'e' margine pieno
+            #     ma NON si perde (garantito sopra).
             if S > 0:
                 self.assertGreaterEqual(G, _stripe_peggiore(A),
                                         "gateway < Stripe peggiore con saldo>0 " + ctx)
                 guadagno = N + (G - _stripe_peggiore(A))
                 self.assertGreater(guadagno, 0, "guadagno non positivo " + ctx)
+        else:
+            self.assertEqual(A, P, "anticipo sotto il minimo di Stripe con un prezzo piu' alto " + ctx)
         return r
 
     def test_griglia_larga_tutte_le_valute(self):
@@ -110,27 +118,29 @@ class TestInvariantiP0(unittest.TestCase):
             self._p0(P, n, comm, psp=psp)
 
     def test_anticipo_mai_azzerato_su_prenotazione_reale(self):
-        # su QUALSIASI prenotazione reale (prezzo>0, >=1 notte) l'anticipo e' > 0 e >= fee
+        # su QUALSIASI prenotazione reale (prezzo>0, >=1 notte) l'anticipo e' un addebito che Stripe
+        # accetta, anche con la commissione a zero, e il servizio c'e' e non dipende dalle notti
         for P in (100, 300, 2000, 30000, 250000):
             for n in (1, 3, 14):
                 for bps in (0, 800, 1000):
                     r = PS.calcola(P, n, P * bps // 10000)
-                    self.assertGreater(r["anticipo_online_cents"], 0,
-                                       "anticipo AZZERATO su prenotazione reale P=%d n=%d" % (P, n))
-                    self.assertGreaterEqual(r["fee_cents"], FEE,   # almeno una notte di fee
-                                            "fee sotto il minimo P=%d n=%d" % (P, n))
+                    self.assertGreaterEqual(r["anticipo_online_cents"], MINIMO_STRIPE,
+                                            "anticipo che Stripe rifiuta P=%d n=%d" % (P, n))
+                    self.assertEqual(r["fee_cents"], P * SERVIZIO // 10000,
+                                     "servizio sbagliato P=%d n=%d" % (P, n))
+                    self.assertGreater(r["fee_cents"], 0)
 
     def test_una_notte_zero_percento_non_si_perde(self):
         # il caso che preoccupava il fondatore, blindato: 1 notte, host nuovo 0%, carta peggiore
         r = self._p0(2000, 1, 0)
-        self.assertEqual(r["fee_cents"], FEE)
+        self.assertEqual(r["fee_cents"], 60)
         self.assertGreater(r["noi_incassiamo_cents"], 0)
 
     def test_soglie_coerenti_col_modello(self):
         # il gateway fisso DEVE superare il fisso di Stripe (0,25) -> margine di sicurezza > 0
         self.assertGreater(GW_FIX, 25, "il gateway fisso non copre il fisso Stripe: PERDITA possibile")
         self.assertGreaterEqual(GW_BPS, 325, "il gateway %% non copre il caso peggiore extra-UE")
-        self.assertEqual(FEE, 150, "la fee 1,50/notte e' cambiata: aggiornare i testi pubblici")
+        self.assertEqual(SERVIZIO, 300, "il servizio e' cambiato: aggiornare contratto e testi")
 
 
 if __name__ == "__main__":

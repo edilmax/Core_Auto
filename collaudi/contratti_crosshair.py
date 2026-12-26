@@ -165,8 +165,9 @@ def contratto_preventivo_online(notte: int, comm_bps: int, psp_bps: int, fisso: 
 def contratto_paga_in_struttura(prezzo: int, notti: int, comm: int, psp_bps: int,
                                 estera: bool) -> Dict[str, int]:
     """fase188 (paga in struttura, con la tariffa tecnica e la copertura della carta):
-    anticipo + saldo = totale dell'ospite; l'anticipo e' esattamente commissione + sovrapprezzo +
-    copertura carta; l'host incassa il saldo e non va mai sotto zero; quando l'anticipo non e'
+    l'ospite spende il prezzo, quanto online (voce 316); anticipo + saldo = totale dell'ospite;
+    l'anticipo e' esattamente commissione + servizio dell'host + copertura carta; l'host incassa il
+    saldo e non va mai sotto zero; quando l'anticipo non e'
     stato tagliato al totale, la copertura carta non sta sotto il costo Stripe peggiore ne' sotto
     la tariffa tecnica."""
     assert 0 <= prezzo <= TETTO_MILIONE_CENTS
@@ -175,6 +176,7 @@ def contratto_paga_in_struttura(prezzo: int, notti: int, comm: int, psp_bps: int
     assert 0 <= psp_bps <= 1000
     r = calcola(prezzo, notti, comm, psp_bps=psp_bps, valuta_estera=estera)
     anticipo, gateway = r["anticipo_online_cents"], r["gateway_cents"]
+    assert r["ospite_paga_totale_cents"] == prezzo
     assert anticipo + r["saldo_in_loco_cents"] == r["ospite_paga_totale_cents"]
     assert r["commissione_cents"] + r["fee_cents"] + gateway == anticipo
     assert r["host_incassa_cents"] == r["saldo_in_loco_cents"]

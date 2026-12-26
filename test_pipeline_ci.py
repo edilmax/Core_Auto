@@ -104,6 +104,7 @@ COMANDI_CHE_DEVONO_BLOCCARE = {
     "full-suite": "unittest discover",
     "copertura": "--fail-under=",
     "mutazione": "collaudi/mutazione_prodotto.py",
+    "giudice-diff": "collaudi/mutazione_prodotto.py --diff",
     "qualita": "bandit -r .",
     "accessibilita": "collaudi/a11y_static.js",
     "atheris": "collaudi/fuzz_soldi.py",
@@ -2467,8 +2468,8 @@ class TestNeedsDelGateCompleto(unittest.TestCase):
         potrebbero passare a vuoto. Questa lista scritta a mano lo impedisce."""
         self.assertEqual(sorted(self.bloccanti),
                          ["accessibilita", "atheris", "browser", "caselle", "copertura",
-                          "full-suite", "full-suite-311", "hypothesis-soldi", "immagine",
-                          "money-smoke", "mutazione", "qualita", "w3c", "zap-copia"],
+                          "full-suite", "full-suite-311", "giudice-diff", "hypothesis-soldi",
+                          "immagine", "money-smoke", "mutazione", "qualita", "w3c", "zap-copia"],
                          "se hai aggiunto un job BLOCCANTE devi aggiornare questa "
                          "lista di proposito, dopo esserti accertato che sia anche "
                          "nei needs del gate: e' il punto in cui la decisione si "
@@ -20144,14 +20145,124 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
         passi = job.get("steps") or []
         comandi = "\n".join(str(p.get("run", "")) for p in passi)
         self.assertIn("python collaudi/scheda.py --cricchetto HEAD^1 --riesegui", comandi)
-        self.assertRegex(comandi,
-                         r"python collaudi/mutazione_prodotto\.py --diff HEAD\^1 --tetto \d+")
+        self.assertNotIn("mutazione_prodotto.py", comandi,
+                         "il Giudice sulle righe cambiate gira anche qui, in fila: il 25/12 (PR "
+                         "#444) 77 guasti hanno superato le 5 ore del job, senza un verdetto")
+        self._la_base_del_confronto_esiste(passi)
+
+        giudice = doc["jobs"].get("giudice-diff")
+        self.assertIsNotNone(giudice, "manca il job `giudice-diff`: le righe cambiate non le "
+                                      "giudica nessuno")
+        self.assertIn("giudice-diff", doc["jobs"][GATE]["needs"],
+                      "il Giudice sulle righe cambiate gira ma il gate non lo aspetta")
+        self.assertNotIn("continue-on-error", giudice)
+        strategia = giudice.get("strategy") or {}
+        self.assertIs(False, strategia.get("fail-fast"),
+                      "con fail-fast un pezzo rosso annulla gli altri: si perdono i loro esiti")
+        numeri = (strategia.get("matrix") or {}).get("pezzo")
+        self.assertTrue(numeri, "nessuna matrice di pezzi")
+        # fra apici: lo pretende `test_parita_ambiente` per ogni matrice di ci.yml
+        self.assertEqual([str(k) for k in range(len(numeri))], numeri,
+                         "i pezzi devono essere '0'..'N-1', fra apici")
+        passi = giudice.get("steps") or []
+        comandi = "\n".join(str(p.get("run", "")) for p in passi)
+        m = re.search(r"python collaudi/mutazione_prodotto\.py --diff HEAD\^1 --tetto \d+ "
+                      r"--pezzo \$\{\{ *matrix\.pezzo *\}\} --di (\d+)", comandi)
+        self.assertTrue(m, "il Giudice non riceve il suo pezzo: %s" % comandi)
+        self.assertEqual(len(numeri), int(m.group(1)),
+                         "la matrice ha %d pezzi ma il comando ne dichiara %s: una parte dei "
+                         "guasti non la proverebbe nessuno" % (len(numeri), m.group(1)))
+        self._la_base_del_confronto_esiste(passi)
+
+    def _la_base_del_confronto_esiste(self, passi):
         checkout = [p for p in passi if str(p.get("uses", "")).startswith("actions/checkout")]
         self.assertTrue(checkout, "il job non prende il codice")
         profondita = (checkout[0].get("with") or {}).get("fetch-depth")
         self.assertTrue(profondita == 0 or (isinstance(profondita, int) and profondita >= 2),
                         "senza almeno due commit HEAD^1 non esiste: niente base, niente "
                         "confronto (fetch-depth = %r)" % (profondita,))
+
+    def _giro_a_pezzi_finto(self, giudice, tetto, pezzo=None):
+        """`giro_sul_diff` VERO su righe VERE di `fase186_guardiano.py` (le prime 350). Finti sono
+        l'esecuzione delle prove e la scrittura del guasto: nessun file viene toccato. Un guasto
+        su cinque sopravvive, scelto dal testo guasto: cosi' si vede se un esito cambia posto."""
+        import zlib
+        modulo = "fase186_guardiano.py"
+        righe = set(range(1, 351))
+        sano = giudice._leggi_intatto(os.path.join(QUI, modulo))
+        dentro = [sano]
+        vecchi = {n: getattr(giudice, n) for n in ("righe_toccate", "esegui", "_riscrivi_intatto",
+                                                   "_apri_traccia", "_chiudi_traccia",
+                                                   "invalida_bytecode")}
+        basi, tempi = dict(giudice._BASI), dict(giudice._TEMPI)
+        try:
+            giudice.righe_toccate = lambda base: {modulo: righe}
+            giudice.esegui = lambda prove, timeout=900: (
+                dentro[0] == sano or zlib.crc32(dentro[0].encode("utf-8")) % 5 == 0, "")
+            giudice._riscrivi_intatto = lambda percorso, testo: dentro.__setitem__(0, testo)
+            giudice._apri_traccia = giudice._chiudi_traccia = lambda *a: None
+            giudice.invalida_bytecode = lambda *a: None
+            extra = {} if pezzo is None else {"pezzo": pezzo}
+            return giudice.giro_sul_diff("finto", tetto=tetto, **extra)
+        finally:
+            for nome, vero in vecchi.items():
+                setattr(giudice, nome, vero)
+            giudice._BASI.clear()
+            giudice._BASI.update(basi)
+            giudice._TEMPI.clear()
+            giudice._TEMPI.update(tempi)
+
+    def test_IL_GIUDICE_A_PEZZI_GIUDICA_GLI_STESSI_PUNTI_DEL_GIRO_INTERO(self):
+        """25/12/2026, PR #444: 77 guasti, 74 con `test_fase83_server` in testa, in fila hanno
+        superato le 5 ore e il job e' stato annullato: nessun verdetto. Ora il giro si divide fra
+        piu' macchine. Quello che NON deve succedere e' che un punto cada fra un pezzo e l'altro,
+        o che il tetto della PR si allarghi di nascosto perche' ogni pezzo ne conta solo i suoi."""
+        import importlib
+        giudice = importlib.import_module("collaudi.mutazione_prodotto")
+        intero, _ = self._giro_a_pezzi_finto(giudice, 10 ** 6)
+        verdetti = {e["verdetto"] for e in intero}
+        self.assertGreaterEqual(len(intero), 10, "premessa: troppo pochi punti per dividerli")
+        self.assertLessEqual({"ucciso", "sopravvissuto"}, verdetti, "premessa: esiti tutti uguali")
+
+        def in_ordine(esiti):
+            return sorted(repr(sorted(e.items())) for e in esiti)
+
+        for di in (1, 3, 7):
+            with self.subTest(di=di):
+                pezzi = [self._giro_a_pezzi_finto(giudice, 10 ** 6, (k, di))[0] for k in range(di)]
+                self.assertEqual(in_ordine(intero), in_ordine([e for p in pezzi for e in p]),
+                                 "i pezzi rimessi insieme non sono il giro intero")
+                quanti = [len(p) for p in pezzi]
+                self.assertLessEqual(max(quanti) - min(quanti), 1, "divisi male: %s" % quanti)
+        # il tetto e' della PR, non del pezzo: 3 punti oltre si vedono, e sono rossi
+        tetto = len(intero) - 3
+        fuori = [self._giro_a_pezzi_finto(giudice, tetto, (k, 7)) for k in range(7)]
+        self.assertEqual(3, sum(r["oltre_il_tetto"] for _, r in fuori),
+                         "coi pezzi il tetto conta un'altra cosa: %s"
+                         % [r["oltre_il_tetto"] for _, r in fuori])
+        self.assertEqual(tetto, sum(len(e) for e, _ in fuori))
+
+    def test_UN_PEZZO_FUORI_ELENCO_O_A_META_NON_PARTE(self):
+        """Un pezzo sbagliato non proverebbe niente e uscirebbe verde: il verde per assenza."""
+        import ast
+        import importlib
+        giudice = importlib.import_module("collaudi.mutazione_prodotto")
+        self.assertEqual((0, 1), giudice.pezzo_richiesto(["x", "--diff", "HEAD^1", "--tetto", "80"]))
+        self.assertEqual((9, 10), giudice.pezzo_richiesto(["x", "--pezzo", "9", "--di", "10"]))
+        for argv in (["--pezzo", "10", "--di", "10"], ["--pezzo", "-1", "--di", "10"],
+                     ["--pezzo", "0", "--di", "0"], ["--pezzo", "0"], ["--di", "10"],
+                     ["--pezzo", "--di", "10"], ["--pezzo", "0", "--di"], ["--pezzo", "", "--di", "9"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as fermo:
+                giudice.pezzo_richiesto(["x"] + argv)
+            self.assertNotIn(fermo.exception.code, (0, None), "si ferma ma esce verde")
+        with io.open(os.path.join(QUI, "collaudi", "mutazione_prodotto.py"), encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        modo = [n for n in albero.body if isinstance(n, ast.If) and "'--diff'" in ast.dump(n.test)]
+        giro = [n for n in ast.walk(modo[0]) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name) and n.func.id == "giro_sul_diff"]
+        self.assertEqual(["pezzo"], [k.arg for k in giro[0].keywords if k.arg == "pezzo"],
+                         "il pezzo chiesto dal comando non arriva al giro: ogni macchina rifarebbe "
+                         "tutto da capo")
 
     def test_IL_DIFF_ESCE_ROSSO_ANCHE_SE_HA_LASCIATO_PUNTI_FUORI(self):
         import ast

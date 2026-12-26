@@ -109,9 +109,9 @@ class TestPagaStrutturaCablaggio(unittest.TestCase):
         ps = q["paga_in_struttura"]
         self.assertTrue(ps.get("accettato"), "annuncio che accetta ma opzione spenta: %s" % ps)
         # ricalcolo INDIPENDENTE (oracolo): fase188 sul totale VERO del preventivo
-        atteso = PS.calcola(q["totale_cents"], q["notti"], q["commissione_cents"])
-        for k in ("ospite_paga_totale_cents", "anticipo_online_cents",
-                  "saldo_in_loco_cents", "fee_cents"):
+        atteso = PS.calcola(q["totale_cents"], q["notti"], q["commissione_cents"],
+                            base_servizio_cents=q["prezzo_guest_cents"])
+        for k in ("ospite_paga_totale_cents", "anticipo_online_cents", "saldo_in_loco_cents"):
             self.assertEqual(ps[k], atteso[k], "%s diverso dal ricalcolo fase188" % k)
 
     def test_annuncio_che_non_accetta_non_mostra_lopzione(self):
@@ -138,14 +138,18 @@ class TestPagaStrutturaCablaggio(unittest.TestCase):
         q = self._quote("casa-si", "2026-09-10", "2026-09-13")   # 3 notti
         ps = q["paga_in_struttura"]
         notti = q["notti"]
-        # l'ospite in struttura paga il totale + fee 1.50/notte
-        self.assertEqual(ps["fee_cents"], 150 * notti)
-        self.assertEqual(ps["ospite_paga_totale_cents"], q["totale_cents"] + 150 * notti)
+        # voce 316: in struttura l'ospite spende quanto online, e il servizio (a carico dell'host)
+        # non gli viene mostrato
+        self.assertEqual(ps["ospite_paga_totale_cents"], q["totale_cents"])
+        self.assertNotIn("fee_cents", ps)
+        # la penale piu' alta possibile si dice PRIMA di pagare: quella della politica dell'host,
+        # mai piu' di una notte (qui su tre notti la politica supera la notte: vale il tetto)
+        self.assertEqual(ps["penale_cents"], q["prezzo_guest_cents"] // notti)
         # conservazione: anticipo online + saldo in loco == totale ospite
         self.assertEqual(ps["anticipo_online_cents"] + ps["saldo_in_loco_cents"],
                          ps["ospite_paga_totale_cents"])
         # mai negativi
-        for k in ("anticipo_online_cents", "saldo_in_loco_cents", "fee_cents"):
+        for k in ("anticipo_online_cents", "saldo_in_loco_cents", "penale_cents"):
             self.assertGreaterEqual(ps[k], 0)
 
 

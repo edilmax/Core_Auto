@@ -881,9 +881,11 @@ def corpo_pagamento_confermato_html(titolo: str, voucher_url: str, importo_cents
 
 
 def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,
-                             credito_cents: int = 0, lingua: Any = "en") -> str:
+                             credito_cents: int = 0, lingua: Any = "en",
+                             penale_testo: str = "") -> str:
     """Email di conferma CANCELLAZIONE con l'importo del rimborso nero su bianco.
-    LOCALIZZATA."""
+    LOCALIZZATA. `penale_testo` (paga in struttura): la frase della penale addebitata, gia' nella
+    lingua dell'ospite, la stessa che legge nella pagina del voucher."""
     e = _html.escape
     lg = _lingua(lingua)
     if rimborso_cents > 0:
@@ -895,8 +897,9 @@ def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,
                 "color:#8a5200\">%s</p>" % T("c_no_rimborso", lg))
     credito = ("<p>%s</p>" % (T("c_credito", lg) % e(_soldi(credito_cents, valuta)))
                ) if credito_cents > 0 else ""
+    penale = "<p><strong>%s</strong></p>" % e(penale_testo) if penale_testo else ""
     return _wrap("#0f4c3a", T("c_titolo", lg),
-                 "<p>%s</p>" % (T("c_liberata", lg) % e(titolo)), riga, credito,
+                 "<p>%s</p>" % (T("c_liberata", lg) % e(titolo)), riga, penale, credito,
                  _nota(T("c_arrivederci", lg)))
 
 

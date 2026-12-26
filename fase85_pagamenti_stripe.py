@@ -864,7 +864,7 @@ class ProviderStripe:
 
     def crea_sessione_anticipo(self, dati: Dict[str, Any]) -> Optional[Dict[str, str]]:
         """PAGA IN STRUTTURA: Checkout Session che addebita SUBITO solo l'ANTICIPO
-        (commissione + fee + copertura carta = tutto NOSTRO, fase188) E salva la carta per la
+        (commissione + servizio + copertura carta = tutto NOSTRO, fase188) E salva la carta per la
         penale no-show/tardiva (FASE 3). La carta va dall'ospite a Stripe, MAI da noi (hosted).
         Il SALDO **non** si incassa qui: lo paga l'ospite all'host DI PERSONA -> nessun escrow,
         nessun payout, nessun auto-rilascio. Il webhook riconosce la prenotazione dai metadata

@@ -234,7 +234,9 @@ def riconcilia(fc: Any, chiave: str, *, giorni: int = 30, fetch: Any = None,
     entrati = dict(secondi_cents)
     for val, c in resi_cents.items():
         entrati[val] = entrati.get(val, 0) + c
-    confronti = {"incassi": _tot("charge", ["incasso"], entrati),
+    # voce 316 (25/12): la penale di un «paga in struttura» e' un addebito senza pagina di
+    # pagamento: non sta fra le sessioni, ma nei totali si'
+    confronti = {"incassi": _tot("charge", ["incasso", "penale_struttura"], entrati),
                  "rimborsi": _tot("refund", ["rimborso"], secondi_cents),
                  "transfer": _tot("transfer", ["payout_host"]),
                  # (f) 13/12: un bonifico stornato torna nel saldo con la sua categoria
