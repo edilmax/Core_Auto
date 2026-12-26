@@ -196,13 +196,15 @@ class TestLeGuardieDelGiro2(unittest.TestCase):
         self.assertEqual([0, 0], [c["unita_totali"] for c in chiuse], "PREMESSA: notti chiuse")
         guasto = sqlite3.OperationalError("database is locked")
         with mock.patch.object(inv, "feed_giorni", side_effect=guasto), \
-                self.assertLogs("core_auto.ical_sync", level="ERROR"):
+                self.assertLogs("core_auto.ical_sync", level="WARNING") as reg:
             logging.getLogger("core_auto.ical_sync").error("riga di prova")
             r = sincronizza(inv, "casa", self.ICS_VUOTO, feed_id="airbnb")
+        self.assertEqual([guasto], [x.exc_info[1] for x in reg.records if x.exc_info],
+                         "il registro non dice perche' le notti di prima non si leggono")
         self.assertEqual(chiuse, [inv.stato_giorno("casa", g)
                                   for g in ("2026-07-01", "2026-07-02")],
                          "notti vendute altrove di nuovo in vendita")
-        self.assertEqual(0, r["riaperte"])
+        self.assertEqual((0, False), (r["riaperte"], r["eco_ignorata"]), "%r" % (r,))
         self.assertTrue(r["anomalia"], "nessuno sa che questo giro non ha guardato")
 
     def test_se_feed_applica_esplode_si_blocca_lo_stesso_e_resta_la_traccia(self):

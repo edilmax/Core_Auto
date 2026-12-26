@@ -3365,7 +3365,9 @@ class RouterHTTP:
         annuncio (un finto messaggio non deve togliere al pubblico la foto di un annuncio). Un
         file citato come prova in PIU' prenotazioni non si assegna a nessuna: diventa privato per
         tutti (riga «prova:» senza riferimento, nessuno riceve la firma) e lo dice un ERROR, cosi'
-        lo decide una persona. Idempotente; un errore lascia tutto com'era, con un ERROR."""
+        lo decide una persona. Idempotente. Voce 369 (26/12): una chat o una foto che non si
+        legge si salta con un ERROR e si riguarda al riavvio dopo; le altre si registrano. LIMITE:
+        una foto citata anche in una chat illeggibile va all'altra e non risulta contesa."""
         msg = getattr(self._sys, "messaggistica", None)
         cat = getattr(self._sys, "catalogo", None)
         if msg is None or not hasattr(cat, "proprietario_upload"):
@@ -3374,7 +3376,14 @@ class RouterHTTP:
             citate: Dict[str, set] = {}
             for conv in msg.prenotazioni_con_ultimo_messaggio(limit=5000):
                 rif = str(conv.get("prenotazione_id") or "")
-                for m in msg.thread(rif, "ospite") if rif else []:
+                try:
+                    messaggi = msg.thread(rif, "ospite") if rif else []
+                except Exception:
+                    logger.error("PROVE FOTO STORICHE | RIF: %s | codice: chat_illeggibile | "
+                                 "messaggio: le sue foto restano pubbliche fino al prossimo "
+                                 "riavvio", _rif_per_registro(rif), exc_info=True)
+                    continue
+                for m in messaggi:
                     testo = str(m.get("testo") or "")
                     if m.get("mittente") != "ospite" or not testo.startswith(_PREFISSO_PROVA):
                         continue
@@ -3385,14 +3394,19 @@ class RouterHTTP:
             negli_annunci = {n.lower() for n in cat.nomi_uploads()}
             fatte = 0
             for nome, rifs in sorted(citate.items()):
-                if nome in negli_annunci or cat.proprietario_upload(nome) is not None:
-                    continue
-                if len(rifs) > 1:
-                    logger.error("PROVA FOTO CONTESA | %s citata come prova in %d prenotazioni: "
-                                 "resa privata per tutti, da assegnare a mano", nome, len(rifs))
-                cat.registra_upload(nome, _PROPRIETARIO_PROVA
-                                    + (next(iter(rifs)) if len(rifs) == 1 else ""))
-                fatte += 1
+                try:
+                    if nome in negli_annunci or cat.proprietario_upload(nome) is not None:
+                        continue
+                    if len(rifs) > 1:
+                        logger.error("PROVA FOTO CONTESA | %s citata come prova in %d prenotazioni: "
+                                     "resa privata per tutti, da assegnare a mano", nome, len(rifs))
+                    cat.registra_upload(nome, _PROPRIETARIO_PROVA
+                                        + (next(iter(rifs)) if len(rifs) == 1 else ""))
+                    fatte += 1
+                except Exception:
+                    logger.error("PROVE FOTO STORICHE | FOTO: %s | codice: non_registrata | "
+                                 "messaggio: resta pubblica fino al prossimo riavvio", nome,
+                                 exc_info=True)
             if fatte:
                 logger.warning("PROVE FOTO STORICHE rese private: %d", fatte)
             return fatte

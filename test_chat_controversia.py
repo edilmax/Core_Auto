@@ -75,7 +75,7 @@ class TestChatControversia(unittest.TestCase):
                                side_effect=lambda: sqlite3.connect(":memory:")):
             s, a = self.g("GET", "/api/admin/messaggi", h={"X-Admin-Key": "ak"},
                           q={"riferimento": self.rif})
-        self.assertEqual(503, s, "chat illeggibile mostrata come chat vuota: %r" % (a,))
+        self.assertEqual((503, True), (s, a.get("riprova")), "chat illeggibile mostrata come chat vuota: %r" % (a,))
     def test_prova_invalida(self):
         s,_=self.g("POST","/api/voucher/prova",{"voucher_token":self.v,"image_base64":"non-base64!!"})
         self.assertEqual(s,422)

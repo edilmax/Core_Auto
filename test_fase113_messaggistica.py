@@ -1,4 +1,5 @@
 """Test Fase 113 - Messaggistica host-guest. SQLite :memory:."""
+import sqlite3
 import unittest
 
 from fase113_messaggistica import Messaggistica, crea_messaggistica, maschera_pii
@@ -86,6 +87,14 @@ class TestMessaggistica(unittest.TestCase):
         m = msg()
         self.assertFalse(m.invia("", "H", "G", "H", "x"))
         self.assertEqual(m.thread("", "H"), [])
+
+    def test_una_chat_ILLEGGIBILE_solleva_e_il_registro_dice_perche(self):
+        """Voce 351 (26/12): dava [], cioe' «nessuno ha scritto», e l'arbitro decideva senza prove."""
+        m = crea_messaggistica(":memory:")                  # schema mai creato: la lettura fallisce
+        with self.assertLogs("core_auto.messaggistica", level="WARNING") as reg:
+            with self.assertRaises(sqlite3.OperationalError) as visto:
+                m.thread("p1", "H")
+        self.assertEqual([visto.exception], [r.exc_info[1] for r in reg.records if r.exc_info])
 
 
 if __name__ == "__main__":

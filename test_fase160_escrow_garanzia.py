@@ -667,6 +667,12 @@ class TestSeNonSiMettonoDAccordoSubentriamoNoi(unittest.TestCase):
         self.assertEqual([], self.g.auto_rilascia(ora_ts=self.dopo, dettagli=True))
         self.assertEqual("contestato", self.g.stato("R1")["stato"])
 
+    def test_UN_MESSAGGIO_NEL_SECONDO_ESATTO_DELL_ARRIVO_conta_uno_prima_no(self):
+        for prima, atteso in ((1, []), (0, ["R1"])):
+            self._scrive("ospite", self.CHECKIN - prima, "la porta non si apre")
+            self._scrive("demo", self.CHECKIN - prima, "arrivo")
+            self.assertEqual(atteso, self._subentro(), "%d secondi prima dell'arrivo" % prima)
+
     def test_SOLO_L_OSPITE_SCRIVE_il_rilascio_automatico_va_come_sempre(self):
         self._scrive("ospite", self.CHECKIN + 3600, "che ore fa colazione?")
         self.assertEqual([], self._subentro())

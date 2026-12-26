@@ -5970,8 +5970,10 @@ class TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic(_OraVeraPerIlPreventivo, _Ba
         self.assertEqual((200, "rimborsato", 0, None),
                          (s, dopo["pendente"], dopo["host_riceve"] or 0, dopo["bonifico"]),
                          "l'admin ripreme e finisce: %r" % (c,))
-        self.assertEqual([json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"])
-                          ["totale_cents"]], dopo["rimborsi"], "tutto all'ospite, una riga sola")
+        corpo = json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"])
+        self.assertEqual([corpo["totale_cents"]], dopo["rimborsi"], "tutto all'ospite, una riga sola")
+        self.assertEqual({"annullata": True} if clic_prima else None, corpo.get("cancellazione_decisa"),
+                         "chi legge la prenotazione vede che la decisione dell'ospite non vale piu'")
 
     def test_351_pannello_morto_col_clic_vecchio_l_ospite_non_decide(self):
         self._pannello_morto_poi_clic_dell_ospite(True, self.r, "_payout_trattieni")
@@ -6052,9 +6054,10 @@ class TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic(_OraVeraPerIlPreventivo, _Ba
 
     def test_351_se_decide_una_persona_il_giro_non_grida_ogni_ora(self):
         for errore in ("controversia_aperta", "escrow_gia_liquidato"):
-            with self.subTest(errore=errore):
-                n, righe = self._finisci_con([(409, {"errore": errore})])
-                self.assertEqual((0, ["WARNING"]), (n, [x[0] for x in righe]))
+            for campo in ("errore", "motivo"):           # il server usa l'uno o l'altro nome
+                with self.subTest(errore=errore, campo=campo):
+                    n, righe = self._finisci_con([(409, {campo: errore})])
+                    self.assertEqual((0, ["WARNING"]), (n, [x[0] for x in righe]))
 
     def test_351_senza_archivi_il_giro_non_esplode(self):
         r = RouterHTTP.__new__(RouterHTTP)
@@ -6626,6 +6629,10 @@ class TestUnaContestazioneDiCartaFermaIlBonifico(_BancoDeiSoldiDelServer):
                          "pagato un bonifico che la banca sta contestando (o fermato l'altro)")
         self.assertTrue(self.errori_con(righe, "BONIFICO FERMATO", rif, "contestazione_in_arrivo"),
                         "%r" % (righe,))
+        _deve(self.sis.eventi_stripe.contestazioni_da_gestire(), "PREMESSA: l'avviso e' in attesa")
+        for pi in ("", None):        # senza numero di pagamento l'avviso di un altro non c'entra
+            self.assertEqual("", self.r._contestazione_in_arrivo(
+                {"corpo_json": json.dumps({"stripe_pi": pi, "blocco_pi": pi})}), "%r" % (pi,))
         with self.ascolta() as righe:                    # Stripe rimanda lo stesso avviso
             s, c = self.contestazione("pi_arrivo", dp="dp_arrivo")
         self.assertEqual((200, "trattenuto"), (s, self.sis.payout.stato_di(rif)), c)
@@ -6982,6 +6989,26 @@ class TestUnaControversiaApertaFermaISoldi(_BancoDeiSoldiDelServer):
                     continue
                 self.assertEqual(([10000], prima["quota"] // 2), (dopo["rimborsi"], dopo["quota"]),
                                  "l'host ha perso la sua parte della penale: %s %r" % (s, c))
+
+    def test_351_a_rimborso_pieno_la_garanzia_che_non_si_chiude_non_ferma_l_ospite(self):
+        """L'altro verso: all'host non spetta niente, quindi non c'e' una penale da salvare. L'ospite
+        riavra' tutto adesso, e la garanzia rimasta aperta si grida nel registro."""
+        b = self._pagata("casa-piena", 20, "pi_piena")
+        rif = b["riferimento"]
+        with mock.patch.object(self.sis.garanzia, "annulla", side_effect=
+                               sqlite3.OperationalError("database is locked")) as rotta, \
+                self.assertLogs("core_auto.server", "ERROR") as reg:
+            s, c = self._cancella_ospite(b)
+        _deve(rotta.called, "il guasto finto non e' scattato: prova vuota")
+        dopo = self._fotografia(rif)
+        self.assertEqual((200, [20000], []), (s, dopo["rimborsi"], dopo["bonificati"]), "%r" % (c,))
+        self.assertIn("CASSAFORTE NON CHIUSA", "\n".join(reg.output))
+        # la garanzia e' rimasta aperta: passata la finestra il giro orario la trova, e non paga
+        _deve(dopo["garanzia"] == "in_garanzia", "PREMESSA: la garanzia e' rimasta aperta", dopo)
+        self.r._sblocca_garanzie_scadute(ora_ts=int(time.time()) + 60 * 86400)
+        dopo = self._fotografia(rif)
+        self.assertEqual(("annullato", []), (dopo["garanzia"], dopo["bonificati"]),
+                         "ospite rimborsato per intero e bonifico all'host partito lo stesso")
 
     def test_F1_con_la_controversia_aperta_l_host_NON_cancella(self):
         b = self._pagata("casa-f1b", 2, "pi_f1b")
@@ -9251,6 +9278,21 @@ class TestM1IncassatoMaNonRegistratoSiDiceColSuoNome(_BancoDelBonificoLegato):
         self.assertEqual([], self.la_riga(righe),
                          "«NON REGISTRATO» detto di un incasso che il libro ha scritto")
 
+    def test_351_col_registro_dei_bonifici_illeggibile_si_risponde_no_e_si_dice_perche(self):
+        """Non sapere se il bonifico e' maturato non e' «gestito»: Stripe deve ritentare, e la riga
+        porta l'eccezione, senza la quale non si sa che cosa si e' rotto."""
+        rif = self.pagata("casa-m1h", "pi_m1h", bloccata=True)["riferimento"]
+        self.assertEqual("incassato", self.r._incassa_blocco(rif, "pi_m1h"))
+        rec = self.sis.pagamenti_pendenti.info(rif)
+        _deve(self.r._riasserisci_incasso(rec, rif) is True, "PREMESSA: a registro sano e' fatto")
+        with mock.patch.object(self.sis.payout, "stato_di",
+                               side_effect=sqlite3.OperationalError("database is locked")), \
+                self.ascolta() as righe:
+            fatto = self.r._riasserisci_incasso(rec, rif)
+        self.assertIs(False, fatto)
+        self.assertTrue(self.errori_con(righe, "bonifico_illeggibile", rif,
+                                        "|exc_info:OperationalError"), "%r" % (righe,))
+
 
 class TestM1bcdLeAltreStradeDellIncassoNonRegistrato(_BancoDelBonificoLegato):
     """M1-b, M1-c, M1-d (revisione indipendente del pezzo 7, «autorizzato M1-b/c/d» del
@@ -10212,8 +10254,9 @@ class TestIlPagamentoAMano(_BancoDeiBonifici):
         with guasto, self.assertLogs("core_auto.server", "ERROR") as log:
             codice, risposta = self._lo_pago_io_a_mano(rif)
         self.assertEqual((503, "registro_illeggibile"), (codice, risposta.get("errore")), risposta)
-        self.assertTrue(any("BONIFICO A MANO NON PRESO IN CARICO" in r and rif in r
-                            for r in log.output), log.output)
+        self.assertEqual([sqlite3.OperationalError],
+                         [r.exc_info[0] for r in log.records if r.exc_info and rif in r.getMessage()
+                          and "BONIFICO A MANO NON PRESO IN CARICO" in r.getMessage()], log.output)
         self.assertEqual("maturato", self.sis.payout.stato_di(rif))
         codice, risposta = self._lo_pago_io_a_mano(rif)
         self.assertEqual(200, codice, "PREMESSA: ad archivio sano si prende in carico %r" % risposta)
@@ -10221,8 +10264,9 @@ class TestIlPagamentoAMano(_BancoDeiBonifici):
             codice, risposta = self.g("POST", "/api/admin/payout/bonifico_fatto",
                                       {"riferimento": rif}, {"X-Admin-Key": "ak"})
         self.assertEqual((503, "registro_illeggibile"), (codice, risposta.get("errore")), risposta)
-        self.assertTrue(any("BONIFICO FATTO NON CHIUSO" in r and rif in r for r in log.output),
-                        log.output)
+        self.assertEqual([sqlite3.OperationalError],
+                         [r.exc_info[0] for r in log.records if r.exc_info and rif in r.getMessage()
+                          and "BONIFICO FATTO NON CHIUSO" in r.getMessage()], log.output)
         self.assertEqual("in_transito", self.sis.payout.stato_di(rif))
 
     def test_R1_il_lo_pago_io_a_mano_rilegge_Stripe_e_si_ferma_se_non_e_sicuro(self):
@@ -10887,6 +10931,172 @@ class TestB1c3_IlBonificoAManoNonConfermatoSiSaEntroPocheOre(_BancoDeiBonifici):
         self.assertEqual(chiamate.count("_a_mano_non_confermati_orari"), 2,
                          "il controllo dei bonifici a mano deve girare in OGNI ora: nel passo "
                          "orario E nell'ora del giro quotidiano (caccia agli errori, 11/12)")
+
+
+class TestOgniAllarmeDentroUnExceptDiceLaCausa(unittest.TestCase):
+    """Regola ferrea 9: un allarme scritto dentro un `except` porta l'eccezione (`exc_info=True`),
+    o chi lo legge sa che si e' rotto qualcosa e non che cosa. Vale per tutto il file, anche per i
+    rami che nessuna prova fa scattare. Il Giudice della PR #446 ne ha trovati di scoperti.
+    Cosa NON guarda: gli altri file, `logger.log`, un allarme scritto dentro una funzione chiamata
+    dall'`except`, e se l'allarme scatta davvero."""
+
+    # qui la causa e' gia' scritta: `_leggi_corpo` ha detto tipo e punto, o e' una data illeggibile
+    GIA_DETTA = ("corpo_illeggibile", "corpo illeggibile", "check-out illeggibile")
+    ESENTI = 15             # contati sul file: uno in piu' con quelle parole si guarda, non passa da se'
+
+    def _allarmi(self, sorgente):
+        """{(riga, colonna): (messaggio, porta la causa?)} degli allarmi negli `except`."""
+        import ast
+        trovati = {}
+        for gestore in ast.walk(ast.parse(sorgente)):
+            if not isinstance(gestore, ast.ExceptHandler):
+                continue
+            for n in ast.walk(gestore):
+                if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        and n.func.attr in ("critical", "error", "warning")
+                        and (getattr(n.func.value, "id", "") == "logger" or "getLogger"
+                             == getattr(getattr(n.func.value, "func", None), "attr", ""))):
+                    testo = "".join(c.value for c in ast.walk(n.args[0])
+                                    if isinstance(c, ast.Constant) and isinstance(c.value, str))
+                    trovati[n.lineno, n.col_offset] = (testo, any(
+                        k.arg == "exc_info" and getattr(k.value, "value", None) is True
+                        for k in n.keywords))
+        return trovati
+
+    def _senza_causa(self, sorgente, esenti=False):
+        return ["riga %d: %s" % (dove[0], testo[:80])
+                for dove, (testo, causa) in sorted(self._allarmi(sorgente).items())
+                if not causa and any(p in testo for p in self.GIA_DETTA) == esenti]
+
+    def test_nel_server_nessun_allarme_resta_senza_la_causa(self):
+        with open(fase83_server.__file__, encoding="utf-8") as f:
+            sorgente = f.read()
+        messaggi = " ".join(testo for testo, _ in self._allarmi(sorgente).values())
+        _deve("BONIFICO A MANO NON PRESO IN CARICO" in messaggi, "PREMESSA: gli allarmi si leggono")
+        self.assertEqual([], self._senza_causa(sorgente))
+        esenti = self._senza_causa(sorgente, esenti=True)
+        self.assertEqual(self.ESENTI, len(esenti), "un allarme esente in piu' o in meno: la causa e' "
+                         "gia' scritta prima?\n" + "\n".join(esenti))
+
+    def test_la_guardia_vede_la_causa_spenta_e_quella_dimenticata_e_tace_se_c_e(self):
+        def prova(riga, **come):
+            return len(self._senza_causa("try:\n    x()\nexcept Exception:\n    " + riga, **come))
+        self.assertEqual(1, prova("logger.error('rotto %s', a, exc_info=False)"))
+        self.assertEqual(1, prova("logger.warning('rotto')"))
+        self.assertEqual(1, prova("logger.critical('rotto')"))
+        self.assertEqual(2, prova("logger.error('uno'); logger.error('due')"))
+        self.assertEqual((0, 1), (prova("logger.error('corpo_illeggibile')"),
+                                  prova("logger.error('corpo_illeggibile')", esenti=True)))
+        self.assertEqual(1, prova("logging.getLogger('x').error('rotto', exc_info=False)"))
+        self.assertEqual(0, prova("logger.error('rotto', exc_info=True)"))
+        self.assertEqual(0, prova("logger.info('non e un allarme')"))
+
+
+class TestUnaRispostaSolaAQuestaPrenotazioneEPagata(unittest.TestCase):
+    """`_pagamento_di` (voci 344 e 348): da qui escono il PIN e «in arrivo» per l'host, il pulsante
+    Rimborsa dell'admin, il guadagno e il file. Un caso per ogni ramo."""
+
+    CHIAVE = "k" * 40
+    RIF = CHIAVE[:24]
+
+    def _router(self, rec, link="https://pay/x", archivio=True):
+        chiesti = []
+
+        def info(rif):
+            chiesti.append(rif)
+            if isinstance(rec, Exception):
+                raise rec
+            return rec
+        r = RouterHTTP.__new__(RouterHTTP)
+        r._sys = types.SimpleNamespace(
+            pagamenti_pendenti=types.SimpleNamespace(info=info) if archivio else None,
+            concierge=types.SimpleNamespace(_link=link))
+        return r, chiesti
+
+    def test_ogni_caso_ha_la_sua_risposta(self):
+        nostra = {"idem_key": self.CHIAVE, "origine": "concierge"}
+        ribloccata = {"idem_key": "reblock:RIF1", "origine": "pagamento_tardivo"}
+        pagata = {"stato": "pagato", "idem_key": self.CHIAVE}
+        senza_chiave = {"stato": "in_attesa", "idem_key": None}
+        di_un_altra = {"stato": "pagato", "idem_key": self.RIF + "altra"}
+        for nome, p, rec, link, atteso, chiesto in (
+                ("pagata", nostra, pagata, "x", ("pagato", pagata), self.RIF),
+                ("il record non ha la chiave: vale lo stesso", nostra, senza_chiave, "x",
+                 ("in_attesa", senza_chiave), self.RIF),
+                ("il record e' di un'altra prenotazione", nostra, di_un_altra, "x", ("", None), self.RIF),
+                ("ribloccata: vale il riferimento", ribloccata, pagata, "x", ("pagato", pagata), "RIF1"),
+                ("record senza stato", nostra, {"idem_key": self.CHIAVE}, "x",
+                 ("", {"idem_key": self.CHIAVE}), self.RIF),
+                ("Stripe tace ancora", nostra, None, "x", ("in_attesa", None), self.RIF),
+                ("nostra, gia' rilasciata", dict(nostra, rimborsato=True), None, "x", ("", None), self.RIF),
+                ("arriva da fuori", dict(nostra, origine="ical"), None, "x", ("", None), self.RIF),
+                ("senza Stripe configurato", nostra, None, None, ("", None), self.RIF),
+                ("senza chiave", {"idem_key": None, "origine": "concierge"}, pagata, "x", ("", None), None)):
+            with self.subTest(nome):
+                r, chiesti = self._router(rec, link)
+                self.assertEqual(atteso, r._pagamento_di(p))
+                self.assertEqual([chiesto] if chiesto else [], chiesti)
+                # coi record gia' letti in blocco la risposta e' la stessa, senza altre letture
+                self.assertEqual(atteso, r._pagamento_di(p, {chiesto: rec} if rec else {}))
+                self.assertEqual([chiesto] if chiesto else [], chiesti)
+        self.assertEqual(("", None), self._router(pagata, archivio=False)[0]._pagamento_di(nostra))
+
+    def test_archivio_illeggibile_l_admin_legge_da_verificare_e_il_registro_dice_quale(self):
+        for chiave, rif in ((self.CHIAVE, self.RIF), ("reblock:RIF1", "RIF1")):
+            with self.subTest(chiave=chiave[:8]):
+                guasto = OSError("archivio giu'")
+                r, _ = self._router(guasto)
+                with self.assertLogs("core_auto.server", "ERROR") as reg:
+                    self.assertEqual("da_verificare", r._stato_vero_prenotazione(
+                        {"idem_key": chiave, "origine": "concierge"}))
+                self.assertEqual([guasto], [x.exc_info[1] for x in reg.records if x.exc_info])
+                self.assertIn("riferimento: " + fase83_server._rif_per_registro(rif), reg.output[0])
+
+
+class TestIlGuadagnoNonContaGliHoldFuoriDallaFinestra(unittest.TestCase):
+    """`_soldi_hold_non_pagati` toglie dal guadagno le notti tenute e non pagate, tagliate sulla
+    finestra chiesta: fuori, o con una data che manca, non si chiede niente al calendario."""
+
+    @staticmethod
+    def _giorno(n):
+        return (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+
+    def _notti_tolte(self, da=None, a=None, **altro):
+        r = RouterHTTP.__new__(RouterHTTP)
+        letti, chieste = [], []
+        r._sys = types.SimpleNamespace(
+            pagamenti_pendenti=types.SimpleNamespace(stati_di=lambda slugs: letti.append(slugs) or {}),
+            concierge=types.SimpleNamespace(_link=lambda dati: "https://pay/x"))
+
+        def soldi(slug, ci, co):
+            self.assertEqual("casa", slug, "chiesti i prezzi di un'altra casa")
+            chieste.append((ci, co))
+            return 700
+        r._soldi_del_periodo = soldi
+        p = dict({"idem_key": "k" * 40, "origine": "concierge", "alloggio_id": "casa",
+                  "check_in": self._giorno(10), "check_out": self._giorno(12)}, **altro)
+        tolto = r._soldi_hold_non_pagati([p], ["casa"], da, a)
+        self.assertEqual(700 * len(chieste), tolto, "tolto un importo diverso da quello letto")
+        self.assertEqual([["casa"]], letti, "i pagamenti si leggono una volta, per le sue case")
+        return chieste
+
+    def test_dentro_la_finestra_si_tolgono_solo_le_notti_che_ci_cadono(self):
+        g = self._giorno
+        for da, a, atteso in ((None, None, (g(10), g(12))), ("", "", (g(10), g(12))),
+                              (5, 5, (g(10), g(12))), (g(11), g(30), (g(11), g(12))),
+                              (g(1), g(11), (g(10), g(11)))):
+            with self.subTest(da=da, a=a):
+                self.assertEqual([atteso], self._notti_tolte(da, a))
+
+    def test_fuori_dalla_finestra_o_senza_una_data_non_si_chiede_niente(self):
+        g = self._giorno
+        for nome, da, a, altro in (("finisce il giorno in cui comincia la finestra", g(12), None, {}),
+                                   ("tutta prima", g(20), None, {}), ("tutta dopo", None, g(5), {}),
+                                   ("senza arrivo", None, None, {"check_in": None}),
+                                   ("senza partenza", None, None, {"check_out": None}),
+                                   ("gia' rimborsata", None, None, {"rimborsato": True})):
+            with self.subTest(nome):
+                self.assertEqual([], self._notti_tolte(da, a, **altro))
 
 
 class TestIlGiroDeiBonificiFermiLasciaLaTraccia(unittest.TestCase):

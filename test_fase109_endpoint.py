@@ -83,8 +83,10 @@ class TestInvitoEndpoint(unittest.TestCase):
             with self.subTest(rotta=rotta):
                 with self.assertLogs("core_auto.server", "ERROR") as reg:
                     s, c = r.gestisci(metodo, rotta, {}, corpo and json.dumps(corpo), chi)
-                self.assertEqual((503, "storage_non_disponibile"), (s, c.get("errore")), c)
+                self.assertEqual((503, "storage_non_disponibile", True),
+                                 (s, c.get("errore"), c.get("riprova")), c)
                 self.assertIn("INVITI | codice: archivio_illeggibile", "\n".join(reg.output))
+                self.assertTrue([x for x in reg.records if x.exc_info], "senza la causa: %r" % reg.output)
         with open(percorso, encoding="utf-8") as f:
             self.assertEqual("{rotto", f.read(), "il file rotto e' stato riscritto da capo")
 

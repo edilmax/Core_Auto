@@ -55,6 +55,22 @@ class TestModulo(unittest.TestCase):
         self.assertEqual(self.p.scaduti(), [])                  # pagato -> non piu' scaduto
         self.assertTrue(self.p.rimuovi("R1"))
 
+    def test_stati_di_legge_tutti_i_record_degli_alloggi_chiesti_e_salta_i_nomi_rotti(self):
+        """Voci 344 e 348: da qui il guadagno dell'host sa quali prenotazioni sono pagate. Un nome
+        che non e' una stringa piena si salta: passato al database, ferma tutto il conto."""
+        for rif, casa in (("R1", "casa"), ("R2", "casa"), ("R3", "mare"), ("R4", "altra")):
+            self.assertTrue(self.p.registra(rif, alloggio_id=casa, check_in="2027-01-10",
+                                            check_out="2027-01-12", idem_key="k" + rif,
+                                            scadenza_ts=2000))
+        self.assertIsNotNone(self.p.conferma("R2"))
+        atteso = {"R1": {"stato": "in_attesa", "idem_key": "kR1"},
+                  "R2": {"stato": "pagato", "idem_key": "kR2"},
+                  "R3": {"stato": "in_attesa", "idem_key": "kR3"}}
+        self.assertEqual(atteso, self.p.stati_di(["casa", "mare"]))
+        self.assertEqual(atteso, self.p.stati_di([["altra"], "casa", {"a": 1}, "", None, "mare"]))
+        for niente in (None, [], [""]):
+            self.assertEqual({}, self.p.stati_di(niente))
+
 
 class TestUnaConfermaContesaNonSembraRiuscita(unittest.TestCase):
     """19/11 sera, sharp-edges (Trail of Bits) M1: se la scrittura «pagato» perdeva la gara 8

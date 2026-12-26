@@ -112,13 +112,14 @@ class TestStoreOptOut(unittest.TestCase):
 
     def test_se_la_scrittura_FALLISCE_non_si_dice_disiscritto(self):
         p = self._lista_su_disco()
-        with mock.patch("fase95_outreach_email.os.replace", side_effect=OSError(28, "disco pieno")):
-            try:
-                fatto = StoreOptOut(p).aggiungi("nuovo@x.com")
-            except OSError:
-                fatto = False
+        pieno = OSError(28, "disco pieno")
+        with mock.patch("fase95_outreach_email.os.replace", side_effect=pieno), \
+                self.assertLogs("core_auto.outreach_email", level="ERROR") as reg:
+            fatto = StoreOptOut(p).aggiungi("nuovo@x.com")
         self.assertNotIn("nuovo@x.com", StoreOptOut(p).tutti(), "PREMESSA: non scritto")
         self.assertIs(False, fatto, "indirizzo NON salvato e la risposta e' «fatto»")
+        self.assertEqual([pieno], [r.exc_info[1] for r in reg.records if r.exc_info],
+                         "il registro non dice perche' la disiscrizione non e' salvata")
 
 
 class TestMotoreOutreachDurevole(unittest.TestCase):
@@ -134,6 +135,16 @@ class TestMotoreOutreachDurevole(unittest.TestCase):
         self.assertEqual(motivo, "opt_out")
         os.remove(p)
         os.rmdir(d)
+
+    def test_disiscrizione_NON_SALVATA_vale_subito_e_il_registro_dice_perche(self):
+        store, guasto = StoreOptOutMemoria(), OSError(5, "Input/output error")
+        m = MotoreOutreachDurevole(store, giurisdizioni_permesse=["US"])
+        self.assertIs(True, m.consentito(C_US)[0], "PREMESSA: prima gli si puo' scrivere")
+        with mock.patch.object(store, "aggiungi", side_effect=guasto), \
+                self.assertLogs("core_auto.outreach_email", level="ERROR") as reg:
+            m.opt_out(C_US.email)
+        self.assertEqual((False, "opt_out"), m.consentito(C_US))
+        self.assertEqual([guasto], [r.exc_info[1] for r in reg.records if r.exc_info])
 
     def test_preload_da_store(self):
         store = StoreOptOutMemoria(["info@hotelsun.com"])
