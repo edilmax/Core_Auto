@@ -1240,6 +1240,19 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
         self.assertEqual(self.r._matura_penali_struttura(ora_ts=scade), 1)
         self.assertEqual(self.r._matura_penali_struttura(ora_ts=scade), 0)
 
+    def test_matura_solo_la_garanzia_divisa_per_una_penale(self):
+        """Servono tutte e due: garanzia chiusa E chiusa per una penale. Con una sola il giro
+        renderebbe pagabile all'host un bonifico deciso da altri, o non ancora deciso."""
+        b, _c = self._cancellata()
+        rif, dopo = b["riferimento"], int(time.time()) + (PS.ATTESA_PENALE_GIORNI + 1) * 86400
+        for stato, motivo in (("risolto", "cancellazione:" + rif),
+                              ("bloccato", "penale_struttura:" + rif)):
+            with self.subTest(stato=stato), mock.patch.object(
+                    self.sys.garanzia, "stato", return_value={"stato": stato, "motivo": motivo}):
+                self.assertEqual(self.r._matura_penali_struttura(ora_ts=dopo), 0)
+                self.assertEqual(self.sys.payout.info(rif)["stato"], "in_attesa")
+        self.assertEqual(self.r._matura_penali_struttura(ora_ts=dopo), 1)       # la penale vera si'
+
     def test_il_giro_non_matura_quello_che_l_ospite_online_non_ha_ancora_pagato(self):
         self._pubblica("online", "rigida", 10000)
         s, q = self.g("POST", "/api/concierge/quote", dict(
@@ -1490,6 +1503,48 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
             self._giro(PS.ATTESA_PENALE_GIORNI + 1)
         self.assertEqual(self._righe(rif).count(costo), 1)
         self.assertEqual(letti, ["pi_charge"], "si legge il pagamento della PENALE")
+
+
+class TestIlBuonoInStrutturaLoPaghiamoNoi(_BancoSoldiStruttura):
+    """Voce 334 (misurata il 25/12/2026): in struttura l'anticipo prendeva la commissione PIENA su
+    un prezzo gia' scontato, quindi i 5 euro del buono uscivano dal saldo dell'host. Online no."""
+
+    def _soldi(self, slug, buono):
+        """(preventivo, prenotazione) scegliendo «in struttura», con o senza il buono."""
+        ci, co = self._dates(5)
+        corpo = {"alloggio_id": slug, "check_in": ci, "check_out": co, "party": 2}
+        if buono:
+            corpo["credito_token"] = self.sys.concierge._firma.codifica({
+                "tipo": "credito_fondatore", "email": "cli@ps.it", "citta": "roma",
+                "valuta": "EUR", "credito_cents": 500, "nonce": slug + str(time.time()),
+                "exp": int(time.time()) + 86400})
+        s, q = self.g("POST", "/api/concierge/quote", corpo)
+        self.assertEqual(s, 200, q)
+        self.assertEqual(q["sconto_credito_cents"], 500 if buono else 0)    # la premessa
+        s, b = self.g("POST", "/api/concierge/book", {
+            "quote_token": q["quote_token"], "email": "cli@ps.it", "modo_pagamento": "in_struttura"})
+        self.assertEqual(s, 201, b)
+        self.assertEqual(b["modo_pagamento"], "in_struttura")
+        return q, b
+
+    def test_all_host_non_manca_un_centesimo_e_l_ospite_spende_5_euro_in_meno(self):
+        for bps in (0, 300, 800, 1000):
+            for prezzo in (20000, 30000, 100000):
+                with self.subTest(commissione_bps=bps, prezzo=prezzo):
+                    slug = "b%d-%d" % (bps, prezzo)
+                    self._pubblica(slug, "rigida", prezzo)
+                    self.sys.concierge._commissione_all = lambda n, *a, _b=bps: n * _b // 10000
+                    _q, senza = self._soldi(slug, False)
+                    q, con = self._soldi(slug, True)
+                    self.assertGreaterEqual(con["saldo_in_loco_cents"],
+                                            senza["saldo_in_loco_cents"])
+                    self.assertEqual(con["anticipo_online_cents"] + con["saldo_in_loco_cents"],
+                                     prezzo - 500)
+                    self.assertGreater(con["anticipo_online_cents"], 0)
+                    # quello che si legge nel preventivo e' quello che si addebita
+                    vista = q["paga_in_struttura"]
+                    self.assertEqual((vista["anticipo_online_cents"], vista["saldo_in_loco_cents"]),
+                                     (con["anticipo_online_cents"], con["saldo_in_loco_cents"]))
 
 
 class TestLAnticipoEntraNeiConti(_BancoSoldiStruttura):

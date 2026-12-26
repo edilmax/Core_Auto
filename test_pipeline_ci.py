@@ -20155,11 +20155,14 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
                                       "giudica nessuno")
         self.assertIn("giudice-diff", doc["jobs"][GATE]["needs"],
                       "il Giudice sulle righe cambiate gira ma il gate non lo aspetta")
-        self.assertNotIn("continue-on-error", giudice)
+        self.assertFalse({"if", "continue-on-error"} & set(giudice),
+                         "il Giudice si puo' saltare, o il suo rosso non conta")
         strategia = giudice.get("strategy") or {}
         self.assertIs(False, strategia.get("fail-fast"),
                       "con fail-fast un pezzo rosso annulla gli altri: si perdono i loro esiti")
-        numeri = (strategia.get("matrix") or {}).get("pezzo")
+        self.assertEqual({"pezzo"}, set(strategia.get("matrix") or {}),
+                         "un `exclude` toglie un pezzo, e i suoi guasti non li prova nessuno")
+        numeri = strategia["matrix"]["pezzo"]
         self.assertTrue(numeri, "nessuna matrice di pezzi")
         # fra apici: lo pretende `test_parita_ambiente` per ogni matrice di ci.yml
         self.assertEqual([str(k) for k in range(len(numeri))], numeri,
@@ -20172,6 +20175,11 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
         self.assertEqual(len(numeri), int(m.group(1)),
                          "la matrice ha %d pezzi ma il comando ne dichiara %s: una parte dei "
                          "guasti non la proverebbe nessuno" % (len(numeri), m.group(1)))
+        for p in passi:
+            if "mutazione_prodotto.py" in str(p.get("run", "")):
+                self.assertFalse({"if", "continue-on-error"} & set(p),
+                                 "il passo del Giudice si puo' saltare, o il suo rosso non conta: "
+                                 "il pezzo uscirebbe verde senza aver provato niente")
         self._la_base_del_confronto_esiste(passi)
 
     def _la_base_del_confronto_esiste(self, passi):
@@ -20183,23 +20191,26 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
                         "confronto (fetch-depth = %r)" % (profondita,))
 
     def _giro_a_pezzi_finto(self, giudice, tetto, pezzo=None):
-        """`giro_sul_diff` VERO su righe VERE di `fase186_guardiano.py` (le prime 350). Finti sono
+        """`giro_sul_diff` VERO su righe VERE di DUE moduli (con uno solo, un conto che riparte a
+        ogni file non si vedeva: il tetto valeva per file e non per la PR). Finti sono
         l'esecuzione delle prove e la scrittura del guasto: nessun file viene toccato. Un guasto
         su cinque sopravvive, scelto dal testo guasto: cosi' si vede se un esito cambia posto."""
         import zlib
-        modulo = "fase186_guardiano.py"
-        righe = set(range(1, 351))
-        sano = giudice._leggi_intatto(os.path.join(QUI, modulo))
-        dentro = [sano]
+        righe = {"fase186_guardiano.py": set(range(1, 351)),
+                 "fase156_erasure.py": set(range(1, 351))}
+        sani = {m: giudice._leggi_intatto(os.path.join(QUI, m)) for m in righe}
+        dentro = dict(sani)
         vecchi = {n: getattr(giudice, n) for n in ("righe_toccate", "esegui", "_riscrivi_intatto",
                                                    "_apri_traccia", "_chiudi_traccia",
                                                    "invalida_bytecode")}
         basi, tempi = dict(giudice._BASI), dict(giudice._TEMPI)
         try:
-            giudice.righe_toccate = lambda base: {modulo: righe}
-            giudice.esegui = lambda prove, timeout=900: (
-                dentro[0] == sano or zlib.crc32(dentro[0].encode("utf-8")) % 5 == 0, "")
-            giudice._riscrivi_intatto = lambda percorso, testo: dentro.__setitem__(0, testo)
+            giudice.righe_toccate = lambda base: dict(righe)
+            giudice.esegui = lambda prove, timeout=900: (all(
+                dentro[m] == sani[m] or zlib.crc32(dentro[m].encode("utf-8")) % 5 == 0
+                for m in sani), "")
+            giudice._riscrivi_intatto = lambda percorso, testo: dentro.__setitem__(
+                os.path.basename(percorso), testo)
             giudice._apri_traccia = giudice._chiudi_traccia = lambda *a: None
             giudice.invalida_bytecode = lambda *a: None
             extra = {} if pezzo is None else {"pezzo": pezzo}
@@ -20221,7 +20232,9 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
         giudice = importlib.import_module("collaudi.mutazione_prodotto")
         intero, _ = self._giro_a_pezzi_finto(giudice, 10 ** 6)
         verdetti = {e["verdetto"] for e in intero}
-        self.assertGreaterEqual(len(intero), 10, "premessa: troppo pochi punti per dividerli")
+        for modulo in ("fase186_guardiano.py", "fase156_erasure.py"):
+            self.assertGreaterEqual(sum(e["file"] == modulo for e in intero), 5,
+                                    "premessa: troppo pochi punti in %s per dividerli" % modulo)
         self.assertLessEqual({"ucciso", "sopravvissuto"}, verdetti, "premessa: esiti tutti uguali")
 
         def in_ordine(esiti):
@@ -20241,6 +20254,23 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
                          "coi pezzi il tetto conta un'altra cosa: %s"
                          % [r["oltre_il_tetto"] for _, r in fuori])
         self.assertEqual(tetto, sum(len(e) for e, _ in fuori))
+
+    def test_UN_PEZZO_NON_DICE_CHE_TUTTA_LA_PR_E_SORVEGLIATA(self):
+        """Il registro di un pezzo verde finiva con «Ogni riga cambiata e' sorvegliata», avendone
+        guardate un decimo: chi legge un registro solo crede a tutta la PR."""
+        import ast
+        import importlib
+        giudice = importlib.import_module("collaudi.mutazione_prodotto")
+        intera = giudice.frase_del_verde([{}] * 77, {"degli_altri_pezzi": 0})
+        pezzo = giudice.frase_del_verde([{}] * 8, {"degli_altri_pezzi": 69})
+        self.assertIn("Ogni riga cambiata", intera)
+        self.assertNotIn("Ogni riga cambiata", pezzo)
+        self.assertRegex(pezzo, r"\b8\b.*\b69\b")
+        with io.open(os.path.join(QUI, "collaudi", "mutazione_prodotto.py"), encoding="utf-8") as f:
+            albero = ast.parse(f.read())
+        modo = [n for n in albero.body if isinstance(n, ast.If) and "'--diff'" in ast.dump(n.test)]
+        self.assertIn("frase_del_verde", ast.dump(modo[0]), "il modo --diff scrive un'altra frase")
+        self.assertNotIn("Ogni riga cambiata", ast.dump(modo[0]))
 
     def test_UN_PEZZO_FUORI_ELENCO_O_A_META_NON_PARTE(self):
         """Un pezzo sbagliato non proverebbe niente e uscirebbe verde: il verde per assenza."""

@@ -342,7 +342,7 @@ class TestModuloListaAttesa(_Base):
                        {"email": "ospite@example.com", "citta": "Napoli", "lang": "it"})
         self.assertEqual(st, 201, c)
         self.assertIs(c["ok"], True)
-        self.assertIsInstance(c["credito_token"], str)
+        self.assertNotIn("credito_token", c)        # l'indirizzo lo scrive chiunque (25/12/2026)
         self.assertIsInstance(c["credito_cents"], int)
         self.assertIsInstance(c["messaggio"], str)
         # (c) valori VERI: importo dal motore, città nel messaggio, iscrizione in archivio
@@ -352,7 +352,8 @@ class TestModuloListaAttesa(_Base):
         self.assertEqual(self.sis.domanda.conta("Napoli"), 1)
         self.assertEqual(self.sis.domanda.email_citta("Napoli"), ["ospite@example.com"])
         # il credito è un token FIRMATO, non una stringa qualsiasi
-        dati = self.sis.firma.decodifica(c["credito_token"])
+        dati = self.sis.firma.decodifica(
+            self.sis.domanda.emette_credito_fondatore("ospite@example.com", "Napoli"))
         self.assertEqual(dati["tipo"], "credito_fondatore")
         self.assertEqual(dati["email"], "ospite@example.com")
         self.assertEqual(dati["citta"], "napoli")
@@ -372,14 +373,14 @@ class TestModuloListaAttesa(_Base):
         st, c = self.g("POST", "/api/domanda", {"email": "ospite2@example.com", "lang": "it"})
         self.assertEqual(st, 201, c)
         self.assertEqual(self.sis.domanda.conta("(qualsiasi)"), 1)
-        self.assertIn("questa destinazione", c["messaggio"])
+        self.assertIn("ci serve la città", c["messaggio"])       # e non «sei in lista»: di dove?
 
     def test_messaggio_nella_lingua_dell_ospite(self):
         st, c = self.g("POST", "/api/domanda",
                        {"email": "guest@example.com", "citta": "Lisbon", "lang": "en"})
         self.assertEqual(st, 201, c)
-        self.assertIn("Founder Credit", c["messaggio"])
-        self.assertNotIn("Credito Fondatore", c["messaggio"])
+        self.assertIn("voucher", c["messaggio"])          # 25/12: «buono», non piu' «Credito Fondatore»
+        self.assertNotIn("buono", c["messaggio"])
 
     def test_seconda_iscrizione_stessa_email_stessa_citta_non_duplica(self):
         for _ in range(3):

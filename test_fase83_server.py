@@ -2477,15 +2477,26 @@ class TestIlBloccoVuotoDellaHomePrometteIlCreditoVERO(unittest.TestCase):
     soldi (regola zero 4)."""
 
     def test_lo_sconto_promesso_e_il_credito_del_motore_sono_la_STESSA_cifra(self):
-        from fase158_domanda import CREDITO_FONDATORE_CENTS
-        self.assertEqual(500, CREDITO_FONDATORE_CENTS,
-                         "il credito e' cambiato? allora cambia ANCHE il testo della home")
+        """25/12/2026: anche il MINIMO, e in tutte e otto le lingue. Cinque euro senza dire «da 200
+        in su» e' una promessa che al preventivo non viene mantenuta."""
+        from fase158_domanda import CREDITO_FONDATORE_CENTS, MINIMO_CREDITO_CENTS
         from fase83_server import ETICHETTE_UI
-        for lingua in ("it", "en"):
-            testo = ETICHETTE_UI["empty_lascia"][lingua]
-            self.assertIn("5", testo,
-                          "%s: il blocco vuoto non promette piu' lo sconto a 5 EUR: %r"
-                          % (lingua, testo))
+        buono, minimo = str(CREDITO_FONDATORE_CENTS // 100), str(MINIMO_CREDITO_CENTS // 100)
+        for chiave, attese in (("empty_lascia", [buono, minimo]), ("buono_non_qui", [minimo])):
+            for lingua in _LINGUE_ETICHETTE:
+                with self.subTest(chiave=chiave, lingua=lingua):
+                    testo = ETICHETTE_UI[chiave][lingua]
+                    self.assertEqual(sorted(re.findall(r"\d+", testo)), sorted(attese),
+                                     "le cifre del testo non sono quelle del motore (fase158): "
+                                     "%r" % testo)
+        for chiave, segnaposti in (("wl_buono_tpl", "{buono}{citta}{minimo}"),
+                                   ("wl_apre_regole", "{buono}{citta}{minimo}{scade}")):
+            for lingua in _LINGUE_ETICHETTE:
+                with self.subTest(chiave=chiave, lingua=lingua):
+                    testo = ETICHETTE_UI[chiave][lingua]
+                    self.assertEqual("".join(sorted(set(re.findall(r"\{\w+\}", testo)))),
+                                     segnaposti)
+                    self.assertEqual(re.findall(r"\d", testo), [], "le cifre le mette il motore")
 
     def test_la_frase_di_tutela_e_le_cta_sono_in_otto_lingue(self):
         from fase83_server import ETICHETTE_UI
@@ -10309,6 +10320,11 @@ class TestB1_IlGiroOrarioSegueIlBonificoFinoInBanca(_BancoDeiBonifici):
         self.assertTrue(any("BONIFICO ARRIVATO IN BANCA" in r.getMessage()
                             for r in cattura.records), cattura.output)
 
+    def test_un_bonifico_arrivato_come_deve_non_grida(self):
+        # ferrea 10: «ARRIVATO SU PRENOTAZIONE CHIUSA» a ogni bonifico sano insegnerebbe a ignorarlo
+        self._in_viaggio(stato="arrivato")
+        self.assertEqual(self._errori(), (1, []))
+
     def test_fallito_o_stornato_grida_subito_e_non_cambia_lo_stato(self):
         for stato in ("fallito", "stornato"):
             with self.subTest(stato):
@@ -12641,6 +12657,7 @@ class TestPR314PezzoDueLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
 
     def _credito_della_coda(self, ripresa, senza_incasso):
         r = RouterHTTP.__new__(RouterHTTP)
+        r._sys = types.SimpleNamespace()
         chiesti = []
 
         def credito(trattenuto, valuta="EUR"):
@@ -12650,7 +12667,8 @@ class TestPR314PezzoDueLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
         r._credito_anti_rimpianto = credito
         fatto = {"r": {"rimborso_cents": 0, "trattenuto_cents": 1000, "politica": "moderata"},
                  "pagato_davvero": False, "tassa": 0, "senza_incasso": senza_incasso,
-                 "tratt_originale": 1000, "rimborso_totale": 0, "ripresa": ripresa}
+                 "tratt_originale": 1000, "rimborso_totale": 0, "ripresa": ripresa,
+                 "rec": {"riferimento": "R-VA2", "corpo_json": "{}"}}
         s, _c = r._cancella_prenotazione_coda({"valuta": "EUR"}, "R-VA2", 10, fatto)
         self.assertEqual(s, 200)
         return chiesti
@@ -14051,6 +14069,18 @@ class TestUnAnnuncioVaOnlineSoloSeDiceDoveSta(unittest.TestCase):
                       self.tk)
         self.assertEqual((422, "cin_obbligatorio_italia"), (s, o.get("errore")))
         self.assertEqual("bozza", self.sis.catalogo.dettaglio_owner("casa-st")["stato"])
+
+    def test_il_pulsante_avvisa_la_lista_d_attesa_solo_quando_pubblica_davvero(self):
+        # voce 335: la citta' apre una volta sola. Mettere in pausa, o farsi rifiutare, non apre.
+        self.assertEqual((201, None), self._pub("casa-ok", "IT", self.CIN, stato="bozza"))
+        self.assertEqual((201, None), self._pub("casa-no", "IT", stato="bozza"))
+        for slug, stato, atteso, avvisi in (("casa-ok", "pubblicato", 200, 1),
+                                            ("casa-ok", "sospeso", 200, 0),
+                                            ("casa-no", "pubblicato", 422, 0)):
+            with self.subTest(slug=slug, stato=stato), \
+                    mock.patch.object(self.r, "_avvisa_domanda_ospiti") as avviso:
+                s, o = self.g("POST", "/api/host/stato", {"slug": slug, "stato": stato}, self.tk)
+                self.assertEqual((s, avviso.call_count), (atteso, avvisi), o)
 
     def test_senza_paese_non_va_online(self):
         self.assertEqual((422, "paese_obbligatorio"), self._pub("casa-xx", "XX", self.CIN))

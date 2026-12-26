@@ -1035,6 +1035,18 @@ class CatalogoVetrina:
                              "host_id": r["host_id"] or ""} for r in righe],
                 "totale": int(tot)}
 
+    def _grafie_citta(self, citta: str) -> List[str]:
+        """Come quella citta' e' scritta negli annunci pubblicati, maiuscole a parte. Il confronto e'
+        in Python perche' `LOWER` di SQLite abbassa solo l'ASCII: «FORLÌ» non trovava «Forlì»."""
+        cercata = citta.strip().lower()
+        con = self._apri()
+        try:
+            righe = con.execute(
+                "SELECT DISTINCT citta FROM alloggi WHERE stato = 'pubblicato'").fetchall()
+        finally:
+            con.close()
+        return [r["citta"] for r in righe if str(r["citta"] or "").lower() == cercata]
+
     # --- READ: ricerca paginata (solo 'pubblicato') ---
     def cerca(self, criteri: CriteriRicerca) -> Dict[str, Any]:
         """Ritorna {'totale', 'limit', 'offset', 'risultati':[scheda_card...]}.
@@ -1042,8 +1054,9 @@ class CatalogoVetrina:
         where = ["a.stato = 'pubblicato'"]
         par: List[Any] = []
         if criteri.citta:
-            where.append("LOWER(a.citta) = LOWER(?)")
-            par.append(criteri.citta.strip())
+            grafie = self._grafie_citta(criteri.citta)
+            where.append("a.citta IN (%s)" % ",".join("?" * len(grafie)))
+            par.extend(grafie)
         if _intero(criteri.prezzo_min_cents):
             where.append("a.prezzo_notte_cents >= ?")
             par.append(criteri.prezzo_min_cents)

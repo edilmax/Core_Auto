@@ -179,6 +179,15 @@ class TestEndToEnd(unittest.TestCase):
         tl = s.mcp.processa({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(len(tl["result"]["tools"]), 6)
 
+    def test_il_concierge_sa_in_che_citta_sta_l_annuncio(self):
+        """Il buono della lista d'attesa vale solo nella sua citta': senza questo filo non varrebbe
+        mai da nessuna parte, e un annuncio che non c'e' farebbe esplodere il preventivo."""
+        s = crea_sistema(ConfigCasaVIP(abilitato=True, segreto_hmac=SEG))
+        with mock.patch.object(s.catalogo, "dettaglio", side_effect={
+                "casa": {"citta": "Roma"}}.get):
+            self.assertEqual(s.concierge._citta_all("casa"), "Roma")
+            self.assertIsNone(s.concierge._citta_all("non-c-e"))
+
     def test_vetrina_non_disponibile_se_inventario_vuoto(self):
         s = crea_sistema(ConfigCasaVIP(abilitato=True, segreto_hmac=SEG))
         from fase57_vetrina import CriteriRicerca, SchedaAlloggio

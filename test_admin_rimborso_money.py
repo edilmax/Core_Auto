@@ -563,6 +563,31 @@ class TestIlRimborsoARRIVADavveroAllOspite(unittest.TestCase):
                       "potrebbero condividerla, oppure lo stesso rimborso cambiarla a ogni "
                       "tentativo -- in tutti e due i casi non protegge" % chiave)
 
+    def test_il_rimborso_chiude_la_pagina_di_pagamento_solo_se_non_era_pagata(self):
+        """Non pagata: la pagina aperta si chiude su Stripe, o l'ospite paga una stanza gia' libera.
+        Pagata: si e' chiusa da se', e richiuderla grida «pagata senza prenotazione» a vuoto."""
+        s, q = self.g("POST", "/api/concierge/quote",
+                      {"alloggio_id": "casa", "check_in": "2026-09-10",
+                       "check_out": "2026-09-12", "party": 2})
+        s, b = self.g("POST", "/api/concierge/book",
+                      {"quote_token": q["quote_token"], "email": "cli@rb.it"})
+        pagata, _idem = self._prenota_e_paga("2026-09-14", "2026-09-16")
+        for rif, ci, co, stato, chiuse in (
+                (b["riferimento"], "2026-09-10", "2026-09-12", "in_attesa", 1),
+                (pagata, "2026-09-14", "2026-09-16", "pagato", 0)):
+            with self.subTest(stato=stato):
+                rec = self.sys.pagamenti_pendenti.info(rif)
+                pagina = json.loads(rec["corpo_json"]).get("stripe_cs")
+                self.assertEqual((rec["stato"], bool(pagina)), (stato, True), "setup")
+                del CHIAMATE[:]
+                s, res = self.g("POST", "/api/admin/rimborso",
+                                {"alloggio_id": "casa", "check_in": ci, "check_out": co,
+                                 "idem_key": rec["idem_key"]}, {"X-Admin-Key": "ak"})
+                self.assertEqual(s, 200, res)
+                self.assertEqual(self.sys.pagamenti_pendenti.info(rif)["stato"], "rimborsato")
+                viste = [c["url"] for c in CHIAMATE if c["url"].endswith("/expire")]
+                self.assertEqual([u.split("/")[-2] for u in viste], [pagina] * chiuse)
+
     def test_SE_UN_PASSO_DI_SICUREZZA_FALLISCE_I_SOLDI_NON_PARTONO(self):
         """⛔ LA REGOLA DEL DENARO (D16): se non siamo riusciti a trattenere il payout, l'host
         potrebbe essere gia' stato pagato. Rimborsare li' significa pagare DUE VOLTE la stessa

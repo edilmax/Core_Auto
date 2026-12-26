@@ -274,7 +274,9 @@ class CodaEmail:
         try:
             righe = con.execute("SELECT id, a, oggetto, html, riferimento, tentativi FROM "
                                 "coda_email WHERE (stato='attesa' AND prossimo_ts<=?) OR "
-                                "(stato='presa' AND presa_ts<=?) ORDER BY id LIMIT ?",
+                                "(stato='presa' AND presa_ts<=?) "
+                                # l'avviso a una lista intera non passa davanti a chi ha pagato
+                                "ORDER BY template='lista_aperta', id LIMIT ?",
                                 (ora, ora - PRESA_SCADE_S, limite)).fetchall()
         finally:
             con.close()
@@ -475,6 +477,14 @@ _TR = {
                       "pt": "Segundo a política de cancelamento escolhida não há reembolso.",
                       "ja": "選択されたキャンセルポリシーでは返金はありません。",
                       "zh": "根据所选的取消政策，不予退款。"},
+    "c_sbloccato": {"it": "Nessun addebito: l'importo era solo bloccato sulla tua carta e torna disponibile (i tempi li decide la tua banca).",
+                    "en": "No charge: the amount was only on hold on your card and is being released (timing depends on your bank).",
+                    "es": "Sin ningún cargo: el importe solo estaba retenido en tu tarjeta y vuelve a estar disponible (los plazos dependen de tu banco).",
+                    "fr": "Aucun débit : le montant était seulement bloqué sur votre carte et redevient disponible (les délais dépendent de votre banque).",
+                    "de": "Keine Abbuchung: Der Betrag war nur auf deiner Karte reserviert und wird wieder freigegeben (wie schnell, hängt von deiner Bank ab).",
+                    "pt": "Nenhuma cobrança: o valor estava apenas bloqueado no seu cartão e volta a ficar disponível (o prazo depende do seu banco).",
+                    "ja": "請求はありません。金額はカード上で一時的に確保されていただけで、解除されます（反映時期はカード会社によります）。",
+                    "zh": "未扣款：该金额只是在您的卡上被冻结，现已解除（到账时间取决于您的银行）。"},
     "c_credito": {"it": "🎁 In più hai un <strong>Credito Viaggio di %s</strong> per la prossima prenotazione.",
                   "en": "🎁 Plus, you have a <strong>Travel Credit of %s</strong> for your next booking.",
                   "es": "🎁 Además, tienes un <strong>Crédito de Viaje de %s</strong> para tu próxima reserva.",
@@ -882,13 +892,17 @@ def corpo_pagamento_confermato_html(titolo: str, voucher_url: str, importo_cents
 
 def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,
                              credito_cents: int = 0, lingua: Any = "en",
-                             penale_testo: str = "") -> str:
+                             penale_testo: str = "", sbloccato: bool = False) -> str:
     """Email di conferma CANCELLAZIONE con l'importo del rimborso nero su bianco.
     LOCALIZZATA. `penale_testo` (paga in struttura): la frase della penale addebitata, gia' nella
-    lingua dell'ospite, la stessa che legge nella pagina del voucher."""
+    lingua dell'ospite, la stessa che legge nella pagina del voucher. `sbloccato`: i soldi erano
+    solo bloccati sulla carta, nessun accredito da aspettare."""
     e = _html.escape
     lg = _lingua(lingua)
-    if rimborso_cents > 0:
+    if sbloccato:
+        riga = ("<p style=\"background:#e7f6ec;border-radius:10px;padding:.7rem 1rem;"
+                "color:#155724\">%s</p>" % T("c_sbloccato", lg))
+    elif rimborso_cents > 0:
         riga = ("<p style=\"background:#e7f6ec;border-radius:10px;padding:.7rem 1rem;"
                 "color:#155724\">%s</p>"
                 % (T("c_rimborso", lg) % e(_soldi(rimborso_cents, valuta))))

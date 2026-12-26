@@ -1004,7 +1004,10 @@ class TestContrattoDomandaFase158(BaseContratto, unittest.TestCase):
     COLONNE = {
         "domanda": ("email TEXT NOT NULL PK1", "citta TEXT NOT NULL PK2",
                     "check_in TEXT", "check_out TEXT", "party INTEGER",
-                    "ts INTEGER NOT NULL"),
+                    # 25/12/2026. `lang`: l'email dell'apertura nella lingua di chi si e' iscritto;
+                    # `avvisato_ts`: una volta a persona, non a ogni salvataggio dell'host
+                    "ts INTEGER NOT NULL", "lang TEXT NOT NULL",
+                    "avvisato_ts INTEGER NOT NULL"),
         # SERRATURA ANTI-ACCUMULO (2026-09-23): il token emesso per (email, citta) si
         # archivia e si restituisce identico -> N iscrizioni = 1 credito.
         "crediti_emessi": ("email TEXT NOT NULL PK1", "citta TEXT NOT NULL PK2",

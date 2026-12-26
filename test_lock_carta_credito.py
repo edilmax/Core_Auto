@@ -8,6 +8,7 @@ STESSA carta con un credito diverso vede il RIMBORSO PIENO e la prenotazione rif
 La serratura email+citta' (PR #213) resta il primo muro: qui si chiude il buco della
 carta riusata (le guardie di test_fase158_serratura continuano a girare nella suite).
 """
+import datetime
 import hashlib
 import hmac
 import json
@@ -15,6 +16,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from html import unescape
 
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
@@ -50,6 +52,7 @@ class ProviderFinto:
         self.impronte = impronte or {}
         self.alza = alza
         self.rimborsi = []
+        self.chiuse = []
         self.letture = 0
 
     def impronta_carta(self, pi):
@@ -61,6 +64,10 @@ class ProviderFinto:
     def rimborsa(self, pi, importo, chiave):
         self.rimborsi.append((pi, importo, chiave))
         return {"ok": True, "id": "re_test", "motivo": "succeeded"}
+
+    def chiudi_sessione(self, cs):
+        self.chiuse.append(cs)
+        return {"ok": True, "stato": "expired", "motivo": ""}
 
     def stato_sessione(self, cs):
         """La rilettura dello stato (casella 10): qui ogni sessione e' pagata con la carta."""
@@ -154,6 +161,173 @@ class TestLockSulWebhook(unittest.TestCase):
         self.assertEqual(pi, "pi_B")
         self.assertTrue(importo > 0)
         self.assertEqual(chiave, "lock-carta:" + rif_b)
+
+    def test_chi_cancella_gratis_riprenota_con_la_stessa_carta_e_lo_stesso_buono(self):
+        """Revisione del 25/12/2026: il buono tornava all'ospite ma la sua carta restava legata alla
+        prenotazione cancellata. Alla seconda la pagina mostrava lo sconto, l'ospite pagava, e il
+        pagamento veniva reso con la prenotazione rifiutata."""
+        oggi = datetime.date.today()
+        giorno = lambda n: (oggi + datetime.timedelta(days=n)).isoformat()   # noqa: E731
+        self.g("POST", "/api/host/disponibilita_range", {
+            "alloggio_id": "casa", "da": giorno(1), "a": giorno(60), "unita_totali": 1,
+            "prezzo_netto_cents": 10000}, HK)
+        buono = self._credito("uno")
+        prima = self._prenota(giorno(20), giorno(22), buono)
+        self._impronte(pi_A="FP-1", pi_B="FP-1", pi_C="FP-1")
+        self._webhook("evt_a", prima, "pi_A")
+        rec = self.sis.pagamenti_pendenti.info(prima)
+        self.assertEqual(rec["stato"], "pagato")
+        s, c = self.g("POST", "/api/concierge/cancella", {
+            "voucher_token": json.loads(rec["corpo_json"])["voucher_token"]})
+        self.assertEqual((s, c.get("stato")), (200, "cancellata"), c)
+        self.r._libera_credito(rec)         # il gesto del rimborso intero (V-d), che qui e' a mano
+
+        seconda = self._prenota(giorno(30), giorno(32), buono)
+        s, c = self._webhook("evt_b", seconda, "pi_B")
+        self.assertNotIn("lock_carta", c)
+        rec = self.sis.pagamenti_pendenti.info(seconda)
+        self.assertEqual(rec["stato"], "pagato")
+        self.assertEqual(json.loads(rec["corpo_json"])["sconto_credito_cents"], 500)
+        # la carta resta una: con un ALTRO buono si rifiuta ancora
+        terza = self._prenota(giorno(40), giorno(42), self._credito("due"))
+        with self.assertLogs("core_auto.server", level="CRITICAL"):
+            _s, c = self._webhook("evt_c", terza, "pi_C")
+        self.assertEqual(c.get("lock_carta"), "credito_negato")
+
+    def test_chi_cancella_prima_di_pagare_riprende_il_buono(self):
+        """Seconda lettura del 25/12/2026: il buono si brucia alla prenotazione, e tornava solo se
+        quella SCADEVA. Cancellata prima di pagare (dall'ospite, dall'host o dall'admin) non scade
+        piu': il buono restava usato per sempre, senza che un euro fosse entrato."""
+        for chi, cancella in self._chi_cancella().items():
+            with self.subTest(chi=chi):
+                buono = self._credito(chi)
+                rif = self._prenota("2027-02-10", "2027-02-12", buono)
+                rec = self.sis.pagamenti_pendenti.info(rif)
+                codice = json.loads(rec["corpo_json"])["credito_id"]
+                self.assertEqual((rec["stato"], self.sis.credito_usati.usato(codice)),
+                                 ("in_attesa", True))                       # la premessa
+                s, c = cancella(rif, json.loads(rec["corpo_json"])["voucher_token"])
+                self.assertEqual(s, 200, c)
+                self.assertNotIn(self.sis.pagamenti_pendenti.info(rif)["stato"],
+                                 ("in_attesa", "pagato"))
+                self.assertFalse(self.sis.credito_usati.usato(codice))
+
+    def test_chi_cancella_prima_di_pagare_non_trova_piu_la_pagina_aperta(self):
+        """Terza lettura del 25/12/2026: col buono di nuovo libero, chi riprenotava e poi pagava
+        ANCHE la prima pagina, rimasta aperta, pagava due volte. Gia' pagata: la pagina e' chiusa
+        da se', e richiuderla griderebbe «pagata senza prenotazione»."""
+        self.sis.concierge._link = lambda dati: {"url": "https://pay/x",
+                                                 "id": "cs_" + dati["riferimento"]}
+        for pagata in (False, True):
+            for chi, cancella in self._chi_cancella().items():
+                with self.subTest(chi=chi, pagata=pagata):
+                    self.sis.stripe.chiuse.clear()
+                    rif = self._prenota("2027-02-10", "2027-02-12")
+                    if pagata:
+                        self._webhook("evt_" + chi, rif, "pi_" + chi)
+                    rec = self.sis.pagamenti_pendenti.info(rif)
+                    self.assertEqual(rec["stato"], "pagato" if pagata else "in_attesa")
+                    s, c = cancella(rif, json.loads(rec["corpo_json"])["voucher_token"])
+                    self.assertEqual(s, 200, c)
+                    self.assertEqual(self.sis.stripe.chiuse, [] if pagata else ["cs_" + rif])
+
+    def test_il_rimborso_dell_admin_dopo_l_host_non_grida_su_una_pagina_gia_pagata(self):
+        """L'host ha gia' cancellato una prenotazione PAGATA: lo stato non dice piu' «pagato», ma la
+        sua pagina lo e'. Richiuderla scriveva «pagata senza prenotazione»: un allarme falso."""
+        self.sis.concierge._link = lambda dati: {"url": "https://pay/x",
+                                                 "id": "cs_" + dati["riferimento"]}
+        rif = self._prenota("2027-02-10", "2027-02-12")
+        self._webhook("evt_1", rif, "pi_1")
+        gesti = self._chi_cancella()
+        self.assertEqual(gesti["host"](rif, "")[0], 200)
+        self.assertEqual(self.sis.pagamenti_pendenti.info(rif)["stato"], "cancellata_host")
+        self.sis.inventario.blocca("casa", "2027-02-10", "2027-02-12",
+                                   idem_key=self.sis.pagamenti_pendenti.info(rif)["idem_key"])
+        s, c = gesti["admin"](rif, "")
+        self.assertEqual((s, self.sis.stripe.chiuse), (200, []), c)
+
+    def _chi_cancella(self):
+        """Le tre strade che chiudono una prenotazione: funzioni (riferimento, voucher)."""
+        admin = crea_router(self.sis, host_key="hk", admin_key="ak",
+                            base_url="https://bookinvip.com")
+        return {
+            "ospite": lambda rif, vt: self.g("POST", "/api/concierge/cancella",
+                                             {"voucher_token": vt}),
+            "host": lambda rif, vt: self.g("POST", "/api/host/cancella", {"riferimento": rif}, HK),
+            "admin": lambda rif, vt: admin.gestisci(
+                "POST", "/api/admin/rimborso", {},
+                json.dumps({"riferimento": rif, "alloggio_id": "casa", "check_in": "2027-02-10",
+                            "check_out": "2027-02-12", "idem_key":
+                                self.sis.pagamenti_pendenti.info(rif)["idem_key"]}),
+                {"X-Admin-Key": "ak"})}
+
+    def test_chi_ha_pagato_e_viene_rifiutato_lo_sa_per_email(self):
+        """La pagina dopo il pagamento dice «confermata» e nessuno gli scriveva il contrario:
+        partiva per una stanza gia' tornata libera. Una volta sola, anche se il server muore prima di
+        segnare l'avviso di Stripe come lavorato; e fuori dal lucchetto dei bonifici, perche' la
+        coda della posta puo' far aspettare."""
+        from fase83_server import _BONIFICI_LOCK, ETICHETTE_UI
+        self._webhook_di("evt_a", "uno", "2027-02-10", "2027-02-12", "pi_A")
+        chiuso = []
+        with mock.patch.object(self.r, "_email_bg", side_effect=lambda *a, **k:
+                               chiuso.append(_BONIFICI_LOCK._is_owned())) as posta:
+            rif, c = self._webhook_di("evt_b", "due", "2027-02-15", "2027-02-17", "pi_B")
+            self.assertEqual(self.r._lock_carta_credito(rif, "pi_B"), "diverso")   # ripetuto
+        self.assertEqual((c.get("lock_carta"), chiuso), ("credito_negato", [False]))
+        (dest, _ogg, html), _k = posta.call_args
+        corpo = json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"])
+        lang = self.r._lang_da_voucher(corpo["voucher_token"])
+        self.assertEqual((posta.call_count, dest), (1, "due@x.it"))
+        self.assertIn(ETICHETTE_UI["buono_carta_negata"][lang], unescape(html))
+        self.assertIn("%.2f" % (self.sis.stripe.rimborsi[0][1] / 100), html)
+
+    def test_pagamento_solo_bloccato_l_email_non_promette_un_accredito(self):
+        """Il blocco sulla carta si scioglie e nessun soldo e' uscito: chi leggeva «rimborso, 5-10
+        giorni» cercava in banca un accredito che non arriva mai."""
+        from fase86_email import _soldi, corpo_cancellazione_html, T
+        self._webhook_di("evt_a", "uno", "2027-02-10", "2027-02-12", "pi_A")
+        with mock.patch.object(self.r, "_chiudi_blocco", return_value=True), \
+                mock.patch.object(self.r, "_email_bg") as posta:
+            rif, _c = self._webhook_di("evt_b", "due", "2027-02-15", "2027-02-17", "pi_B")
+        corpo = json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"])
+        lang = self.r._lang_da_voucher(corpo["voucher_token"])
+        (_dest, _ogg, html), _k = posta.call_args
+        self.assertEqual(self.sis.stripe.rimborsi, [])
+        self.assertIn(T("c_sbloccato", lang), html)
+        self.assertNotIn(T("c_no_rimborso", lang), html)
+        self.assertNotIn(T("c_rimborso", lang) % _soldi(corpo["totale_cents"], "EUR"), html)
+        frasi = {T("c_sbloccato", lg) for lg in ("it", "en", "es", "fr", "de", "pt", "ja", "zh")}
+        self.assertEqual(len(frasi), 8, "una lingua ricade su un'altra")
+        self.assertNotIn(T("c_sbloccato", "it"), corpo_cancellazione_html("Casa", 0, "EUR",
+                                                                          lingua="it"))
+
+    def test_se_il_rimborso_del_rifiutato_non_parte_lo_si_grida(self):
+        self._webhook_di("evt_a", "uno", "2027-02-10", "2027-02-12", "pi_A")
+        with mock.patch.object(self.sis.stripe, "rimborsa", return_value={
+                "ok": False, "id": "", "motivo": "insufficient_funds"}), \
+                self.assertLogs("core_auto.server", level="ERROR") as righe:
+            self._webhook_di("evt_b", "due", "2027-02-15", "2027-02-17", "pi_B")
+        self.assertTrue([r for r in righe.output if "rimborso_non_riuscito" in r
+                         and "insufficient_funds" in r], righe.output)
+
+    def _webhook_di(self, evt, nome, ci, co, pi):
+        """Prenota col buono `nome` e paga, sempre con la stessa carta. -> (riferimento, risposta)"""
+        rif = self._prenota(ci, co, self._credito(nome), email=nome + "@x.it")
+        self._impronte(**{pi: "FP-1"})
+        s, c = self._webhook(evt, rif, pi)
+        self.assertEqual(s, 200, c)
+        return rif, c
+
+    def test_liberare_un_credito_scioglie_solo_la_sua_carta(self):
+        registro = self.sis.credito_usati
+        for carta, credito, rif in (("FP-1", "c1", "R1"), ("FP-2", "c2", "R2")):
+            self.assertEqual(registro.consuma(credito, rif), "nuovo")
+            self.assertEqual(registro.lega_carta(carta, credito, rif), "nuovo")
+        self.assertFalse(registro.libera("c1", "R-di-un-altro"))
+        self.assertEqual(registro.lega_carta("FP-1", "c3", "R3"), "diverso")
+        self.assertTrue(registro.libera("c1", "R1"))
+        self.assertEqual(registro.lega_carta("FP-1", "c1", "R4"), "nuovo")
+        self.assertEqual(registro.lega_carta("FP-2", "c1", "R5"), "diverso")
 
     def test_il_replay_dello_stesso_webhook_non_rimborsa_due_volte(self):
         rif_a = self._prenota("2027-02-10", "2027-02-12", self._credito("uno"))

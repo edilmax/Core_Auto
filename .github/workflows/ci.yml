@@ -545,11 +545,10 @@ jobs:
   #  ⛔ `--di` E' IL NUMERO DI VOCI DELLA MATRICE: se diverge, una parte dei guasti non la prova
   #  nessuno. Guardia: test_pipeline_ci.TestLaMisuraSegueIlCodice.
   giudice-diff:
-    # ⚠️ NON ANCORA MISURATO A PEZZI: il 25/12 un punto e' costato ALMENO 217 s (77 punti non
-    # finiti in 278 minuti), quindi 8 punti almeno mezz'ora. Un guasto che blocca le prove costa
-    # fino a 8 file da 600 s o piu': il tetto resta quello largo di `caselle`, si stringe quando
-    # c'e' la durata vera.
-    timeout-minutes: 300
+    # MISURATO A PEZZI (PR #444, giro 51854530117, 77 punti): da 21 a 43 minuti a pezzo, con 7 o 8
+    # punti l'uno; il tetto di 80 punti fa al massimo 8 a pezzo. Un guasto che blocca le prove ne
+    # aggiunge fino a 80 (8 file da 600 s): 150 ne regge uno nel pezzo piu' lento, non due.
+    timeout-minutes: 150
     runs-on: ubuntu-24.04
     strategy:
       # Un pezzo rosso NON ferma gli altri: servono gli esiti di tutti.

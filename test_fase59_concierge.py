@@ -671,7 +671,7 @@ class TestBandeDelPrezzo(unittest.TestCase):
         inv, cat, _ = _setup(unita=1)
 
         class _ProtoScontoTotale(ProtocolloConcierge):
-            def _sconto_credito(self, token, netto, comm, valuta="EUR"):
+            def _sconto_credito(self, token, netto, comm, valuta="EUR", alloggio=""):
                 return netto, "sconto-totale"
 
         proto = _ProtoScontoTotale(inv, FirmaQuote(SEGRETO), catalogo=cat)

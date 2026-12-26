@@ -270,7 +270,10 @@ class TestDomanda(_Ambiente):
         self.assertIsInstance(c["credito_cents"], int)
         self.assertIn("Roma", c["messaggio"])
         # il credito non e' una stringa qualsiasi: e' FIRMATO e si decodifica
-        dati = self.sis.firma.decodifica(c["credito_token"])
+        # (nella risposta non c'e': l'indirizzo lo scrive chiunque, 25/12/2026)
+        self.assertNotIn("credito_token", c)
+        dati = self.sis.firma.decodifica(
+            self.sis.domanda.emette_credito_fondatore("ospite@example.com", "Roma"))
         self.assertIsInstance(dati, dict)
         self.assertEqual(dati["tipo"], "credito_fondatore")
         self.assertEqual(dati["email"], "ospite@example.com")
