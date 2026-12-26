@@ -152,6 +152,7 @@ class ProtocolloConcierge:
                  commissione: Optional[Callable[[int], int]] = None,
                  commissione_alloggio: Optional[Callable[[int, str], int]] = None,
                  tassa_alloggio: Optional[Callable[..., int]] = None,
+                 citta_alloggio: Optional[Callable[[str], Any]] = None,
                  tasso_cambio: Optional[Callable[[str, str], Any]] = None,
                  link_pagamento: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
                  ttl_quote_sec: int = 900, valuta: str = "EUR",
@@ -169,6 +170,7 @@ class ProtocolloConcierge:
         self._commissione = commissione or (lambda netto: 0)
         self._commissione_all = commissione_alloggio   # host-aware: (netto, slug)->comm
         self._tassa_all = tassa_alloggio               # (slug, notti, ospiti, imponibile)->cents
+        self._citta_all = citta_alloggio               # slug->citta' (il buono vale solo nella sua)
         # COSTO SERVIZIO PAGAMENTI (carta): a carico dell'HOST, dedotto dal suo incasso; l'ospite
         # paga sempre il prezzo pulito (0%). Copre la fee Stripe -> noi MAI in perdita. bps, cap 20%.
         self._psp_bps = max(0, min(2000, int(psp_bps))) if isinstance(psp_bps, int) \
@@ -332,10 +334,10 @@ class ProtocolloConcierge:
                 comm = netto
             # MODELLO 0% OSPITE: l'ospite paga il PULITO; commissione DEDOTTA dall'host.
             netto_host = netto - comm
-            # CREDITO FONDATORE: sconto all'ospite finanziato dalla NOSTRA commissione, con
-            # guardia floor (la nostra presa resta sopra i costi) -> ZERO perdita. Host invariato.
+            # CREDITO DELL'OSPITE: lo paghiamo noi, l'host non ci rimette. Quanto vale lo decide
+            # `_sconto_credito` (il buono di citta' anche oltre la commissione, voce 317 c).
             sconto, credito_id = self._sconto_credito(richiesta.get("credito_token"),
-                                                      netto, comm, valuta)
+                                                      netto, comm, valuta, alloggio)
             guest = netto - sconto
             if guest <= 0 or guest > MAX_CENTS:
                 return RispostaConcierge(422, {"errore": "prezzo_fuori_banda"})
@@ -523,9 +525,10 @@ class ProtocolloConcierge:
         return fine
 
     def _sconto_credito(self, token: Any, netto: int, comm: int,
-                        valuta: str = "EUR") -> Tuple[int, str]:
-        """Sconto Credito Fondatore: verifica il token firmato e applica al MASSIMO quanto la
-        nostra commissione puo' assorbire restando sopra i costi (Stripe MISURATO il 2026-08-09
+                        valuta: str = "EUR", alloggio: str = "") -> Tuple[int, str]:
+        """Sconto dell'ospite, pagato da noi: verifica il token firmato. Il buono di una citta'
+        (fase158) vale intero, solo li' e dal minimo in su; ogni altro credito vale al MASSIMO
+        quanto la nostra commissione puo' assorbire restando sopra i costi (Stripe MISURATO il 2026-08-09
         sull'API vera: 3,25% + 0,25 EUR sulla carta peggiore, +2% se converte -- il vecchio
         commento diceva ~2,9% + 0,25, che era una stima e per difetto).
         Non falsificabile, non scaduto. Se non c'e' margine -> 0 (mai in perdita).
@@ -559,6 +562,19 @@ class ProtocolloConcierge:
                 return 0, ""
             cr = v.get("credito_cents", 0)
             cr = cr if (_intero(cr) and cr > 0) else 0
+            # IL BUONO DELLA LISTA D'ATTESA porta la sua citta' (fase158): voce 317 (c), deciso dal
+            # fondatore il 25/12/2026. Intero dal minimo in su e solo li', anche se la commissione
+            # dell'host e' zero: lo paga la tariffa tecnica. Mai piu' del buono di oggi, che e'
+            # quello su cui il minimo e' calcolato. Il Credito Viaggio non ha citta' e resta
+            # sotto il pavimento qui sotto.
+            citta = v.get("citta")
+            if citta:
+                from fase158_domanda import (CREDITO_FONDATORE_CENTS, MINIMO_CREDITO_CENTS,
+                                             chiave_citta)
+                sua = self._citta_all(alloggio) if self._citta_all else ""
+                if netto < MINIMO_CREDITO_CENTS or chiave_citta(sua) != citta:
+                    return 0, credito_id
+                return min(cr, CREDITO_FONDATORE_CENTS), credito_id
             # Costo Stripe MISURATO il 2026-08-09 sull'API vera (chiave di prova, 120
             # addebiti): 3,25% + 0,25 EUR sulla carta peggiore, +2% quando il conto deve
             # CONVERTIRE (e' italiano e tiene solo euro). Qui c'era `290` -- 2,9%, una
@@ -570,6 +586,8 @@ class ProtocolloConcierge:
             margine_disponibile = max(0, comm - costo)   # quanto possiamo regalare senza perdere
             return max(0, min(cr, margine_disponibile)), credito_id
         except Exception:
+            logger.warning("BUONO | codice: sconto_non_calcolato | messaggio: preventivo senza "
+                           "sconto, il buono resta spendibile (ISOLATO)", exc_info=True)
             return 0, ""
 
     # ── ATTO 3: prenotazione (verifica firma -> blocco atomico idempotente) ────

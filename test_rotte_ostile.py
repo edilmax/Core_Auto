@@ -381,11 +381,11 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
                     body={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 
         # ── PUBBLICHE: domanda, partner, documenti dell'ospite ───────────────────────
-        dom = self.chiama("POST", "/api/domanda", 201, [("credito_token", str)],
+        dom = self.chiama("POST", "/api/domanda", 201, [("messaggio", str)],
                           body={"email": "lead@ostile.it", "citta": "Milano"},
-                          valore={"ok": True})
-        self.assertTrue(self.sis.firma.decodifica(dom["credito_token"]),
-                        "il credito fondatore non e' un token firmato valido")
+                          valore={"ok": True, "credito_cents": 500})
+        # 25/12/2026: il buono non sta nella risposta, l'indirizzo lo scrive chiunque
+        self.assertNotIn("credito_token", dom)
         self.chiama("GET", "/api/domanda/conta", 200, [("richieste", int)],
                     query={"citta": "Milano"}, valore={"citta": "Milano", "richieste": 1})
         self.chiama("GET", "/api/domanda/citta", 200, [("citta", list), ("soglia", int)])

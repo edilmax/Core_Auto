@@ -155,11 +155,20 @@ class TestRateLimiterRicalibrato(_Base):
         self.assertEqual(st, 200, c)
 
     def test_soglia_e_blocco_massimo_ricalibrati_nel_codice(self):
-        with io.open(os.path.join(QUI, "fase83_server.py"), encoding="utf-8") as f:
-            src = f.read()
-        self.assertIn("soglia=8", src, "la soglia non e' 8")
-        self.assertIn("max_blocco_sec=600", src, "il blocco massimo non e' 10 minuti")
-        self.assertNotIn("max_blocco_sec=3600", src, "e' rimasto il blocco da un'ora")
+        """Si misura il limitatore dell'ACCESSO, non il testo del file: gli altri limitatori del
+        server (lista d'attesa, prenotazioni) hanno tempi loro, e un divieto su tutto il sorgente
+        li scambiava per il vecchio blocco del login."""
+        rl, ora = self.r._rate, [1_000_000.0]
+        rl._now = lambda: ora[0]
+        blocchi = []
+        for _giro in range(8):
+            esiti = [rl.fallito("login:prova") for _ in range(8)]
+            self.assertEqual([(False, 0)] * 7, esiti[:7], "bloccato prima dell'ottavo errore")
+            self.assertTrue(esiti[7][0], "l'ottavo errore non blocca")
+            blocchi.append(esiti[7][1])
+            ora[0] += esiti[7][1] + 1
+        self.assertEqual([30, 60, 120, 240, 480, 600, 600, 600], blocchi,
+                         "il primo blocco e' di 30 secondi e il piu' lungo di 10 minuti, mai un'ora")
 
 
 class TestMessaggiChiariLocalizzati(unittest.TestCase):

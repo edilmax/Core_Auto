@@ -354,6 +354,7 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
                                 commissione=lambda netto: max(0, netto * _bps // 10000),
                                 commissione_alloggio=_comm_alloggio,
                                 tassa_alloggio=_tassa_alloggio, tasso_cambio=_tasso,
+                                citta_alloggio=lambda slug: (catalogo.dettaglio(slug) or {}).get("citta"),
                                 psp_bps=cfg.psp_bps,
                                 psp_bps_valuta_estera=cfg.psp_bps_valuta_estera,
                                 psp_fisso_cents=cfg.psp_fisso_cents,
@@ -399,7 +400,7 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
     componenti.append("messaggistica(113)")
 
     from fase158_domanda import crea_gestore_domanda
-    domanda = crea_gestore_domanda(cfg.db_domanda, firma=firma)
+    domanda = crea_gestore_domanda(cfg.db_domanda, firma=firma, usati=credito_usati)
     domanda.inizializza_schema()
     componenti.append("domanda/waitlist(158)")
 

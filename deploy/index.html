@@ -669,7 +669,7 @@ function bindWaitlist(citta){
     let d=null;
     try{ d=await api('/api/domanda',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({email:em,citta:cittaLive,lang:LANG,check_in:document.getElementById('checkin').value,check_out:document.getElementById('checkout').value})}); }catch(e){console.warn('bookinvip-ospite',e)}
-    if(d && d.ok){ m.style.color='var(--brand-chiaro)'; m.innerHTML='✅ '+esc(d.messaggio)+' <b>(€'+((d.credito_cents||0)/100).toFixed(0)+')</b>'; b.style.display='none'; }
+    if(d && d.ok){ m.style.color='var(--brand-chiaro)'; m.textContent='✅ '+d.messaggio; b.style.display='none'; }
     else { m.style.color='var(--rosso)'; m.textContent = (d && d.errore) ? fraseErrore(d.errore) : t('servizio_non_ragg'); }
   });
   // prova sociale live: quante persone cercano già in questa città (cold-start / FOMO)
@@ -682,6 +682,19 @@ function bindWaitlist(citta){
     }catch(e){console.warn('bookinvip-ospite',e)}
   })();
 }
+
+// IL BUONO DELLA LISTA D'ATTESA arriva nel link dell'email, dopo il `#` (quel pezzo non va a nessun
+// server). Si tiene su questo dispositivo, cosi' vale anche se l'ospite torna domani o apre un'altra
+// casa; dall'indirizzo si toglie. Se vale, quanto e dove lo decide il server a ogni preventivo.
+let BUONO='';
+(function(){
+  const m=/[#&]credito=([^&]+)/.exec(location.hash);
+  try{
+    if(m){ BUONO=decodeURIComponent(m[1]); history.replaceState(null,'',location.pathname+location.search);
+      localStorage.setItem('bookinvip_buono',BUONO); }
+    else BUONO=localStorage.getItem('bookinvip_buono')||'';
+  }catch(e){ console.warn('bookinvip-ospite',e); }   // memoria bloccata: vale per questa visita
+})();
 
 async function apri(slug){
   try{
@@ -720,16 +733,18 @@ async function apri(slug){
     const q = await api('/api/concierge/quote', {method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({alloggio_id:slug, check_in:document.getElementById('checkin').value,
         check_out:document.getElementById('checkout').value, party:parseInt(document.getElementById('ospiti').value)||1,
-        fonte:FONTE, valuta_ospite:valutaOspite()})});
+        fonte:FONTE, valuta_ospite:valutaOspite(), credito_token:BUONO||undefined})});
     const mq = document.getElementById('mQuote');
     if(q.quote_token){
       QUOTE = q.quote_token;
       // 0% ospite: soggiorno pulito + tassa di soggiorno separata (pass-through citta') = totale
-      const V=q.valuta;
-      let righe = `<div class="riga-prezzo"><span>${t('totale')} (${q.notti||''} x ${t('notte')})</span><span>${money(q.prezzo_guest_cents,V)}</span></div>`;
+      const V=q.valuta, buono=q.sconto_credito_cents||0;   // il buono, gia' tolto da prezzo_guest_cents
+      let righe = `<div class="riga-prezzo"><span>${t('totale')} (${q.notti||''} x ${t('notte')})</span><span>${money(q.prezzo_guest_cents+buono,V)}</span></div>`;
+      if(buono>0) righe += `<div class="riga-prezzo" id="rigaBuono" style="color:var(--brand-chiaro)"><span>🎁 ${t('buono_riga')}</span><span>−${money(buono,V)}</span></div>`;
       if(q.tassa_soggiorno_cents>0) righe += `<div class="riga-prezzo"><span>${t('tassa')}</span><span>${money(q.tassa_soggiorno_cents,V)}</span></div>`;
       righe += `<div class="riga-prezzo tot"><span>${t('totale')}</span><span>${money(q.totale_cents||q.prezzo_guest_cents,V)} ${V||''}</span></div>`;
       if(q.totale_indicativo_cents>0 && q.valuta_indicativa) righe += `<div style="font-size:.78rem;color:var(--testo-tenue);margin-top:.2rem">≈ ${money(q.totale_indicativo_cents,q.valuta_indicativa)} (${t('indicativo')})</div>`;
+      if(BUONO && !buono) righe += `<div id="buonoNo" style="font-size:.78rem;color:var(--testo-tenue);margin-top:.3rem">🎁 ${t('buono_non_qui')}</div>`;
       // PAGA IN STRUTTURA (fase188): solo se l'host lo accetta. Si mostrano ENTRAMBI i prezzi
       // (sono uguali: in struttura il servizio lo paga l'host) e il BOX TRASPARENZA con lo scudo
       // legale: online = protetto da noi; il saldo pagato di persona NON passa da noi -> non
@@ -776,7 +791,7 @@ async function apri(slug){
           const r=await api('/api/preventivo/email',{method:'POST',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({alloggio_id:slug, check_in:document.getElementById('checkin').value,
               check_out:document.getElementById('checkout').value, party:parseInt(document.getElementById('ospiti').value)||1,
-              email:em, lang:LANG, fonte:FONTE})});
+              email:em, lang:LANG, fonte:FONTE, credito_token:BUONO||undefined})});
           if(r && r.stato==='inviata'){ pm.style.color='var(--brand-chiaro)'; pm.textContent='✅ '+t('prev_inviato'); bpm.disabled=true; }
           else{ pv.style.color='var(--rosso)'; pv.textContent='❌ '+((r&&r.errore)?fraseErrore(r.errore):t('prev_errore')); }
         });

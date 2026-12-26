@@ -10,6 +10,7 @@ Fix: `_email_esito_richiesta` (rifiutata/scaduta, 'nessun addebito', onesta) chi
 dal rifiuto e dallo sweep (che ora distingue 'in_attesa_host' da un vero hold di
 pagamento). L'email di recupero classica per l'instant-book non pagato e' INVARIATA.
 """
+import contextlib
 import json
 import shutil
 import tempfile
@@ -98,10 +99,10 @@ class TestEmailEsitoRichiesta(unittest.TestCase):
                {"alloggio_id": slug, "da": "2026-09-01", "a": "2026-09-30",
                 "unita_totali": 1, "prezzo_netto_cents": 10000}, {"X-Host-Token": self.tok})
 
-    def _book(self, slug):
+    def _book(self, slug, buono=None):
         _, q = self.g("POST", "/api/concierge/quote",
                       {"alloggio_id": slug, "check_in": "2026-09-10",
-                       "check_out": "2026-09-12", "party": 2})
+                       "check_out": "2026-09-12", "party": 2, "credito_token": buono})
         _, b = self.g("POST", "/api/concierge/book",
                       {"quote_token": q["quote_token"], "email": "cliente@er.it"})
         return b["riferimento"]
@@ -139,6 +140,34 @@ class TestEmailEsitoRichiesta(unittest.TestCase):
         self.assertIn("non ha potuto accettare", ogg)
         self.assertIn("Nessun addebito", corpo)
         self.assertNotIn("pagamento non", corpo.lower())
+
+    def test_l_host_approva_ma_il_buono_e_gia_speso_il_cliente_lo_sa(self):
+        """25/12/2026: fra la richiesta e l'approvazione passano fino a 24 ore. Se intanto il buono
+        e' stato speso altrove la richiesta si chiudeva, l'host leggeva 409 e il cliente aspettava
+        per sempre. Il buono speso e' vero, e la stanza torna prenotabile; il guasto si finge."""
+        buono = self.sis.domanda.emette_credito_fondatore("cliente@er.it", "Roma")
+        guasto = mock.patch.object(self.r, "_consuma_credito", return_value="errore")
+        for slug, detto, durante in (("casa-b", "il buono", contextlib.nullcontext()),
+                                     ("casa-c", "tecnico", guasto)):
+            with self.subTest(slug=slug):
+                self._pubblica(slug, "su_richiesta")
+                ref = self._book(slug, buono if slug == "casa-b" else None)
+                if slug == "casa-b":
+                    self.assertEqual(json.loads(self.sis.pagamenti_pendenti.info(ref)["corpo_json"])
+                                     ["sconto_credito_cents"], 500)             # la premessa
+                    self._pubblica("altrove", "immediata")
+                    self._book("altrove", buono)                                # speso qui
+                prima = len(self.sis.email_provider.inviate)
+                with durante:
+                    s, c = self.g("POST", "/api/host/richieste/approva",
+                                  {"riferimento": ref}, {"X-Host-Token": self.tok})
+                self.assertEqual(s, 409, c)
+                got = self._al_cliente(prima)
+                self.assertEqual(len(got), 1)
+                self.assertIn(detto, got[0][2])
+                self.assertIn("Nessun addebito", got[0][2])
+                self.assertNotIn("non ha risposto", got[0][1] + got[0][2])
+                self.assertNotEqual(self._book(slug), ref)                      # date libere
 
     def test_scadenza_richiesta_email_onesta_non_pagamento_fallito(self):
         self._pubblica("casa-s", "su_richiesta")

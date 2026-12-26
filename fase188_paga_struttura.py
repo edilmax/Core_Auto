@@ -73,6 +73,7 @@ def _intero(v: Any, default: int = 0) -> int:
 
 def calcola(prezzo_cents: Any, notti: Any, commissione_cents: Any, *,
             base_servizio_cents: Any = None,
+            sconto_nostro_cents: Any = 0,
             psp_bps: int = _PSP_BPS_DEFAULT,
             valuta_estera: bool = False,
             servizio_bps: int = SERVIZIO_BPS,
@@ -85,7 +86,8 @@ def calcola(prezzo_cents: Any, notti: Any, commissione_cents: Any, *,
     Input: prezzo TOTALE del soggiorno (== prezzo online pulito, tassa di soggiorno compresa),
     notti, commissione gia' calcolata dalla rampa. `base_servizio_cents`: il soggiorno SENZA la
     tassa di soggiorno, che e' del Comune e su cui il servizio non si prende (assente = il
-    prezzo). Output:
+    prezzo). `sconto_nostro_cents`: il buono dell'ospite, GIA' tolto dal prezzo: lo paghiamo noi,
+    quindi esce dall'anticipo e non dal saldo dell'host (voce 334). Output:
       ospite_paga_totale_cents -> quanto spende l'ospite scegliendo 'in struttura' (= prezzo)
       anticipo_online_cents    -> addebitato SUBITO sulla carta (commissione + servizio + carta)
       saldo_in_loco_cents      -> pagato all'host di persona (== prezzo - anticipo)
@@ -93,7 +95,7 @@ def calcola(prezzo_cents: Any, notti: Any, commissione_cents: Any, *,
       fee_cents                -> il servizio, a carico dell'HOST (ricavo BookinVIP)
       gateway_cents            -> copertura carta assorbita dall'HOST
       host_incassa_cents       -> netto host (== saldo, tutto diretto)
-      noi_incassiamo_cents     -> commissione + servizio (il gateway copre Stripe, non e' ricavo)
+      noi_incassiamo_cents     -> commissione + servizio - buono (il gateway copre Stripe)
     Robusto: input assurdi -> valori coerenti, mai negativi, mai solleva."""
     prezzo = max(0, _intero(prezzo_cents))
     n = max(1, _intero(notti, 1))
@@ -119,7 +121,7 @@ def calcola(prezzo_cents: Any, notti: Any, commissione_cents: Any, *,
     # converge in pochi passi (l'incremento cala di ~3,25% a passo); iterare invece di fare 2 sole
     # passate rende il gateway ESATTO a QUALSIASI grandezza -> niente sotto-copertura di Stripe
     # nemmeno su prenotazioni enormi (bug provato dal test P0 a 1M: 2 passate lasciavano un buco).
-    nostro = comm + servizio
+    nostro = max(0, comm + servizio - max(0, _intero(sconto_nostro_cents)))
     anticipo = nostro + _gw(nostro)
     for _ in range(8):
         nuovo = nostro + _gw(anticipo)

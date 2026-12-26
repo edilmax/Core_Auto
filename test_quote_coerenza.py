@@ -85,10 +85,11 @@ class TestQuoteCoerenza(unittest.TestCase):
                    "unita_totali": 3,
                    "prezzo_netto_cents": rnd.choice([700, 4900, 10000, 55000, 240000])}, H)
                 slugs.append(slug)
-            _, dom = g("POST", "/api/domanda", {"email": "cli@qc.it", "citta": "roma"})
-            cred = dom["credito_token"]
+            # dal 23/9/2026 la rotta non da' buoni per una citta' con case: qui il token era vuoto e
+            # nessun preventivo portava uno sconto. Lo emette il gestore, come nelle altre prove.
+            cred = sis.domanda.emette_credito_fondatore("cli@qc.it", "roma")
 
-            viol, n200 = [], 0
+            viol, n200, scontati = [], 0, 0
             for i in range(100):    # guardia quotidiana snella; il martello 1000 e' gia' passato
                 slug = rnd.choice(slugs)
                 off = rnd.randint(0, 88)
@@ -107,6 +108,7 @@ class TestQuoteCoerenza(unittest.TestCase):
                 netto, comm = q["prezzo_netto_cents"], q["commissione_cents"]
                 nh, cp = q["netto_host_cents"], q["costo_pagamento_cents"]
                 tassa, sc = q["tassa_soggiorno_cents"], q["sconto_credito_cents"]
+                scontati += sc > 0
                 lst = q.get("prezzo_listino_cents", netto)
                 if tot != guest + tassa:
                     viol.append(("A", i, tot, guest, tassa))
@@ -137,6 +139,7 @@ class TestQuoteCoerenza(unittest.TestCase):
                             if b.get(k) != q.get(k):
                                 viol.append(("G", i, k, q.get(k), b.get(k)))
             self.assertGreater(n200, 60, "troppi preventivi rifiutati: setup rotto?")
+            self.assertGreater(scontati, 0, "nessun preventivo col buono: (B) non ha guardato lo sconto")
             self.assertEqual(viol, [], "la matematica visibile NON quadra: %r" % viol[:6])
         finally:
             shutil.rmtree(d, ignore_errors=True)

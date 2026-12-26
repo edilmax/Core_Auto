@@ -200,6 +200,16 @@ class TestRicerca(unittest.TestCase):
         r = self.cat.cerca(CriteriRicerca(citta="Roma"))
         self.assertEqual(r["totale"], 2)
 
+    def test_la_citta_si_trova_anche_con_le_accentate_scritte_maiuscole(self):
+        """25/12/2026: `LOWER` di SQLite abbassa solo l'ASCII. Chi scriveva «FORLÌ» vedeva la pagina
+        vuota con la casa pubblicata, e gli si prometteva il buono di una citta' senza case."""
+        self.cat.pubblica(_scheda("f", citta="Forlì"))
+        self.cat.pubblica(_scheda("e", citta="Évora"))
+        for scritta in ("Forlì", "FORLÌ", " forlì ", "évora", "ÉVORA"):
+            with self.subTest(scritta=scritta):
+                self.assertEqual(self.cat.cerca(CriteriRicerca(citta=scritta))["totale"], 1)
+        self.assertEqual(self.cat.cerca(CriteriRicerca(citta="forli"))["totale"], 0)
+
     def test_filtro_prezzo_range(self):
         r = self.cat.cerca(CriteriRicerca(prezzo_min_cents=12000,
                                           prezzo_max_cents=18000))

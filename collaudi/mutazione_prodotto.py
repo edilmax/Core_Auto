@@ -1853,6 +1853,16 @@ def pezzo_richiesto(argv):
     return k, di
 
 
+def frase_del_verde(esiti, rinunce):
+    """L'ultima riga di un giro verde. Un pezzo parla dei SUOI punti: della PR intera parla il gate,
+    che aspetta tutti i pezzi."""
+    altri = rinunce["degli_altri_pezzi"]
+    if altri:
+        return ("I %d punti di questo pezzo sono sorvegliati. Gli altri %d li giudicano gli altri "
+                "pezzi: questo registro da solo non parla della PR intera." % (len(esiti), altri))
+    return "Ogni riga cambiata e' sorvegliata: un guasto li' verrebbe visto."
+
+
 def giro_sul_diff(base="HEAD~1", tetto=40, tetto_test=8, pezzo=(0, 1)):
     """Genera i mutanti SULLE RIGHE APPENA CAMBIATE e chiede: qualcuno se ne accorgerebbe?
 
@@ -2740,7 +2750,7 @@ if __name__ == "__main__" and "--diff" in sys.argv:
             print("Queste righe sono state cambiate e NESSUN test si accorgerebbe se fossero "
                   "sbagliate.")
         sys.exit(_uscita)
-    print("\nOgni riga cambiata e' sorvegliata: un guasto li' verrebbe visto.")
+    print("\n" + frase_del_verde(_esiti, _rinunce))
     sys.exit(0)
 
 

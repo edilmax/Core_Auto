@@ -92,7 +92,7 @@ class TestCreditoValuta(unittest.TestCase):
         # REGOLA NUOVA (fondatore, 2026-09-23): la rotta non emette crediti su citta'
         # CON alloggi (questi test ne hanno uno pubblicato in setUp); il token per
         # provare la VALUTA lo emette il gestore, stessa firma del sistema.
-        self.assertEqual(dom.get("credito_token"), "",
+        self.assertEqual(dom.get("credito_cents"), 0,
                          "credito emesso su citta' con alloggi: regola violata")
         return self.sis.domanda.emette_credito_fondatore("cli@cv.it", "roma")
 

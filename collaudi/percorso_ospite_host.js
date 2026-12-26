@@ -50,6 +50,9 @@
  *              BASE_VISIVO=http://127.0.0.1:8099 ATTESO=rifiuto  node collaudi/percorso_ospite_host.js
  * Uscita 0 = il percorso e' andato come deve. Uscita 1 = si e' rotto, e dove.
  */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { chromium } = require('playwright');
 
 const BASE = process.env.BASE_VISIVO || 'http://127.0.0.1:8099';
@@ -163,6 +166,88 @@ async function prenotaComeOspite(browser, sacco) {
   return { riferimento, messaggio, arrivatoInFondo: deciso };
 }
 
+/**
+ * IL BUONO DELLA LISTA D'ATTESA (25/12/2026), dal vuoto allo sconto. Fino a quel giorno l'email
+ * prometteva 5 euro con un link che NESSUNA pagina leggeva: in Python era tutto verde. Qui la
+ * persona lascia l'email dove non c'e' niente, l'host apre li' la prima casa, e il link col buono
+ * deve togliere 5 euro sullo schermo; ricaricando la pagina il buono c'e' ancora; in un'altra
+ * citta' la pagina dice perche' non vale.
+ */
+async function buonoDalLink(browser, sacco) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  sorveglia(page, 'BUONO', sacco);
+  const citta = 'Matera', slug = 'sassi-buono-visivo';
+  const manda = async (percorso, data, headers) => {
+    const r = await ctx.request.post(BASE + percorso, { data, headers });
+    return { stato: r.status(), corpo: await r.json() };
+  };
+  const quote = () => page.waitForSelector('#mQuote .riga-prezzo.tot', { timeout: 20000 })
+    .then(() => page.innerText('#mQuote'));
+
+  // 1. dove non c'e' niente la pagina dice PRIMA il minimo, e dopo l'iscrizione promette il buono
+  await page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 20000 });
+  await page.waitForSelector('#citta', { timeout: 20000 });
+  await page.fill('#citta', citta);
+  await page.click('#btnCerca');
+  await page.waitForSelector('#wl_email', { timeout: 20000 });
+  const invito = await page.innerText('#risultati');
+  esigi(/\b5\s?€/.test(invito) && /\b200\s?€/.test(invito),
+    `il minimo del buono non si legge prima di lasciare l'email: ${JSON.stringify(invito.slice(0, 300))}`);
+  await page.fill('#wl_email', 'buono.percorso@visivo.it');
+  const [risposta] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/api/domanda'), { timeout: 20000 }),
+    page.click('#wl_btn'),
+  ]);
+  const iscritto = await risposta.json();
+  await page.waitForFunction(() => document.getElementById('wl_msg').textContent.length > 5);
+  const promessa = await page.innerText('#wl_msg');
+  esigi(iscritto.credito_cents === 500 && promessa.includes(citta) && promessa.includes('200'),
+    `iscritto dove non c'e' niente, ma la pagina dice ${JSON.stringify(promessa)}`);
+  // il buono NON sta nella risposta: l'indirizzo lo scrive chiunque. Il banco lo lascia in un file.
+  const buono = fs.readFileSync(path.join(os.tmpdir(),
+    `bookinvip_buono_visivo_${new URL(BASE).port}.txt`), 'ascii');
+  esigi(buono.length > 40 && !JSON.stringify(iscritto).includes(buono.split('.').pop()),
+    `il sito consegna il buono a chi scrive un indirizzo: ${JSON.stringify(iscritto).slice(0, 200)}`);
+
+  // 2. l'host apre li' la prima casa, 210 euro a notte
+  const host = await manda('/api/host/login', { email: CRED_HOST.em, password: CRED_HOST.pw });
+  const chiave = { 'X-Host-Token': host.corpo.token || '' };
+  const casa = await manda('/api/host/pubblica', {
+    slug, titolo: 'Casa nei Sassi', citta, paese: 'IT', cin: 'IT077014C2X5V0ABCD',
+    prezzo_notte_cents: 21000, capacita: 4, lat_micro: 40666400, lon_micro: 16604300,
+    camere: 1, bagni: 1, servizi: [], politica_cancellazione: 'flessibile' }, chiave);
+  const date = await manda('/api/host/disponibilita_range', {
+    alloggio_id: slug, da: fraOggiPiu(1), a: fraOggiPiu(60), unita_totali: 1,
+    prezzo_netto_cents: 21000 }, chiave);
+  esigi(casa.stato === 201 && date.stato < 300,
+    `la casa di prova non si apre: ${casa.stato} ${JSON.stringify(casa.corpo)} · ${date.stato}`);
+
+  // 3. il link dell'email: lo sconto si vede, e l'indirizzo non porta piu' il buono
+  await page.goto('about:blank');
+  await page.goto(`${BASE}/?apri=${slug}#credito=${encodeURIComponent(buono)}`,
+    { waitUntil: 'domcontentloaded', timeout: 20000 });
+  const col = await quote();
+  esigi(await page.locator('#rigaBuono').count() === 1 && /420/.test(col) && /415/.test(col),
+    `il link col buono non toglie 5 euro da 420: a schermo ${JSON.stringify(col.slice(0, 300))}`);
+  esigi(!page.url().includes('credito'), `il buono resta scritto nell'indirizzo: ${page.url().slice(0, 80)}`);
+
+  // 4. domani: stesso dispositivo, link qualunque
+  await page.goto('about:blank');
+  await page.goto(`${BASE}/?apri=${slug}`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  await quote();
+  esigi(await page.locator('#rigaBuono').count() === 1, 'il giorno dopo il buono e\' sparito');
+
+  // 5. in un'altra citta' niente sconto, e si dice perche'
+  await page.goto('about:blank');
+  await page.goto(`${BASE}/?apri=attico-roma-visivo`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  await quote();
+  esigi(await page.locator('#rigaBuono').count() === 0 && await page.locator('#buonoNo').count() === 1,
+    'a Roma il buono di Matera sconta, o la pagina non dice perche\' non vale');
+  console.log(`\n[BUONO] ${JSON.stringify(col.slice(0, 160))}`);
+  await ctx.close();
+}
+
 (async () => {
   console.log(`====== IL PERCORSO (atto: ${ATTESO === 'conferma' ? 'LA PRENOTAZIONE ARRIVA ALL\'HOST' : 'SENZA INCASSO NON ESCE NIENTE'}) ======`);
   console.log('server: ' + BASE);
@@ -210,6 +295,7 @@ async function prenotaComeOspite(browser, sacco) {
           `l'host vede la prenotazione ma non la data ${giorno} scelta dall'ospite`);
       }
     }
+    await buonoDalLink(browser, sacco);
   } else {
     // ATTO 2 — la regola dei soldi vista dall'ospite: se l'incasso non si puo' fare,
     // non deve uscire NIENTE che valga come prenotazione.

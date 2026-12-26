@@ -175,7 +175,9 @@ class RegistroCreditiUsati:
     def libera(self, credito_id: Any, riferimento: Any) -> bool:
         """EN1 (8/11): il credito si brucia alla prenotazione, prima del pagamento; se quella
         scade senza essere pagata torna spendibile. Solo se era bruciato per QUESTA prenotazione:
-        True se e' stato liberato, False se non c'era niente di suo da liberare."""
+        True se e' stato liberato, False se non c'era niente di suo da liberare. Anche la carta si
+        scioglie da quella prenotazione, o alla prossima con lo stesso credito `lega_carta`
+        rifiuterebbe chi ha gia' pagato."""
         if not (isinstance(credito_id, str) and credito_id.strip() and riferimento):
             return False
         con = self._apri()
@@ -183,6 +185,8 @@ class RegistroCreditiUsati:
             with con:
                 cur = con.execute("DELETE FROM crediti_usati WHERE credito_id=? AND riferimento=?",
                                   (credito_id, str(riferimento)))
+                con.execute("DELETE FROM carta_impronte WHERE credito_id=? AND riferimento=?",
+                            (credito_id, str(riferimento)))
             return cur.rowcount == 1
         finally:
             con.close()

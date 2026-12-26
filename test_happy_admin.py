@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import fase85_pagamenti_stripe as _stripe
 import fase181_audit_console as _audit
@@ -487,13 +488,17 @@ class HappyAdmin(unittest.TestCase):
         """La moderazione ha effetto VERO: sospeso -> sparisce dalla vetrina; ripubblicato
         -> ricompare."""
         self.assertEqual(len(self.g("GET", "/api/catalogo")[1]["risultati"]), 1)
-        out = self.rotta("POST", "/api/admin/alloggio_stato", 200,
-                         {"slug": self.slug, "stato": "sospeso"}, self.AKB)
-        self.assertEqual(out, {"stato": "sospeso"})
+        avvisi = mock.patch.object(self.r, "_avvisa_domanda_ospiti")      # la lista d'attesa
+        with avvisi as avviso:
+            out = self.rotta("POST", "/api/admin/alloggio_stato", 200,
+                             {"slug": self.slug, "stato": "sospeso"}, self.AKB)
+        self.assertEqual((out, avviso.call_count), ({"stato": "sospeso"}, 0))
         self.assertEqual(self.g("GET", "/api/catalogo")[1]["risultati"], [])
-        out = self.rotta("POST", "/api/admin/alloggio_stato", 200,
-                         {"slug": self.slug, "stato": "pubblicato"}, self.AKB)
+        with avvisi as avviso:
+            out = self.rotta("POST", "/api/admin/alloggio_stato", 200,
+                             {"slug": self.slug, "stato": "pubblicato"}, self.AKB)
         self.assertEqual(out, {"stato": "pubblicato"})
+        avviso.assert_called_once_with("", self.slug)
         self.assertEqual(len(self.g("GET", "/api/catalogo")[1]["risultati"]), 1)
 
     def test_admin_cancella_attivita_host_senza_obblighi(self):

@@ -137,6 +137,12 @@ def _prepara(porta):
       {"alloggio_id": "attico-roma-visivo", "da": oggi.isoformat(),
        "a": (oggi + datetime.timedelta(days=120)).isoformat(),
        "unita_totali": 3, "prezzo_netto_cents": 18000}, {"X-Host-Token": tok})
+    # IL BUONO DELLA LISTA D'ATTESA (25/12/2026): il sito non lo consegna nella risposta, arriva solo
+    # nella casella di posta, che un banco non ha. E' lo stesso che partirebbe con l'email (uno per
+    # persona e citta'): `percorso_ospite_host.js`, atto «buono», lo legge da questo file.
+    with open(os.path.join(tempfile.gettempdir(), "bookinvip_buono_visivo_%d.txt" % porta), "w",
+              encoding="ascii") as f:
+        f.write(sistema.domanda.emette_credito_fondatore("buono.percorso@visivo.it", "Matera"))
     if os.environ.get("STRIPE_FINTO", "") == "1":
         # il provider del banco crea sessioni deterministiche senza rete: legge
         # _provider_finto() in testa al file (voucher_pin_checkin.js e' il suo cliente)

@@ -428,6 +428,15 @@ Viaggio: al massimo **50 €** (5.000 centesimi, nella valuta della prenotazione
 e al riscatto non può superare il nostro margine su quella prenotazione
 (`fase59_concierge.py:535-536`).
 
+**Il buono della lista d'attesa** è un'altra cosa. Chi lascia l'email per una città dove non
+abbiamo ancora case riceve **5 €**, spendibili **una volta sola, in quella città**, per un
+soggiorno da **200 €** in su (tassa di soggiorno esclusa), con l'annuncio in euro. Vale **180 giorni**
+(`CREDITO_FONDATORE_CENTS`, `MINIMO_CREDITO_CENTS`, `GIORNI_VALIDITA`, `fase158_domanda.py`; D-18).
+- Lo sconto è **intero o niente**, anche con un host a commissione zero (`_sconto_credito`, `fase59_concierge.py`).
+- Lo **paghiamo noi**, non l'host: anche in struttura (`sconto_nostro_cents`, `fase188_paga_struttura.py`).
+- Arriva **solo per email**, quando la città apre: il sito non lo mostra a chi scrive l'indirizzo di un altro (`_avvisa_lista`, `fase83_server.py`).
+- **Una carta, un solo buono**: chi ne usa un secondo con la stessa carta viene rimborsato e la prenotazione non parte (`_lock_carta_credito`, `fase83_server.py`). È scritto prima, nelle otto lingue.
+
 ### 1.7 Paga in struttura — ACCESO in produzione
 
 Misurato il 2026-10-13 sul server: `PAGA_STRUTTURA_ATTIVO=1`.
@@ -572,6 +581,13 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 - *Decisione:* l'ospite spende uguale online e in struttura; il servizio del 3% del soggiorno lo paga l'host. Chi cancella perde l'anticipo e paga la penale della politica dell'host, col tetto di una notte: va all'host, tolta la tariffa tecnica, dopo 7 giorni. Nelle 48 ore non perde niente. Anticipo e penale entrano nel giornale.
 - *Perché:* la penale restava a noi e all'ospite non era scritta da nessuna parte; l'anticipo non entrava nei conti.
 - *Fonte:* voci 316 e 323 di `RIPRENDI_QUI.md`; guardie `test_paga_struttura_e2e.TestLaPenaleInStrutturaVaAllHost` e `TestLAnticipoEntraNeiConti`.
+
+**D-18 · 2026-12-25 · Il buono della lista d'attesa: 5 € interi da 200 € in su** — ✅ VALIDA
+- *Chi:* proposta di Claude, confermata dal fondatore il 25/12 («ero d'accordo con te con quello che hai detto prima»).
+- *Decisione:* 5 € interi da 200 € in su, niente sotto; solo nella città per cui è nato; il minimo si dice prima che la persona lasci l'email.
+- *Perché:* con l'host a commissione zero lo sconto veniva tagliato a zero, mentre l'email lo prometteva.
+- *Quanto ci costa:* a commissione zero, su 200 € online, prima delle tasse, ci restano 1,82 € con una carta europea comune; con la carta più cara ne perdiamo 1,59.
+- *Fonte:* voci 317 (c) e 334 di `RIPRENDI_QUI.md`; costanti in `fase158_domanda.py`.
 
 ### Domande aperte — le decide il fondatore (soldi e strategia)
 

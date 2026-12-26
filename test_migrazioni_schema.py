@@ -1089,6 +1089,7 @@ class TestMigrazioneDomandaFase158(BaseMigrazione, unittest.TestCase):
     )
     TABELLE = (("domanda", ("email", "citta", "check_in", "check_out", "party", "ts"),
                 "email, citta"),)
+    COLONNE_AGGIUNTE = {"domanda": ("lang", "avvisato_ts")}
 
     def apri(self, percorso):
         from fase158_domanda import crea_gestore_domanda

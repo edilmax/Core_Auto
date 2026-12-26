@@ -235,17 +235,23 @@ class ChatbotGuest:
         try:
             res = self._cat.cerca(criteri)
         except Exception:
+            # un catalogo che non risponde non e' una citta' vuota: niente buono promesso
             logger.warning("concierge cerca: ISOLATO", exc_info=True)
-            res = None
+            return self._out("cerca", "Catalogo non disponibile ora." if it else
+                             "Catalog unavailable.", "errore")
         risultati = (res or {}).get("risultati") or []
         if not risultati:
+            # il minimo si dice PRIMA che lasci l'email (voce 317 c), con le cifre del motore
+            from fase158_domanda import CREDITO_FONDATORE_CENTS, MINIMO_CREDITO_CENTS
             return self._out("cerca",
                              ("Ancora niente a %s: SCRIVIMI QUI la tua email (basta "
-                              "l'indirizzo) e ti avviso appena arriva un alloggio — con "
-                              "un Credito di benvenuto per te." % citta) if it else
-                             ("Nothing in %s yet: TYPE YOUR EMAIL HERE and I'll notify "
-                              "you the moment a listing arrives — with a welcome credit."
-                              % citta), "catalogo")
+                              "l'indirizzo) e ti avviso appena apriamo, con un buono da %d € per "
+                              "un soggiorno li' da %d € in su." if it else
+                              "Nothing in %s yet: TYPE YOUR EMAIL HERE and I'll notify you as "
+                              "soon as we open, with a %d € voucher for a stay there of %d € or "
+                              "more.")
+                             % (citta, CREDITO_FONDATORE_CENTS // 100,
+                                MINIMO_CREDITO_CENTS // 100), "catalogo")
         righe, lista = [], []
         for i, r in enumerate(risultati[:3], 1):
             titolo = str(r.get("titolo") or "")[:60]

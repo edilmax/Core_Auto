@@ -81,15 +81,19 @@ class TestBombardamentoCredito(unittest.TestCase):
             oggi = datetime.date.today()
             N = 10
             for i in range(N):
-                g("POST", "/api/host/pubblica",
-                  {"slug": "casa%d" % i, "titolo": "C%d" % i, "citta": "Roma",
-                   "prezzo_notte_cents": 20000, "capacita": 4}, H)
+                # senza paese e CIN l'annuncio non nasceva (422) e nessuno comprava niente
+                s, c = g("POST", "/api/host/pubblica",
+                         {"slug": "casa%d" % i, "titolo": "C%d" % i, "citta": "Roma",
+                          "paese": "IT", "cin": "IT012034B4ABC1DEFG",
+                          "prezzo_notte_cents": 20000, "capacita": 4}, H)
+                self.assertIn(s, (200, 201), c)
                 g("POST", "/api/host/disponibilita_range",
                   {"alloggio_id": "casa%d" % i, "da": oggi.isoformat(),
                    "a": (oggi + datetime.timedelta(days=60)).isoformat(),
                    "unita_totali": 1, "prezzo_netto_cents": 20000}, H)
-            _, dom = g("POST", "/api/domanda", {"email": "cli@c.it", "citta": "roma"})
-            cred = dom["credito_token"]
+            # dal 23/9/2026 la rotta non da' buoni per una citta' con case: qui il token era vuoto e
+            # la prova verde senza nessuno sconto. Lo emette il gestore, come nelle altre prove.
+            cred = sis.domanda.emette_credito_fondatore("cli@c.it", "roma")
             ci = (oggi + datetime.timedelta(days=3)).isoformat()
             co = (oggi + datetime.timedelta(days=5)).isoformat()
             barrier = threading.Barrier(N)
@@ -130,10 +134,9 @@ class TestBombardamentoCredito(unittest.TestCase):
             conu = sqlite3.connect(f"{d}/cu.db")
             n_usati = conu.execute("SELECT COUNT(*) FROM crediti_usati").fetchone()[0]
             conu.close()
-            self.assertLessEqual(tot_sconto, 500,
-                                 "DOUBLE-SPEND: sconto totale %d > nominale 500" % tot_sconto)
-            self.assertLessEqual(n_con_sconto, 1, "piu' di un pagato con lo stesso credito")
-            self.assertLessEqual(n_usati, 1, "credito consumato piu' di una volta")
+            self.assertEqual(tot_sconto, 500, "un buono da 500: speso piu' volte, o mai")
+            self.assertEqual(n_con_sconto, 1, "un pagato solo con lo stesso credito")
+            self.assertEqual(n_usati, 1, "il credito si consuma una volta")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

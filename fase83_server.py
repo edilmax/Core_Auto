@@ -483,7 +483,11 @@ ETICHETTE_UI: Dict[str, Dict[str, str]] = {
     "chat_chiudi_title": {"it": "Chiudi", "en": "Close", "es": "Cerrar", "fr": "Fermer", "de": "Schließen", "pt": "Fechar", "ja": "閉じる", "zh": "关闭"},
     # --- stato vuoto / lista d'attesa ---
     "empty_titolo": {"it": "Fase di test: servizio migliore, più risparmio", "en": "Test phase: a better service, more savings", "es": "Fase de pruebas: mejor servicio, más ahorro", "fr": "Phase de test : un meilleur service, plus d'économies", "de": "Testphase: besserer Service, mehr Ersparnis", "pt": "Fase de testes: melhor serviço, mais economia", "ja": "テスト期間中：より良いサービスと、もっとお得に", "zh": "测试阶段：更好的服务，更多实惠"},
-    "empty_lascia": {"it": "Stiamo affinando tutto per offrirti un servizio migliore e prezzi più bassi. Lascia la tua email: ti avvisiamo appena apriamo nella tua città e ricevi subito uno sconto di 5 € sulla tua prima prenotazione.", "en": "We're fine-tuning everything to bring you a better service and lower prices. Leave your email: we'll notify you as soon as we open in your city and you'll get a 5 € discount on your first booking.", "es": "Estamos puliendo todo para ofrecerte un mejor servicio y precios más bajos. Deja tu correo: te avisamos en cuanto abramos en tu ciudad y tendrás un descuento de 5 € en tu primera reserva.", "fr": "Nous peaufinons tout pour vous offrir un meilleur service et des prix plus bas. Laissez votre e-mail : nous vous prévenons dès l'ouverture dans votre ville et vous obtenez 5 € de réduction sur votre première réservation.", "de": "Wir feilen an allem, um dir einen besseren Service und niedrigere Preise zu bieten. Hinterlasse deine E-Mail: Wir benachrichtigen dich, sobald wir in deiner Stadt öffnen, und du erhältst 5 € Rabatt auf deine erste Buchung.", "pt": "Estamos aprimorando tudo para oferecer um serviço melhor e preços mais baixos. Deixe o seu e-mail: avisamos assim que abrirmos na sua cidade e você ganha 5 € de desconto na primeira reserva.", "ja": "より良いサービスと低い価格のため、今は調整中です。メールアドレスを登録してください。あなたの街でオープンしたらすぐお知らせし、初回予約に使える5ユーロの割引を差し上げます。", "zh": "我们正在精心打磨，为你带来更好的服务和更低的价格。留下你的邮箱：你所在城市一开放我们就通知你，并立即获得首笔预订5欧元的优惠。"},
+    # le cifre del buono scritte qui e in `buono_non_qui` sono quelle del motore (fase158): guardia
+    # `TestIlBloccoVuotoDellaHomePrometteIlCreditoVERO`
+    "empty_lascia": {"it": "Stiamo affinando tutto per offrirti un servizio migliore e prezzi più bassi. Lascia la tua email: se nella tua città non ci siamo ancora, ti avvisiamo appena apriamo e ricevi un buono da 5 € per un soggiorno lì, da 200 € in su.", "en": "We're fine-tuning everything to bring you a better service and lower prices. Leave your email: if we're not in your city yet, we'll notify you as soon as we open and you'll get a 5 € voucher for a stay there of 200 € or more.", "es": "Estamos puliendo todo para ofrecerte un mejor servicio y precios más bajos. Deja tu correo: si todavía no estamos en tu ciudad, te avisamos en cuanto abramos y recibes un vale de 5 € para una estancia allí de 200 € o más.", "fr": "Nous peaufinons tout pour vous offrir un meilleur service et des prix plus bas. Laissez votre e-mail : si nous ne sommes pas encore dans votre ville, nous vous prévenons dès l'ouverture et vous recevez un bon de 5 € pour y réserver un séjour à partir de 200 €.", "de": "Wir feilen an allem, um dir einen besseren Service und niedrigere Preise zu bieten. Hinterlasse deine E-Mail: Sind wir noch nicht in deiner Stadt, benachrichtigen wir dich, sobald wir dort öffnen, und du erhältst einen Gutschein über 5 € für einen Aufenthalt dort ab 200 €.", "pt": "Estamos aprimorando tudo para oferecer um serviço melhor e preços mais baixos. Deixe o seu e-mail: se ainda não estamos na sua cidade, avisamos assim que abrirmos e você recebe um vale de 5 € para uma estadia lá a partir de 200 €.", "ja": "より良いサービスと低い価格のため、今は調整中です。メールアドレスを登録してください。あなたの街にまだ宿がない場合は、オープンしたらすぐお知らせし、その街での200ユーロ以上の宿泊に使える5ユーロのクーポンを差し上げます。", "zh": "我们正在精心打磨，为你带来更好的服务和更低的价格。留下你的邮箱：如果我们还没有进入你想去的城市，一开放就会通知你，并送你一张5欧元优惠券，可用于在当地预订200欧元及以上的住宿。"},
+    "buono_riga": {"it": "Il tuo buono", "en": "Your voucher", "es": "Tu vale", "fr": "Votre bon", "de": "Dein Gutschein", "pt": "O seu vale", "ja": "クーポン", "zh": "您的优惠券"},
+    "buono_non_qui": {"it": "Il tuo buono qui non si applica: vale una volta sola, nella città per cui lo hai ricevuto, sugli annunci con prezzo in euro, per un soggiorno da 200 € in su (tassa di soggiorno esclusa), entro la data scritta nell'email. Se è fermo su una prenotazione non pagata, torna valido quando quella scade.", "en": "Your voucher does not apply here: it is valid once, in the city you received it for, on listings priced in euros, for a stay of 200 € or more (tourist tax excluded), until the date in the email. If it is held by an unpaid booking, it becomes valid again when that booking expires.", "es": "Tu vale no se aplica aquí: sirve una sola vez, en la ciudad para la que lo recibiste, en anuncios con precio en euros, para una estancia de 200 € o más (tasa turística excluida), hasta la fecha indicada en el correo. Si está retenido en una reserva sin pagar, vuelve a valer cuando esta caduca.", "fr": "Votre bon ne s'applique pas ici : il est valable une seule fois, dans la ville pour laquelle vous l'avez reçu, pour les annonces au prix affiché en euros, pour un séjour à partir de 200 € (hors taxe de séjour), jusqu'à la date indiquée dans l'e-mail. S'il est bloqué par une réservation non payée, il redevient valable quand celle-ci expire.", "de": "Dein Gutschein gilt hier nicht: Er ist einmal gültig, in der Stadt, für die du ihn erhalten hast, für Unterkünfte mit Preis in Euro, für einen Aufenthalt ab 200 € (ohne Kurtaxe), bis zum Datum in der E-Mail. Hängt er an einer unbezahlten Buchung, gilt er wieder, sobald diese verfällt.", "pt": "O seu vale não se aplica aqui: vale uma só vez, na cidade para a qual o recebeu, em anúncios com preço em euros, para uma estadia a partir de 200 € (sem a taxa de turismo), até à data indicada no e-mail. Se estiver preso a uma reserva não paga, volta a valer quando ela expirar.", "ja": "このご予約にはクーポンをご利用いただけません。クーポンは、対象の街にあるユーロ建ての宿での200ユーロ以上（宿泊税を除く）の宿泊に、メールに記載の期限まで一度だけ使えます。未払いの予約で使用中の場合は、その予約が失効すると再び使えます。", "zh": "您的优惠券不适用于此处：仅限在对应城市使用一次，适用于以欧元计价的房源，住宿金额须满200欧元（不含旅游税），有效期至邮件所示日期。如被未付款的预订占用，该预订失效后即可再次使用。"},
     "ph_email": {"it": "latua@email.com", "en": "you@email.com", "es": "tu@email.com", "fr": "vous@email.com", "de": "du@email.com", "pt": "voce@email.com", "ja": "you@email.com", "zh": "you@email.com"},
     "avvisami": {"it": "Avvisami", "en": "Notify me", "es": "Avísame", "fr": "Prévenez-moi", "de": "Benachrichtige mich", "pt": "Avise-me", "ja": "通知を受け取る", "zh": "通知我"},
     "inserisci_email": {"it": "Inserisci la tua email.", "en": "Enter your email.", "es": "Introduce tu correo.", "fr": "Saisissez votre e-mail.", "de": "Gib deine E-Mail ein.", "pt": "Digite o seu e-mail.", "ja": "メールアドレスを入力してください。", "zh": "请输入您的邮箱。"},
@@ -537,8 +541,20 @@ ETICHETTE_UI: Dict[str, Dict[str, str]] = {
     "al": {"it": "Al", "en": "To", "es": "Hasta", "fr": "Au", "de": "Bis", "pt": "Até", "ja": "まで", "zh": "至"},
     "self_pass": {"it": "Check-in autonomo: mostra questo codice alla serratura", "en": "Self check-in: show this code at the lock", "es": "Auto check-in: muestra este código en la cerradura", "fr": "Auto check-in : montrez ce code à la serrure", "de": "Self-Check-in: diesen Code am Schloss zeigen", "pt": "Check-in autónomo: mostre este código na fechadura", "ja": "セルフチェックイン：このコードを鍵に提示してください", "zh": "自助入住：向门锁出示此代码"},
     # --- lista d'attesa (messaggio server) + link post-prenotazione ---
-    "wl_dest_generica": {"it": "questa destinazione", "en": "this destination", "es": "este destino", "fr": "cette destination", "de": "dieses Ziel", "pt": "este destino", "ja": "ご希望の目的地", "zh": "该目的地"},
-    "wl_msg_tpl": {"it": "Ti avvisiamo appena ci sono alloggi a %s. Hai un Credito Fondatore per la tua prima prenotazione.", "en": "We'll notify you as soon as stays are available in %s. You have a Founder Credit for your first booking.", "es": "Te avisaremos en cuanto haya alojamientos en %s. Tienes un Crédito Fundador para tu primera reserva.", "fr": "Nous vous préviendrons dès que des logements seront disponibles à %s. Vous avez un Crédit Fondateur pour votre première réservation.", "de": "Wir benachrichtigen dich, sobald in %s Unterkünfte verfügbar sind. Du hast ein Gründerguthaben für deine erste Buchung.", "pt": "Avisamos assim que houver acomodações em %s. Você tem um Crédito Fundador para a sua primeira reserva.", "ja": "%sに宿泊施設が用意でき次第お知らせします。初回予約に使える創設者クレジットをご利用いただけます。", "zh": "一旦%s有房源，我们会立即通知您。您可享创始人礼遇积分用于首次预订。"},
+    # `wl_msg_tpl` = iscritto e basta (anche l'oggetto dell'email); `wl_buono_tpl` = il buono e' nato;
+    # `wl_gia_aperta_tpl` e `wl_senza_citta` = nessun avviso partira', e lo si dice.
+    # La stessa frase va in pagina, in chat e nell'email. Le cifre le mette `_testo_buono`.
+    "wl_gia_aperta_tpl": {"it": "A %s abbiamo già alloggi: prova ad allargare la ricerca (prezzo, persone, servizi).", "en": "We already have stays in %s: try widening your search (price, guests, amenities).", "es": "Ya tenemos alojamientos en %s: prueba a ampliar la búsqueda (precio, personas, servicios).", "fr": "Nous avons déjà des logements à %s : essayez d'élargir la recherche (prix, personnes, équipements).", "de": "In %s haben wir schon Unterkünfte: Erweitere deine Suche (Preis, Personen, Ausstattung).", "pt": "Já temos alojamentos em %s: experimente alargar a pesquisa (preço, pessoas, serviços).", "ja": "%sにはすでに宿があります。条件（料金・人数・設備）を広げて検索してください。", "zh": "%s已有房源：请放宽搜索条件（价格、人数、设施）。"},
+    "wl_senza_citta": {"it": "Abbiamo la tua email, ma per avvisarti ci serve la città: cercala sul sito e lasciaci di nuovo l'email.", "en": "We have your email, but to notify you we need the city: search for it on the site and leave your email again.", "es": "Tenemos tu correo, pero para avisarte necesitamos la ciudad: búscala en el sitio y déjanos tu correo otra vez.", "fr": "Nous avons votre e-mail, mais pour vous prévenir il nous faut la ville : cherchez-la sur le site et laissez à nouveau votre e-mail.", "de": "Wir haben deine E-Mail, aber um dich zu benachrichtigen, brauchen wir die Stadt: Suche sie auf der Website und hinterlasse deine E-Mail noch einmal.", "pt": "Temos o seu e-mail, mas para avisar precisamos da cidade: pesquise-a no site e deixe o e-mail novamente.", "ja": "メールアドレスは登録しましたが、お知らせするには都市名が必要です。サイトで都市を検索し、もう一度メールアドレスを入力してください。", "zh": "我们已收到您的邮箱，但需要知道城市才能通知您：请在网站上搜索该城市，然后再次留下邮箱。"},
+    "wl_msg_tpl": {"it": "Sei in lista per %s.", "en": "You're on the list for %s.", "es": "Estás en la lista para %s.", "fr": "Vous êtes sur la liste pour %s.", "de": "Du stehst auf der Liste für %s.", "pt": "Você está na lista para %s.", "ja": "%sのリストに登録しました。", "zh": "您已加入%s的候补名单。"},
+    "wl_buono_tpl": {"it": "Ti avvisiamo appena c'è il primo alloggio a {citta}. In quell'email troverai il tuo buono da {buono} €: vale una volta sola, a {citta}, per un soggiorno da {minimo} € in su (tassa di soggiorno esclusa).", "en": "We'll notify you as soon as the first stay opens in {citta}. That email will bring your {buono} € voucher: valid once, in {citta}, for a stay of {minimo} € or more (tourist tax excluded).", "es": "Te avisamos en cuanto haya el primer alojamiento en {citta}. En ese correo encontrarás tu vale de {buono} €: sirve una sola vez, en {citta}, para una estancia de {minimo} € o más (tasa turística excluida).", "fr": "Nous vous prévenons dès le premier logement à {citta}. Cet e-mail contiendra votre bon de {buono} € : valable une seule fois, à {citta}, pour un séjour à partir de {minimo} € (hors taxe de séjour).", "de": "Wir benachrichtigen dich, sobald es die erste Unterkunft in {citta} gibt. In dieser E-Mail findest du deinen Gutschein über {buono} €: einmal gültig, in {citta}, für einen Aufenthalt ab {minimo} € (ohne Kurtaxe).", "pt": "Avisamos assim que houver o primeiro alojamento em {citta}. Nesse e-mail você encontrará o seu vale de {buono} €: vale uma só vez, em {citta}, para uma estadia a partir de {minimo} € (sem a taxa de turismo).", "ja": "{citta}に最初の宿ができ次第お知らせします。そのメールで{buono}ユーロのクーポンをお届けします。{citta}での{minimo}ユーロ以上（宿泊税を除く）の宿泊に一度だけ使えます。", "zh": "{citta}一有首个房源，我们会立即通知您。该邮件中会附上您的{buono}欧元优惠券：仅限在{citta}使用一次，住宿金额须满{minimo}欧元（不含旅游税）。"},
+    "buono_per_carta": {"it": "Vale sugli annunci con prezzo in euro. Con la stessa carta di pagamento si può usare un solo buono, anche se ne hai per altre città.", "en": "It is valid on listings priced in euros. Each payment card can be used with one voucher only, even if you have vouchers for other cities.", "es": "Sirve para anuncios con precio en euros. Con la misma tarjeta de pago solo se puede usar un vale, aunque tengas vales para otras ciudades.", "fr": "Il est valable pour les annonces au prix affiché en euros. Une même carte de paiement ne permet d'utiliser qu'un seul bon, même si vous en avez pour d'autres villes.", "de": "Er gilt für Unterkünfte mit Preis in Euro. Mit derselben Zahlungskarte kann nur ein Gutschein eingelöst werden, auch wenn du Gutscheine für andere Städte hast.", "pt": "Vale para anúncios com preço em euros. Com o mesmo cartão de pagamento só se pode usar um vale, mesmo que você tenha vales para outras cidades.", "ja": "ユーロ建ての宿でご利用いただけます。他の街のクーポンをお持ちの場合でも、同じ決済カードで使えるクーポンは1枚だけです。", "zh": "适用于以欧元计价的房源。同一张支付卡只能使用一张优惠券，即使您还有其他城市的优惠券。"},
+    "buono_carta_negata": {"it": "Con questa carta avevi già usato un altro buono, e ne vale uno solo per carta: la prenotazione non è confermata. Per usare questo buono, prenota di nuovo con un'altra carta.", "en": "You had already used another voucher with this card, and only one is allowed per card: your booking is not confirmed. To use this voucher, book again with a different card.", "es": "Con esta tarjeta ya habías usado otro vale, y solo se permite uno por tarjeta: la reserva no está confirmada. Para usar este vale, reserva de nuevo con otra tarjeta.", "fr": "Vous aviez déjà utilisé un autre bon avec cette carte, et un seul est autorisé par carte : la réservation n'est pas confirmée. Pour utiliser ce bon, réservez à nouveau avec une autre carte.", "de": "Mit dieser Karte hattest du schon einen anderen Gutschein eingelöst, und pro Karte gilt nur einer: Die Buchung ist nicht bestätigt. Um diesen Gutschein zu nutzen, buche noch einmal mit einer anderen Karte.", "pt": "Com este cartão você já tinha usado outro vale, e só é permitido um por cartão: a reserva não está confirmada. Para usar este vale, reserve novamente com outro cartão.", "ja": "このカードではすでに別のクーポンをご利用済みで、カード1枚につき使えるクーポンは1枚だけです。ご予約は確定していません。このクーポンを使うには、別のカードでもう一度ご予約ください。", "zh": "您已用此卡使用过另一张优惠券，每张卡仅限使用一张：预订未确认。如需使用此优惠券，请换一张卡重新预订。"},
+    "wl_apre_ogg": {"it":"{citta} è aperta su BookinVIP", "en": "{citta} is now open on BookinVIP", "es": "{citta} ya está abierta en BookinVIP", "fr": "{citta} est ouverte sur BookinVIP", "de": "{citta} ist jetzt auf BookinVIP", "pt": "{citta} já está aberta na BookinVIP", "ja": "BookinVIPで{citta}がオープンしました", "zh": "{citta}已在BookinVIP上线"},
+    "wl_apre_testo": {"it": "Ci avevi chiesto di avvisarti: a {citta} c'è il primo alloggio, e si può prenotare.", "en": "You asked us to let you know: the first stay in {citta} is here, and you can book it.", "es": "Nos pediste que te avisáramos: ya está el primer alojamiento en {citta} y se puede reservar.", "fr": "Vous nous aviez demandé de vous prévenir : le premier logement à {citta} est là, et vous pouvez le réserver.", "de": "Du wolltest benachrichtigt werden: Die erste Unterkunft in {citta} ist da und kann gebucht werden.", "pt": "Você pediu para ser avisado: o primeiro alojamento em {citta} chegou e já pode ser reservado.", "ja": "お知らせのご希望をいただいていた{citta}に、最初の宿ができました。ご予約いただけます。", "zh": "您曾请我们通知您：{citta}的首个房源已上线，可以预订了。"},
+    "wl_apre_vedi": {"it": "Guarda l'alloggio", "en": "See the stay", "es": "Ver el alojamiento", "fr": "Voir le logement", "de": "Unterkunft ansehen", "pt": "Ver o alojamento", "ja": "宿を見る", "zh": "查看房源"},
+    "wl_apre_regole": {"it": "Il tuo buono da {buono} € vale una volta sola, a {citta}, per un soggiorno da {minimo} € in su (tassa di soggiorno esclusa). Si usa entro il {scade}.", "en": "Your {buono} € voucher is valid once, in {citta}, for a stay of {minimo} € or more (tourist tax excluded). Use it by {scade}.", "es": "Tu vale de {buono} € sirve una sola vez, en {citta}, para una estancia de {minimo} € o más (tasa turística excluida). Úsalo hasta el {scade} incluido.", "fr": "Votre bon de {buono} € est valable une seule fois, à {citta}, pour un séjour à partir de {minimo} € (hors taxe de séjour). À utiliser jusqu'au {scade} inclus.", "de": "Dein Gutschein über {buono} € gilt einmal, in {citta}, für einen Aufenthalt ab {minimo} € (ohne Kurtaxe). Einlösbar bis {scade}.", "pt": "O seu vale de {buono} € vale uma só vez, em {citta}, para uma estadia a partir de {minimo} € (sem a taxa de turismo). Use-o até {scade}.", "ja": "{buono}ユーロのクーポンは、{citta}での{minimo}ユーロ以上（宿泊税を除く）の宿泊に一度だけ使えます。有効期限：{scade}。", "zh": "您的{buono}欧元优惠券仅限在{citta}使用一次，住宿金额须满{minimo}欧元（不含旅游税）。有效期至{scade}。"},
+    "wl_apre_usa": {"it": "Prenota col buono", "en": "Book with the voucher", "es": "Reservar con el vale", "fr": "Réserver avec le bon", "de": "Mit Gutschein buchen", "pt": "Reservar com o vale", "ja": "クーポンで予約する", "zh": "使用优惠券预订"},
     "contratto_pdf": {"it": "Contratto PDF", "en": "PDF contract", "es": "Contrato PDF", "fr": "Contrat PDF", "de": "PDF-Vertrag", "pt": "Contrato PDF", "ja": "契約書（PDF）", "zh": "合同PDF"},
     "voucher_label": {"it": "Voucher", "en": "Voucher", "es": "Voucher", "fr": "Bon", "de": "Voucher", "pt": "Voucher", "ja": "バウチャー", "zh": "预订凭证"},
     # --- recensioni stile Booking/Agoda (voto generale + sotto-voti) ---
@@ -2476,6 +2492,7 @@ MAX_PROVE_FOTO = 10
 _SERRATURA_PROVE = threading.Lock()
 _SERRATURE_PROVE_RIF: Dict[str, Any] = {}
 _SERRATURA_PREV_EMAIL = threading.Lock()   # conto + prenotazione dei preventivi email (gara 20/11)
+_SERRATURA_GETTONI = threading.Lock()      # guardare e consumare un gettone (lista d'attesa)
 _PREFISSO_PROVA = "📎 PROVA FOTO:"
 # LA PROVA FOTO E' PRIVATA (D2 del Compito 52, 2026-10-08, «autorizzato» del fondatore). Stava
 # nella cartella delle foto degli annunci e `/uploads/` la dava a chiunque avesse l'URL, in cache
@@ -2549,6 +2566,7 @@ _HOST_SEO_IN_ATTESA = 100
 # Le prove sostituiscono QUESTI due nomi, non `threading.Thread` ne' `time.monotonic` di tutto il
 # processo (che cambierebbero anche i fili delle email, i limitatori, i giri di altre prove).
 _FILO_SEO = threading.Thread
+_FILO_AVVISI = threading.Thread         # l'avviso alla lista d'attesa di una citta' che apre
 
 
 def _adesso_invii() -> float:
@@ -2614,8 +2632,14 @@ class RouterHTTP:
             from fase179_rate_limit import crea_rate_limiter
             self._rate = crea_rate_limiter(soglia=8, finestra_sec=60,
                                            base_blocco_sec=30, max_blocco_sec=600)
+            # LISTA D'ATTESA (P3.23): larga per indirizzo IP, perche' dietro un IP solo c'e' anche
+            # una rete intera di telefoni; stretta sulle email di conferma a UNA persona.
+            self._rate_domanda = crea_rate_limiter(soglia=30, finestra_sec=60,
+                                                   base_blocco_sec=30, max_blocco_sec=60)
+            self._rate_conferme = crea_rate_limiter(soglia=3, finestra_sec=3600,
+                                                    base_blocco_sec=3600, max_blocco_sec=3600)
         except Exception:
-            self._rate = None
+            self._rate = self._rate_domanda = self._rate_conferme = None
         # ⛔ N1 (giro del 3/11, voce 227): «Denial of Inventory» (OWASP OAT-021). Una
         # prenotazione NON pagata tiene le date finche' vive il pagamento (fase162): da un solo
         # indirizzo se ne aprivano quante si voleva, e il calendario si svuotava. Stesso
@@ -2752,7 +2776,7 @@ class RouterHTTP:
         if metodo == "POST" and path == "/api/chatbot":
             return self._chatbot(body, headers)
         if metodo == "POST" and path == "/api/domanda":
-            return self._domanda_registra(body)
+            return self._domanda_registra(body, headers)
         if metodo == "POST" and path == "/api/partner":
             return self._partner_registra(body)
         if metodo == "GET" and path == "/api/admin/partner":
@@ -4253,6 +4277,8 @@ class RouterHTTP:
                        "eseguito" if ok else "rifiutato", self._client_ip(headers))
         if manca is not None:
             return 422, {"stato": "rifiutato", "errore": manca}
+        if ok and stato == "pubblicato":
+            self._avvisa_domanda_ospiti("", slug)
         return (200 if ok else 422), {"stato": stato if ok else "rifiutato"}
 
     # ── BUNKER (super-admin, fase180): 2FA + sessione blindata ──────────────
@@ -5883,7 +5909,11 @@ class RouterHTTP:
                                            soggetto="ospite:" + rif, importo_cents=_tot0,
                                            valuta=_dj0.get("valuta") or "EUR",
                                            causale="rimborso disposto da admin")
-                    pp.marca_da_rimborsare(rif)        # blocca il transfer + nessuna conferma tardiva
+                    # blocca il transfer + nessuna conferma tardiva. False = l'host l'aveva gia'
+                    # cancellata, magari PAGATA: la pagina non si tocca, e il buono e' gia' deciso
+                    if pp.marca_da_rimborsare(rif) and not _era_pagato:
+                        self._libera_credito(rec)      # soldi mai entrati: il buono torna all'ospite
+                        self._chiudi_pagina_in_piu(self._corpo_del_pendente(rec).get("stripe_cs"))
                     # SCATOLA NERA del rimborso admin (importo = totale ospite dal record)
                     try:
                         dj = _leggi_corpo(rec, "admin_rimborso")
@@ -7906,6 +7936,7 @@ class RouterHTTP:
                 return False
             r = _ps.calcola(totale, notti, comm,
                             base_servizio_cents=corpo.get("prezzo_guest_cents"),   # senza la tassa
+                            sconto_nostro_cents=corpo.get("sconto_credito_cents"),
                             valuta_estera=self._valuta_estera(corpo), **soglie)
             # gruppo A (1/12, code-review): TUTTO O NIENTE. I valori si leggono PRIMA di creare la
             # pagina e si scrivono insieme: un calcolo incompleto lasciava il corpo a meta' (pagina
@@ -8362,6 +8393,7 @@ class RouterHTTP:
                                           "richiesta e' chiusa, le date sono libere e l'ospite "
                                           "e' stato avvisato (nessun addebito)."}
             if corpo.get("_rifiuta_credito"):
+                self._email_esito_richiesta(rec, corpo["_rifiuta_credito"])
                 return 409, {"errore": corpo["_rifiuta_credito"],
                              "messaggio": "Il credito non e' stato applicato."}
             return 200, {"stato": "approvata", "riferimento": ref, "prenotazione": corpo}
@@ -8826,8 +8858,10 @@ class RouterHTTP:
         except Exception:
             logger.warning("email conferma pagamento fallita (ignorata)", exc_info=True)
 
-    def _email_cancellazione(self, rif, rimborso_cents, valuta, credito_cents, penale_testo=""):
-        """Conferma di cancellazione: rimborso e penale addebitata nero su bianco."""
+    def _email_cancellazione(self, rif, rimborso_cents, valuta, credito_cents, penale_testo="",
+                             sbloccato=False):
+        """Conferma di cancellazione: rimborso e penale addebitata nero su bianco. `sbloccato`: i
+        soldi erano solo bloccati sulla carta, nessun accredito in arrivo."""
         try:
             pp = getattr(self._sys, "pagamenti_pendenti", None)
             rec = pp.info(rif) if pp is not None else None
@@ -8844,7 +8878,8 @@ class RouterHTTP:
                            corpo_cancellazione_html(
                                dj.get("titolo") or rec.get("alloggio_id", ""),
                                int(rimborso_cents or 0), valuta or "EUR",
-                               int(credito_cents or 0), lingua=lang, penale_testo=penale_testo))
+                               int(credito_cents or 0), lingua=lang, penale_testo=penale_testo,
+                               sbloccato=sbloccato))
         except Exception:
             logger.warning("email cancellazione fallita (ignorata)", exc_info=True)
 
@@ -9759,6 +9794,8 @@ class RouterHTTP:
                                      "la scrive lo sweeper", _rif_per_registro(ref))
             self._completa_cancellazione_host(ref, rec, pagata=pagata, guest=rimborso_ospite,
                                               valuta=valuta, dal_vivo=True)
+        if not pagata:
+            self._chiudi_pagina_in_piu(self._corpo_del_pendente(rec).get("stripe_cs"))
         logger.info("HOST ha cancellato %s: cliente rimborso %s, penale host %s",
                     _rif_per_registro(ref),
                     self._fmt_importo(rimborso_ospite if pagata else 0, valuta),
@@ -9805,6 +9842,7 @@ class RouterHTTP:
                              "dall'host: la ritenta il giro orario, se l'errore si ripete "
                              "chiuderla a mano", _rif_per_registro(ref), exc_info=True)
         if not pagata:
+            self._libera_credito(rec)                # soldi mai entrati: il buono torna all'ospite
             return
         # BLOCCO SULLA CARTA: cancellazione dell'host = tutto all'ospite -> si ANNULLA, e senza
         # soldi entrati non c'e' riga di rimborso (la penale dell'host resta: e' un deterrente).
@@ -10457,6 +10495,8 @@ class RouterHTTP:
                 # invalida il pendente (stato 'rimborsato'): se era pagata = rimborso manuale
                 # in corso; se NON pagata = il link morto non potrà mai più confermarla.
                 _pp.marca_da_rimborsare(rif)
+                if not pagato_davvero:
+                    self._libera_credito(_rec)      # non scadra' piu': il buono torna adesso
         except Exception:
             # ERROR: senza questa marcatura il LINK DI PAGAMENTO resta VIVO (lo dice il
             # commento qui sopra) e un pagamento tardivo puo' confermare una prenotazione
@@ -10528,6 +10568,7 @@ class RouterHTTP:
                              _rif_per_registro(rif),
                              self._fmt_importo(int(rimborso_totale), v.get("valuta", "EUR")))
         return {"r": r, "pagato_davvero": pagato_davvero, "senza_incasso": _senza_incasso,
+                "rec": _rec,
                 "tratt_originale": tratt_originale, "tassa": tassa,
                 "rimborso_totale": rimborso_totale, "ripresa": _ripresa,
                 "ripensamento": ripensamento}
@@ -10554,6 +10595,8 @@ class RouterHTTP:
         if pagato_davvero:                     # C3: rimborso e penale addebitata, in email
             self._email_cancellazione(rif, rimborso_totale, v.get("valuta", "EUR"), cv_cents,
                                       (penale_out or {}).get("testo", ""))
+        else:                                  # la pagina ancora aperta si pagherebbe a vuoto
+            self._chiudi_pagina_in_piu(self._corpo_del_pendente(fatto["rec"]).get("stripe_cs"))
         return 200, {"stato": "cancellata", "riferimento": rif,
                      "penale_struttura": penale_out,
                      "giorni_all_arrivo": giorni, "date_liberate": True,
@@ -10989,10 +11032,18 @@ class RouterHTTP:
         # record riletto. Fuori, una cancellazione dell'host nello stesso istante rendeva tutto
         # anche lei: due righe di rimborso per un pagamento (misurato: 400 + 400).
         with _BONIFICI_LOCK:
-            return self._lock_carta_rimborsa(rif, pi_id, pp_, rec, corpo, importo, provider)
+            fatto = self._lock_carta_rimborsa(rif, pi_id, pp_, rec, corpo, importo, provider)
+        if fatto != "diverso":
+            # la pagina dopo il pagamento gli ha detto «confermata»: deve sapere che non lo e'
+            self._email_cancellazione(rif, importo, corpo.get("valuta"), 0, _ui(
+                "buono_carta_negata", self._lang_da_voucher(corpo.get("voucher_token"))),
+                sbloccato=fatto == "sbloccato")
+        return "diverso"
 
     def _lock_carta_rimborsa(self, rif, pi_id, pp_, rec, corpo, importo, provider):
-        """Il ramo «diverso» di `_lock_carta_credito`, tenendo `_BONIFICI_LOCK`."""
+        """Il ramo «diverso» di `_lock_carta_credito`, tenendo `_BONIFICI_LOCK`. Torna «reso» o
+        «sbloccato» la volta che chiude la prenotazione, «diverso» se era gia' chiusa: l'ospite si
+        avvisa una volta sola."""
         rec = pp_.info(rif) or rec
         if _chiusa_dopo_il_segno(rec):
             logger.info("LOCK CARTA: '%s' gia' chiusa e resa da un'altra strada, niente secondo "
@@ -11000,13 +11051,19 @@ class RouterHTTP:
             return "diverso"
         # BLOCCO SULLA CARTA: il pagamento e' solo autorizzato -> si ANNULLA (a costo zero, e
         # Stripe il rimborso lo rifiuterebbe); niente riga di rimborso per soldi mai entrati.
+        fatto = "reso"
         if self._chiudi_blocco(rif, rec):
+            fatto = "sbloccato"
             logger.info("LOCK CARTA: pagamento bloccato sulla carta per '%s' ANNULLATO",
                         _rif_per_registro(rif))
         else:
             es_rim = {"ok": False, "motivo": "importo_assente"}
             if importo > 0 and pi_id:
                 es_rim = provider.rimborsa(pi_id, importo, "lock-carta:" + str(rif))
+            if not es_rim.get("ok"):
+                logger.error("LOCK CARTA | codice: rimborso_non_riuscito | riferimento: %s | "
+                             "messaggio: Stripe non ha reso i soldi (%s): si finisce dal pannello, "
+                             "rimborsi dovuti", _rif_per_registro(rif), es_rim.get("motivo", ""))
             try:
                 self._giornale(tipo="rimborso", riferimento=rif,
                                soggetto="ospite:" + str(rif),
@@ -11018,7 +11075,8 @@ class RouterHTTP:
             except Exception:
                 logger.error("LOCK CARTA: riga di giornale NON scritta per '%s' (il rimborso "
                              "dovuto non deve sparire)", _rif_per_registro(rif), exc_info=True)
-        pp_.marca_da_rimborsare(rif)
+        if not pp_.marca_da_rimborsare(rif):
+            fatto = "diverso"                        # avviso ripetuto: gia' chiusa, gia' scritto
         _idem = str(rec.get("idem_key") or "")
         try:
             self._sys.inventario.rilascia(rec.get("alloggio_id"), rec.get("check_in"),
@@ -11027,7 +11085,7 @@ class RouterHTTP:
         except Exception:
             logger.error("LOCK CARTA: rilascio stanza fallito per '%s' (le date restano "
                          "bloccate fino allo sweeper)", _rif_per_registro(rif), exc_info=True)
-        return "diverso"
+        return fatto
 
     def _credito_anti_rimpianto(self, trattenuto_cents, valuta="EUR"):
         """Trasforma il 50% della penale in un Credito Viaggio firmato (tetto 5000 unita'
@@ -11182,18 +11240,13 @@ class RouterHTTP:
                             "citta": (contesto.get("citta") or "") or None,
                             "check_in": contesto.get("check_in") or "",
                             "check_out": contesto.get("check_out") or "",
-                            "party": contesto.get("party") or 1}
+                            "lang": contesto["lingua"]}
             s2, d2 = self._domanda_registra(_j.dumps(corpo_attesa))
             if s2 == 201:
-                import fase158_domanda as _d158
-                eur = _d158.CREDITO_FONDATORE_CENTS / 100
-                dove = corpo_attesa.get("citta") or "La tua citta"
-                return 200, {"risposta": (
-                    "Fatto! %s e' nella lista d'attesa: ti avviso appena arriva un "
-                    "alloggio. E ho messo da parte per te un Credito di benvenuto da "
-                    "%.2f EUR, firmato: sara' tuo quando prenoterai." % (dove, eur)),
-                    "intento": "attesa", "fonte": "domanda",
-                    "attesa_registrata": True}
+                # la stessa frase della pagina e dell'email: promette il buono solo se e' nato
+                return 200, {"risposta": d2["messaggio"],
+                             "intento": "attesa", "fonte": "domanda",
+                             "attesa_registrata": True}
             if s2 == 422:
                 return 200, {"risposta": "Quell'email non mi sembra valida: "
                              "ricontrolla e rimandami il tuo indirizzo.",
@@ -11218,16 +11271,52 @@ class RouterHTTP:
                           for e in r["lista"][:3] if isinstance(e, dict)]
         return 200, d
 
-    def _domanda_registra(self, body):
+    @staticmethod
+    def _gettone(limitatore, chiave):
+        """Consuma un gettone di `limitatore` (fase179): 0 = si passa, altrimenti i secondi da
+        aspettare. Guardare e consumare stanno sotto la stessa serratura: venti richieste insieme
+        non passano tutte. Nessun limitatore o nessuna chiave = si passa."""
+        if limitatore is None or not chiave:
+            return 0
+        with _SERRATURA_GETTONI:
+            libero, attesa = limitatore.consenti(chiave)
+            if libero:
+                limitatore.fallito(chiave)
+            return 0 if libero else attesa
+
+    @staticmethod
+    def _testo_buono(chiave, lang, **altro):
+        """Una frase sul buono della lista d'attesa, con le cifre del motore (fase158) e le regole
+        che si scoprirebbero tardi: solo annunci in euro (fase59) e «una carta, uno sconto», che
+        `_lock_carta_credito` applica solo dopo il pagamento."""
+        from fase158_domanda import CREDITO_FONDATORE_CENTS, MINIMO_CREDITO_CENTS
+        frase = _ui(chiave, lang).format(buono=CREDITO_FONDATORE_CENTS // 100,
+                                         minimo=MINIMO_CREDITO_CENTS // 100, **altro)
+        return "%s %s" % (frase, _ui("buono_per_carta", lang))
+
+    def _link_con_buono(self, token, **parametri):
+        """La home con quei parametri e, dopo il `#`, il buono: quel pezzo il browser non lo manda
+        a nessun server, quindi non resta nei registri. Lo legge `deploy/index.html`."""
+        from urllib.parse import quote, urlencode
+        return "%s/?%s%s" % (self._base_url or "https://bookinvip.com", urlencode(parametri),
+                             "#credito=" + quote(token, safe="") if token else "")
+
+    def _domanda_registra(self, body, headers=None):
         """Lista d'attesa anti-vuoto: l'ospite lascia email+citta quando non trova nulla ->
-        riceve il Credito Fondatore (token firmato). Pubblico (nessuna auth)."""
+        riceve il Credito Fondatore (token firmato). Pubblico (nessuna auth), con un limite di
+        frequenza per indirizzo IP (P3.23)."""
         dom = getattr(self._sys, "domanda", None)
         if dom is None:
             return 503, {"errore": "domanda_non_attiva"}
+        attesa = self._gettone(self._rate_domanda, self._client_ip(headers))
+        if attesa:
+            return 429, {"errore": "troppi_tentativi", "riprova_tra_sec": attesa}
         dati = self._json(body)
         if dati is None:
             return 400, {"errore": "json_non_valido"}
         email, citta = dati.get("email"), dati.get("citta")
+        lang = dati.get("lang")
+        lang = lang if isinstance(lang, str) and lang in LINGUE_SUPPORTATE else "it"
         # città mancante NON deve bloccare la cattura email (è il cuore del cold-start):
         # fallback "(qualsiasi)" -> una email valida si registra SEMPRE. Fallisce solo se l'email
         # è davvero invalida (errore onesto, non più "email_o_citta").
@@ -11238,40 +11327,48 @@ class RouterHTTP:
         # e per il `messaggio` di risposta -> `_scrivi` non riusciva a codificare il JSON e il
         # server chiudeva la connessione SENZA RISPOSTA (dietro nginx: 502). In piu' il credito
         # veniva emesso per una citta' DIVERSA da quella archiviata. Una sola normalizzazione.
+        from fase158_domanda import CREDITO_FONDATORE_CENTS, nome_citta
         from fase158_domanda import pulisci_testo as _pulisci_citta
         citta = _pulisci_citta(citta, 120) if isinstance(citta, str) else citta
         citta_eff = citta.strip() if isinstance(citta, str) and citta.strip() else "(qualsiasi)"
         if not dom.registra(email, citta_eff,
                             check_in=_pulisci_citta(str(dati.get("check_in", "")), 32),
                             check_out=_pulisci_citta(str(dati.get("check_out", "")), 32),
-                            party=dati.get("party", 1)):
+                            party=dati.get("party", 1), lang=lang):
             return 422, {"errore": "email_non_valida"}
-        from fase158_domanda import CREDITO_FONDATORE_CENTS
+        nome = nome_citta(citta)
         # SERRATURA (2026-09-23, ordine del fondatore): il credito si emette SOLO quando
         # la citta' NON ha alloggi (e' il premio della lista d'attesa, non un buono a vita
         # per qualunque citta'). Se la citta' ha gia' annunci, l'ospite prenota direttamente:
-        # zero credito.
-        credito = None
+        # zero credito. Senza una citta', o se il catalogo non risponde, niente buono: si
+        # promette solo quello che c'e' (voce 335 d).
+        credito, esito = None, "wl_msg_tpl"
         try:
             from fase57_vetrina import CriteriRicerca
-            esito = self._sys.catalogo.cerca(CriteriRicerca(citta=citta_eff, limit=1)) or {}
-            if not (esito.get("risultati") or []):
-                credito = dom.emette_credito_fondatore(email, citta_eff)
+            if not nome:
+                esito = "wl_senza_citta"            # «sei in lista» no: non sapremmo quando avvisare
+            elif (self._sys.catalogo.cerca(CriteriRicerca(citta=nome, limit=1))
+                  or {}).get("risultati"):
+                esito = "wl_gia_aperta_tpl"         # e «ha aperto» non gli va detto
+                dom.segna_avvisato(email, nome)
+            else:
+                credito = dom.emette_credito_fondatore(email, nome)
         except Exception:
-            logger.warning("controllo alloggi per credito fallito (ISOLATO)", exc_info=True)
-            credito = dom.emette_credito_fondatore(email, citta_eff)
+            logger.warning("LISTA D'ATTESA | codice: buono_non_emesso | messaggio: iscrizione "
+                           "tenuta, buono non promesso (ISOLATO)", exc_info=True)
+        breve = _ui(esito, lang).replace("%s", nome)
+        messaggio = (self._testo_buono("wl_buono_tpl", lang, citta=nome) if credito
+                     else breve)
         # EMAIL DI CONFERMA all'iscrizione (2026-09-23, ordine del fondatore: "deve mandare
         # email"): senza il link al credito — quello arriva solo con l'email di apertura
-        # della citta' (flywheel 0->1), cosi' i crediti non viaggiano in giro.
+        # della citta' (flywheel 0->1), cosi' i crediti non viaggiano in giro. L'indirizzo lo
+        # scrive chiunque: al massimo tre conferme l'ora per persona.
         try:
             ep = getattr(self._sys, "email_provider", None)
-            if ep is not None and isinstance(email, str) and "@" in email:
-                nome = citta_eff if citta_eff != "(qualsiasi)" else "BookinVIP"
-                ogg = "Sei in lista per %s — il tuo sconto di 5 EUR quando apriamo" % nome
-                html = ("<p>Grazie! Ti avvisiamo appena pubblichiamo il primo alloggio a "
-                        "<b>%s</b>: il tuo <b>sconto di 5 EUR</b> sulla prima prenotazione "
-                        "sara' gia' attivo nel link che riceverai.</p>" % nome)
-                ep.invia(email.strip().lower(), ogg, html)
+            if ep is not None and not self._gettone(self._rate_conferme, email.strip().lower()):
+                from html import escape
+                _spedisci_email(ep, email.strip().lower(), breve.rstrip(".。"),
+                                "<p>%s</p>" % escape(messaggio), "lista_conferma")
         except Exception:
             logger.warning("email conferma domanda fallita (ISOLATO)", exc_info=True)
         # ALLARME DOMANDA: se la città supera la soglia, avvisa gli host (UNA volta, best-effort)
@@ -11282,12 +11379,10 @@ class RouterHTTP:
                     self._notifica_host_domanda(citta_eff, n_att)
         except Exception:
             logger.warning("allarme domanda fallito (ignorato)", exc_info=True)
-        lang = dati.get("lang")
-        lang = lang if lang in LINGUE_SUPPORTATE else "it"
-        dest = citta_eff if citta_eff != "(qualsiasi)" else _ui("wl_dest_generica", lang)
-        return 201, {"ok": True, "credito_token": credito or "",
-                     "credito_cents": CREDITO_FONDATORE_CENTS,
-                     "messaggio": _ui("wl_msg_tpl", lang) % dest}
+        # ⛔ MAI il buono nella risposta: l'indirizzo lo scrive chiunque, e riceverebbe quello di un
+        # altro. Arriva solo nella sua casella di posta, quando la citta' apre.
+        return 201, {"ok": True, "credito_cents": CREDITO_FONDATORE_CENTS if credito else 0,
+                     "messaggio": messaggio}
 
     def _domanda_conta(self, query):
         """Prova sociale per gli host: quante persone cercano (totale o per citta)."""
@@ -11308,7 +11403,9 @@ class RouterHTTP:
         except (ValueError, TypeError):
             limit = 20
         soglia = self._allarme_domanda().soglia
-        citta = dom.per_citta(limit=limit)
+        from fase158_domanda import nome_citta
+        # la citta' la scrive chiunque e questa pagina e' pubblica: solo nomi di luogo (voce 337)
+        citta = [c for c in dom.per_citta(limit=limit) if nome_citta(c["citta"])]
         for c in citta:
             c["oltre_soglia"] = bool(c.get("richieste", 0) >= soglia)
         return 200, {"soglia": soglia, "citta": citta}
@@ -11359,37 +11456,73 @@ class RouterHTTP:
         """COLD-START FLYWHEEL: un host pubblica il PRIMO annuncio in 'citta' -> avvisa gli OSPITI
         in lista d'attesa per quella citta (fase158) col link all'annuncio + il loro Credito
         Fondatore di benvenuto. Cosi' la domanda RACCOLTA (email lasciate quando non c'era ancora
-        nulla) diventa le PRIME PRENOTAZIONI appena arriva inventario. Solo al PRIMO annuncio della
-        citta (0->1): niente re-spam ai successivi. ISOLATO + gated all'email (no-op se spento)."""
+        nulla) diventa le PRIME PRENOTAZIONI appena arriva inventario. Una volta a persona
+        (`segna_avvisato`): dopo il primo annuncio resta solo chi e' rimasto indietro, e chi si
+        iscrive a citta' gia' aperta risulta gia' avvisato. ISOLATO + gated all'email (no-op se
+        spento). `citta` vuota (tasto «Pubblica» dell'host e dell'admin) = quella dell'annuncio.
+        L'invio va in un filo suo: con mille persone in lista chi pubblicava aspettava 32 secondi
+        (misurato il 25/12/2026) e il suo pannello si arrende a 15."""
         try:
             dom = getattr(self._sys, "domanda", None)
             ep = getattr(self._sys, "email_provider", None)
-            if dom is None or ep is None or not (isinstance(citta, str) and citta.strip()):
+            if dom is None or ep is None:
                 return
+            citta = citta or (self._sys.catalogo.dettaglio(slug) or {}).get("citta")
             from fase57_vetrina import CriteriRicerca
-            res = self._sys.catalogo.cerca(CriteriRicerca(citta=citta, limit=2)) or {}
-            if len(res.get("risultati") or []) != 1:      # notifica SOLO al primo annuncio (0->1)
+            if not (self._sys.catalogo.cerca(CriteriRicerca(citta=citta, limit=1))
+                    or {}).get("risultati"):
                 return
-            emails = dom.email_citta(citta)
-            if not emails:
+            _FILO_AVVISI(target=self._avvisa_lista, args=(dom, ep, citta, slug),
+                         name="lista-attesa", daemon=True).start()
+        except Exception:
+            logger.warning("avviso domanda ospiti fallito (ISOLATO)", exc_info=True)
+
+    def _avvisa_lista(self, dom, ep, citta, slug):
+        """Il filo di `_avvisa_domanda_ospiti`: un'email a testa a chi non e' ancora stato avvisato.
+        Va dritta nella coda su disco, che la manda col suo passo: dalla fila in memoria mille
+        avvisi farebbero aspettare le email delle prenotazioni."""
+        import time
+        from html import escape as e                # escape locale (non e' a livello modulo)
+        from fase158_domanda import nome_citta
+        try:
+            nome = nome_citta(citta).title()
+            if not nome:        # la «citta'» dell'annuncio la scrive l'host: solo nomi (voce 337)
+                logger.warning("LISTA D'ATTESA | codice: citta_senza_nome | alloggio: %s | "
+                               "messaggio: nessun avviso", _testo_per_registro(slug))
                 return
-            from html import escape as e            # escape locale (non e' a livello modulo)
-            base = self._base_url or "https://bookinvip.com"
-            nome = str(citta).strip().title()
-            link = "%s/alloggio/%s" % (base, slug)
-            for em in emails[:2000]:
+            link = "%s/alloggio/%s" % (self._base_url or "https://bookinvip.com", slug)
+            coda = getattr(ep, "coda_email", None)
+            for em, lang in dom.da_avvisare(citta, limit=5000):
                 try:
+                    lang = lang or "it"
                     cred = dom.emette_credito_fondatore(em, citta)
-                    credlink = ("%s/?credito=%s" % (base, cred)) if cred else base
-                    ogg = "🎉 %s è aperta su BookinVIP — col tuo Credito di benvenuto" % nome
-                    html = ("<p>Ciao! Avevi chiesto di essere avvisato/a per <b>%s</b>: il primo "
-                            "alloggio è ora prenotabile.</p>"
-                            "<p><a href=\"%s\">Guardalo qui</a> — e usa il tuo <b>Credito "
-                            "Fondatore</b> sulla prima prenotazione: <a href=\"%s\">attivalo</a>.</p>"
-                            % (e(nome), e(link), e(credlink)))
-                    ep.invia(em, ogg, html)
+                    html = "<p>%s</p>" % e(_ui("wl_apre_testo", lang).format(citta=nome))
+                    vai, scritta = link, "wl_apre_vedi"
+                    if cred:
+                        # l'ultimo giorno che vale INTERO anche dove finisce per ultimo (UTC-12): il
+                        # buono scade a un'ora, e quel giorno l'ospite lo vedeva rifiutato
+                        scade = time.strftime("%Y-%m-%d", time.gmtime(
+                            self._sys.firma.decodifica(cred)["exp"] - 36 * 3600))
+                        html += "<p>%s</p>" % e(
+                            self._testo_buono("wl_apre_regole", lang, citta=nome, scade=scade))
+                        vai, scritta = self._link_con_buono(cred, apri=slug), "wl_apre_usa"
+                    html += "<p><a href=\"%s\">%s</a></p>" % (e(vai), e(_ui(scritta, lang)))
+                    lettera = (em, _ui("wl_apre_ogg", lang).format(citta=nome), html,
+                               "lista_aperta", str(slug))
+                    if not dom.segna_avvisato(em, citta):
+                        continue                    # l'ha gia' avvisato un altro salvataggio
+                    try:
+                        if coda is not None:
+                            coda.accoda(*lettera)
+                        else:
+                            _spedisci_email(ep, *lettera)
+                    except Exception:
+                        dom.segna_avvisato(em, citta, False)    # ci riprova il prossimo salvataggio
+                        raise
                 except Exception:
-                    continue
+                    # senza l'indirizzo: e' un dato personale. Gli altri partono lo stesso.
+                    logger.error("LISTA D'ATTESA | codice: apertura_non_inviata | alloggio: %s",
+                                 _testo_per_registro(slug), exc_info=True)
         except Exception:
             logger.warning("avviso domanda ospiti fallito (ISOLATO)", exc_info=True)
 
@@ -11606,6 +11739,7 @@ class RouterHTTP:
                     r = _ps.calcola(tot, nn,
                                     comm if isinstance(comm, int) and not isinstance(comm, bool) else 0,
                                     base_servizio_cents=corpo.get("prezzo_guest_cents"),
+                                    sconto_nostro_cents=corpo.get("sconto_credito_cents"),
                                     valuta_estera=self._valuta_estera(corpo), **soglie)
                     corpo["paga_in_struttura"] = {
                         "accettato": True,
@@ -11732,6 +11866,7 @@ class RouterHTTP:
                 "alloggio_id": slug, "check_in": ci, "check_out": co,
                 "party": dati.get("party", dati.get("ospiti", 1)),
                 "fonte": str(dati.get("fonte", "") or ""),
+                "credito_token": dati.get("credito_token"),      # lo stesso prezzo della pagina
             })
             status, corpo = int(getattr(r, "status", 200)), getattr(r, "corpo", {}) or {}
         except Exception:
@@ -11754,15 +11889,17 @@ class RouterHTTP:
         notti = corpo.get("notti")
         et_sogg = _T("prev_sogg", lang) + (
             " (%s %s)" % (notti, _T("prev_notti", lang)) if notti else "")
-        righe = [(et_sogg, self._fmt_importo(corpo.get("prezzo_guest_cents"), v))]
+        sconto = corpo.get("sconto_credito_cents") or 0        # il buono, gia' tolto dal prezzo
+        righe = [(et_sogg, self._fmt_importo(corpo["prezzo_guest_cents"] + sconto, v))]
+        if sconto:
+            righe.append((_ui("buono_riga", lang), self._fmt_importo(-sconto, v)))
         if isinstance(corpo.get("tassa_soggiorno_cents"), int) and corpo["tassa_soggiorno_cents"] > 0:
             righe.append((_T("prev_tassa", lang),
                           self._fmt_importo(corpo["tassa_soggiorno_cents"], v)))
         tot = corpo.get("totale_cents") or corpo.get("prezzo_guest_cents")
         righe.append((_T("prev_totale", lang), self._fmt_importo(tot, v)))
-        from urllib.parse import urlencode as _ue
-        url = ((self._base_url or "https://bookinvip.com") + "/?" +
-               _ue({"apri": slug, "ci": ci, "co": co}))
+        url = self._link_con_buono(dati["credito_token"] if sconto else "",
+                                   apri=slug, ci=ci, co=co)
         html = corpo_preventivo_html(titolo, ci, co, righe, url, lingua=lang)
         oggetto = _oggetto_email("prev_ogg", lang, titolo)
         if not prov.invia(email.strip(), oggetto, html):
@@ -16347,6 +16484,8 @@ class RouterHTTP:
             if manca is not None:
                 return 422, {"errore": manca}
             ok = self._sys.catalogo.imposta_stato(slug, stato)
+        if ok and stato == "pubblicato":
+            self._avvisa_domanda_ospiti("", slug)
         return (200 if ok else 422), {"stato": stato if ok else "rifiutato"}
 
     def _cal_arricchito(self, alloggio, da, a, hold_prefetch=None):
@@ -16402,7 +16541,11 @@ class RouterHTTP:
             if esito == "rifiutata":
                 ogg = "BookinVIP - L'host non ha potuto accettare la tua richiesta"
                 riga = "l'host non ha potuto accettare la tua richiesta"
-            elif esito == "non_registrata":
+            elif esito == "credito_gia_usato":
+                ogg = "BookinVIP - Il tuo buono era già stato usato"
+                riga = ("il buono con cui avevi chiesto la stanza era già stato usato per un'altra "
+                        "prenotazione")
+            elif esito in ("non_registrata", "service_unavailable"):
                 # g11 (1/12): l'host aveva accettato, il guasto e' nostro: non si da' la colpa a lui
                 ogg = "BookinVIP - Non siamo riusciti a confermare la tua richiesta"
                 riga = "per un nostro problema tecnico non siamo riusciti a confermare la tua richiesta"

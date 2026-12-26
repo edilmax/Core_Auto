@@ -10,6 +10,9 @@ valido devono valere, SEMPRE, questi invarianti — se anche uno solo salta, e' 
   I2 0% OSPITE:      prezzo_guest_cents == totale_cents - tassa_soggiorno_cents
                      (l'ospite paga il pulito + la tassa pass-through, nessuna fee occulta)
   I3 MAI IN PERDITA: commissione_cents - sconto_credito_cents >= 0  (la nostra presa non va negativa)
+                     Il buono della lista d'attesa (voce 317 c, 25/12/2026) lo paga anche la tariffa
+                     tecnica: commissione + costo_pagamento - sconto >= 0, mai piu' di 5 EUR, mai
+                     sotto i 200 EUR di soggiorno.
   I4 NIENTE NEGATIVI: ogni voce denaro >= 0
   I5 CENTS INTERI:   ogni voce denaro e' int (money_unit = cents_integer, zero float)
 """
@@ -86,10 +89,10 @@ class TestInvariantiDenaro(unittest.TestCase):
         return self.r.gestisci(metodo, path, {},
                                json.dumps(body) if body is not None else None, headers or {})
 
-    def _credito(self, rnd):
+    def _credito(self, rnd, citta):
         import time
         return self.sys.firma.codifica({
-            "tipo": "credito_fondatore", "email": "x@x.it", "citta": "roma",
+            "tipo": "credito_fondatore", "email": "x@x.it", "citta": citta,
             "credito_cents": rnd.choice([100, 500, 5000]),
             "exp": int(time.time()) + 30 * 86400, "nonce": str(rnd.random())})
 
@@ -137,7 +140,7 @@ class TestInvariantiDenaro(unittest.TestCase):
     def test_invarianti_su_input_casuali(self):
         rnd = random.Random(2026)
         base = datetime.date(2026, 9, 1)
-        validi = 0
+        validi, scontati = 0, {}
         passate = []   # preventivi rifiutati perche' il banco ha date gia' passate
         for _ in range(250):
             slug = rnd.choice(self.listings)
@@ -146,8 +149,10 @@ class TestInvariantiDenaro(unittest.TestCase):
             co = (base + datetime.timedelta(days=off + notti)).isoformat()
             body = {"alloggio_id": slug, "check_in": ci, "check_out": co,
                     "party": rnd.randint(1, 8)}
-            if rnd.random() < 0.4:
-                body["credito_token"] = self._credito(rnd)
+            citta = ""
+            if rnd.random() < 0.6:                     # meta' buoni di citta', meta' Credito Viaggio
+                citta = rnd.choice(["roma", ""])
+                body["credito_token"] = self._credito(rnd, citta)
             s, q = self.g("POST", "/api/concierge/quote", body)
             if s != 200:
                 if q.get("errore") == "date_passate":
@@ -170,11 +175,17 @@ class TestInvariantiDenaro(unittest.TestCase):
             self.assertEqual(v["prezzo_guest_cents"], v["totale_cents"] - v["tassa_soggiorno_cents"],
                              f"I2 fee occulta all'ospite: {ctx}")
             # I3 mai in perdita
-            self.assertGreaterEqual(v["commissione_cents"] - v["sconto_credito_cents"], 0,
-                                    f"I3 nostra presa negativa: {ctx}")
+            scontati[citta] = scontati.get(citta, 0) + (v["sconto_credito_cents"] > 0)
+            presa = v["commissione_cents"] - v["sconto_credito_cents"]
+            if citta and v["sconto_credito_cents"]:
+                presa += v["costo_pagamento_cents"]
+                self.assertLessEqual(v["sconto_credito_cents"], 500, f"I3 buono troppo grosso: {ctx}")
+                self.assertGreaterEqual(q["prezzo_netto_cents"], 20000, f"I3 sotto il minimo: {ctx}")
+            self.assertGreaterEqual(presa, 0, f"I3 nostra presa negativa: {ctx}")
             # I4 niente negativi
             self.assertGreaterEqual(min(v.values()), 0, f"I4 voce negativa: {ctx}")
         self.assertGreater(validi, 100, "troppi pochi preventivi validi: setup rotto?")
+        self.assertGreater(min(scontati["roma"], scontati[""]), 5, "crediti mai applicati: %r" % scontati)
         # UNA DATA PASSATA NEL BANCO NON E' UN CASO DI PROVA, E' IL BANCO ROTTO (2026-10-10): la
         # soglia qui sopra tollerava un terzo dei casi persi cosi', e con i giorni sarebbero
         # cresciuti fino a farla cadere da sola.
