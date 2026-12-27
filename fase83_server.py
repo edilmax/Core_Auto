@@ -470,6 +470,8 @@ ETICHETTE_UI: Dict[str, Dict[str, str]] = {
     "badge_cancellazione": {"it": "Cancellazione gratuita", "en": "Free cancellation", "es": "Cancelación gratuita", "fr": "Annulation gratuite", "de": "Kostenlose Stornierung", "pt": "Cancelamento grátis", "ja": "無料キャンセル", "zh": "免费取消"},
     "fiducia_linea": {"it": "Prezzo garantito · denaro protetto · 0% di commissioni per te", "en": "Guaranteed price · protected money · 0% fees for you", "es": "Precio garantizado · dinero protegido · 0% de comisiones para ti", "fr": "Prix garanti · argent protégé · 0% de commissions pour vous", "de": "Garantierter Preis · geschütztes Geld · 0% Gebühren für dich", "pt": "Preço garantido · dinheiro protegido · 0% de taxas para você", "ja": "価格保証 · 資金保護 · 手数料0%", "zh": "价格保证 · 资金受保护 · 对您0%手续费"},
     "filtri_av": {"it": "Filtri avanzati", "en": "Advanced filters", "es": "Filtros avanzados", "fr": "Filtres avancés", "de": "Erweiterte Filter", "pt": "Filtros avançados", "ja": "詳細フィルタ", "zh": "高级筛选"},
+    "footer_contatti": {"it": "Contatti", "en": "Contact us", "es": "Contacto", "fr": "Contact", "de": "Kontakt", "pt": "Contactos", "ja": "お問い合わせ", "zh": "联系我们"},
+    "segnala_annuncio": {"it": "Segnala questo annuncio", "en": "Report this listing", "es": "Denunciar este anuncio", "fr": "Signaler cette annonce", "de": "Dieses Inserat melden", "pt": "Denunciar este anúncio", "ja": "この掲載を報告する", "zh": "举报此房源"},
     "footer_slogan": {"it": "zero commissioni nascoste", "en": "zero hidden fees", "es": "cero comisiones ocultas", "fr": "zéro frais cachés", "de": "keine versteckten Gebühren", "pt": "zero taxas ocultas", "ja": "隠れた手数料はゼロ", "zh": "零隐藏费用"},
     # --- IL CONCIERGE (fase139): il desk dell'albergo, sempre aperto, in basso a destra ---
     "chat_apri_title": {"it": "Parla col Concierge", "en": "Talk to the Concierge", "es": "Habla con el Conserje", "fr": "Parlez au Concierge", "de": "Mit dem Concierge sprechen", "pt": "Fale com o Concierge", "ja": "コンシェルジュに相談", "zh": "咨询礼宾"},
@@ -2674,8 +2676,11 @@ class RouterHTTP:
                                                    base_blocco_sec=30, max_blocco_sec=60)
             self._rate_conferme = crea_rate_limiter(soglia=3, finestra_sec=3600,
                                                     base_blocco_sec=3600, max_blocco_sec=3600)
+            # segnalazioni (fase205): cinque l'ora per indirizzo IP, ognuna la legge una persona
+            self._rate_segnala = crea_rate_limiter(soglia=5, finestra_sec=3600,
+                                                   base_blocco_sec=3600, max_blocco_sec=3600)
         except Exception:
-            self._rate = self._rate_domanda = self._rate_conferme = None
+            self._rate = self._rate_domanda = self._rate_conferme = self._rate_segnala = None
         # ⛔ N1 (giro del 3/11, voce 227): «Denial of Inventory» (OWASP OAT-021). Una
         # prenotazione NON pagata tiene le date finche' vive il pagamento (fase162): da un solo
         # indirizzo se ne aprivano quante si voleva, e il calendario si svuotava. Stesso
@@ -2817,6 +2822,12 @@ class RouterHTTP:
             return self._partner_registra(body)
         if metodo == "GET" and path == "/api/admin/partner":
             return self._admin_partner(query, headers)
+        if metodo == "POST" and path == "/api/segnalazioni":
+            return self._segnala(body, headers)
+        if metodo == "GET" and path == "/api/admin/segnalazioni":
+            return self._admin_segnalazioni(headers)
+        if metodo == "POST" and path == "/api/admin/segnalazioni/decidi":
+            return self._admin_segnalazione_decidi(body, headers)
         if metodo == "GET" and path == "/api/domanda/conta":
             return self._domanda_conta(query)
         if metodo == "GET" and path == "/api/domanda/citta":
@@ -4351,6 +4362,11 @@ class RouterHTTP:
         # e scrittura sotto la serratura del salvataggio come `_host_stato` (gara del 18/11)
         with _SERRATURA_PREZZO_BASE:
             manca = _manca_per_ripubblicare(self._sys.catalogo, slug, stato)
+            if manca is None and stato == "pubblicato":
+                try:                          # il fermo di una segnalazione lo toglie questo gesto
+                    self._sys.segnalazioni.libera(slug)
+                except Exception:
+                    return self._segnalazioni_ko("ripubblica")
             ok = manca is None and self._sys.catalogo.imposta_stato(slug, stato)
         # TRACCIA DEL GESTO (difetto vivo trovato il 2026-09-10 percorrendo la catena del pannello
         # admin, `collaudi/esame_catene_admin.py` anello [traccia]): sospendere un annuncio non
@@ -11570,6 +11586,140 @@ class RouterHTTP:
             limite = 200
         return 200, {"totale": par.conta(), "candidati": par.candidati(limite)}
 
+    @staticmethod
+    def _segnalazioni_ko(cosa):
+        """L'archivio delle segnalazioni non risponde: si dice «riprova», mai «ricevuta»."""
+        logger.error("SEGNALAZIONI | codice: archivio_illeggibile | posto: %s | messaggio: niente "
+                     "scritto e niente spedito, chi chiama riprova", cosa, exc_info=True)
+        return 503, {"errore": "service_unavailable"}
+
+    def _segnala(self, body, headers):
+        """DSA art. 16 (fase205): chiunque segnala un contenuto illegale. La conferma e l'avviso al
+        fondatore partono solo DOPO che la segnalazione e' scritta. Non spegne niente: decide una
+        persona, dal pannello."""
+        seg, dati = self._sys.segnalazioni, self._json(body)
+        if not isinstance(dati, dict):
+            return 400, {"errore": "json_non_valido"}
+        letta = seg.leggi(dati)
+        if "errore" in letta:                 # prima del tetto: un refuso non costa un'ora
+            return 422, letta
+        attesa = self._gettone(self._rate_segnala, self._client_ip(headers))
+        if attesa:
+            return 429, {"errore": "troppi_tentativi", "riprova_tra_sec": attesa}
+        try:
+            esito = seg.registra(dati)
+        except Exception:
+            return self._segnalazioni_ko("nuova")
+        if not esito.get("ok"):
+            return 429, esito
+        ident, email, lng = esito["id"], esito["email"], esito["lingua"]
+        # il registro e l'email non portano i dati di chi segnala: stanno solo nel pannello
+        logger.warning("SEGNALAZIONE RICEVUTA | id: %s | tipo: %s", ident, letta["tipo"])
+        prov, cfg = getattr(self._sys, "email_provider", None), getattr(self._sys, "config", None)
+        if prov is None:
+            logger.error("SEGNALAZIONI | codice: email_spenta | id: %s | messaggio: nessuna "
+                         "conferma e nessun avviso, si vede solo nel pannello", ident)
+            return 201, {"ok": True, "id": ident}
+        from fase205_segnalazioni import corpo_email, testo
+        # l'indirizzo lo scrive chiunque: al massimo tre conferme l'ora per casella
+        if email and not self._gettone(self._rate_conferme, email):
+            _spedisci_email(prov, email, testo("m_ricevuta_ogg", lng).replace("{id}", ident),
+                            corpo_email(lng, ["m_ricevuta"]), "segnalazione_ricevuta", ident)
+        _spedisci_email(
+            prov, getattr(cfg, "email_alert", "") or getattr(cfg, "email_mittente", "")
+            or "info@bookinvip.com", "BookinVIP - Segnalazione %s da decidere" % ident,
+            "<p>Tipo: <b>%s</b>. Leggila e decidi dal pannello admin, riquadro Segnalazioni: la "
+            "legge chiede una risposta senza ritardo.</p>" % letta["tipo"],
+            "segnalazione_avviso", ident)
+        return 201, {"ok": True, "id": ident}
+
+    def _admin_segnalazioni(self, headers):
+        """L'elenco porta nomi ed email di chi segnala: lo legge solo chi puo' anche decidere."""
+        if not self._auth_admin(headers):
+            return 401, {"errore": "unauthorized"}
+        if not self._puo_azione(headers, "alloggio_stato"):
+            return 403, {"errore": "permesso_negato_ruolo"}
+        try:
+            return 200, {"segnalazioni": self._sys.segnalazioni.elenco()}
+        except Exception:
+            return self._segnalazioni_ko("elenco")
+
+    def _admin_segnalazione_decidi(self, body, headers):
+        """La decisione di una persona (art. 16.5) e, se accolta con `sospendi`, l'annuncio fermo e
+        la motivazione all'host (art. 17). Gli stessi permessi di `_admin_alloggio_stato`."""
+        if not self._auth_admin(headers):
+            return 401, {"errore": "unauthorized"}
+        if not self._bunker_ok_o_field(headers, azione="alloggio_stato"):
+            return 403, {"errore": "bunker_richiesto"}
+        if not self._puo_azione(headers, "alloggio_stato"):
+            return 403, {"errore": "permesso_negato_ruolo"}
+        dati = self._json(body)
+        if not isinstance(dati, dict):
+            return 400, {"errore": "json_non_valido"}
+        from fase201_partner import _testo as _pulito
+        from fase205_segnalazioni import ESITI, corpo_email, testo
+        ident, esito, slug = dati.get("id"), dati.get("esito"), dati.get("sospendi") or ""
+        motivo = _pulito(dati.get("motivazione"), 4000)
+        if not (isinstance(ident, str) and esito in ESITI and isinstance(slug, str)) \
+                or (slug and esito != "accolta"):
+            return 422, {"errore": "campi_non_validi"}
+        if len(motivo) < 20:                  # la leggono chi segnala e l'host: «no» non basta
+            return 422, {"errore": "motivo_troppo_corto"}
+        seg, host_id = self._sys.segnalazioni, ""
+        try:
+            with _SERRATURA_PREZZO_BASE:
+                s = seg.una(ident)
+                if s is None:
+                    return 404, {"errore": "segnalazione_non_trovata"}
+                if s["stato"] != "aperta":
+                    return 409, {"errore": "segnalazione_gia_decisa"}
+                if slug:
+                    host_id = self._sys.catalogo.host_di_alloggio(slug)
+                    if not self._sys.catalogo.imposta_stato(slug, "sospeso"):
+                        return 422, {"errore": "alloggio_non_trovato"}
+                # dopo la sospensione: se si muore in mezzo resta aperta e si ripreme
+                if not seg.decidi(ident, esito, motivo, slug):
+                    return 409, {"errore": "segnalazione_gia_decisa"}
+        except Exception:
+            return self._segnalazioni_ko("decisione")
+        logger.warning("ADMIN_ACTION | OGGETTO: %s | AZIONE: Segnalazione->%s%s | IP: %s",
+                       _rif_per_registro(ident), _rif_per_registro(esito),
+                       " e sospeso " + _rif_per_registro(slug) if slug else "",
+                       self._client_ip(headers))
+        prov = getattr(self._sys, "email_provider", None)
+        host = self._email_dell_host(host_id)
+        if s["email"] and prov is not None:
+            _spedisci_email(prov, s["email"],
+                            testo("m_esito_ogg", s["lingua"]).replace("{id}", ident),
+                            corpo_email(s["lingua"], ["m_" + esito, "m_ricorso"], motivo),
+                            "segnalazione_decisa", ident)
+        if host and prov is not None:
+            lng = self._lang_host(host_id)
+            _spedisci_email(prov, host, testo("m_host_ogg", lng).replace("{slug}", slug),
+                            corpo_email(lng, ["m_host", "m_ricorso"], motivo),
+                            "annuncio_sospeso", ident)
+        # il pannello dice se all'host va scritto a mano (art. 17: la motivazione e' dovuta)
+        return 200, {"ok": True, "host_avvisato": bool(host and prov is not None)}
+
+    def _email_dell_host(self, host_id):
+        try:
+            return (self._sys.registro_host.info_host(host_id) or {}).get("email") or ""
+        except Exception:
+            logger.error("SEGNALAZIONI | codice: email_host_illeggibile | messaggio: annuncio gia' "
+                         "sospeso, la motivazione all'host va mandata a mano", exc_info=True)
+            return ""
+
+    def _fermato(self, slug, stato):
+        """L'annuncio e' fermo per una segnalazione accolta? Lo rimette online solo l'admin
+        (`_admin_alloggio_stato`). None = si puo'; se no la risposta per l'host."""
+        if stato != "pubblicato":
+            return None
+        try:
+            fermo = self._sys.segnalazioni.fermo(slug)
+        except Exception:
+            return self._segnalazioni_ko("fermo")
+        return (422, {"errore": "annuncio_fermato"}) if fermo else None
+
     def _chatbot(self, body, headers):
         """IL CONCIERGE (fase139): risposta immediata su prezzo/disponibilita'/servizi/
         posizione/check-in/animali, A REGOLE (zero costi, zero chiamate esterne: senza
@@ -15311,6 +15461,9 @@ class RouterHTTP:
                 if scheda.stato == "pubblicato" else None
             if manca is not None:
                 return 422, {"errore": manca}
+            fermato = self._fermato(scheda.slug, scheda.stato)
+            if fermato is not None:
+                return fermato
             # punto (2) del 20/11: un annuncio NUOVO oltre il tetto dell'host non nasce; un
             # annuncio gia' suo si aggiorna sempre. Sotto la stessa serratura del salvataggio:
             # due invii insieme non passano il tetto in due
@@ -15871,6 +16024,8 @@ class RouterHTTP:
         # cercava libero un indirizzo e si salvava sopra un altro, con la sua casa (voce 399)
         base = _re.sub(r"[^a-zA-Z0-9]+", "-", base).strip("-").lower()[:40].rstrip("-") or "casa"
         cat = getattr(self._sys, "catalogo", None)
+        # l'indirizzo di una casa fermata e poi cancellata resta fermo (fase205): non si riassegna
+        seg = getattr(self._sys, "segnalazioni", None)
         candidati = [base] + ["%s-%d" % (base, i) for i in range(2, 80)]
         # punto (4) del 20/11: gli indirizzi liberi si cercano FUORI dalla serratura comune degli
         # invii (prima: fino a 79 letture del catalogo con tutti gli altri invii fermi). Se ne
@@ -15879,7 +16034,8 @@ class RouterHTTP:
         liberi = []
         for cand in candidati:
             try:
-                if cat is None or cat.host_di_alloggio(cand) is None:
+                if cat is None or (cat.host_di_alloggio(cand) is None
+                                   and (seg is None or seg.fermo(cand) is None)):
                     liberi.append(cand)
                     if len(liberi) >= 5:
                         break
@@ -16931,6 +17087,9 @@ class RouterHTTP:
             manca = _manca_per_ripubblicare(self._sys.catalogo, slug, stato)
             if manca is not None:
                 return 422, {"errore": manca}
+            fermato = self._fermato(slug, stato)
+            if fermato is not None:
+                return fermato
             ok = self._sys.catalogo.imposta_stato(slug, stato)
         if ok and stato == "pubblicato":
             self._avvisa_domanda_ospiti("", slug)
@@ -18380,6 +18539,12 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
                     self._testo(404, "text/html", pagina_voucher_non_valido_html(lng))
                 else:
                     self._testo(200, "text/html", html)
+            elif u.path == "/contatti":
+                # DSA artt. 11, 12 e 16 e D.Lgs. 70/2003 art. 7: chi siamo, come scriverci, il modulo
+                from fase185_testi_legali import GESTORE
+                from fase205_segnalazioni import pagina_contatti_html
+                query = {k: v[0] for k, v in parse_qs(u.query).items()}
+                self._testo(200, "text/html", pagina_contatti_html(_lingua(query), GESTORE))
             elif u.path.startswith("/recensione/"):
                 # SOLA VALUTAZIONE (2026-07-20): pagina pulita col SOLO voto; stesso token
                 # firmato del voucher, stesso motore/endpoint. Il voucher resta intatto.
@@ -18836,6 +19001,15 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
         _thc.Thread(target=_tick_checkin_conservazione, name="checkin-conservazione",
                     daemon=True).start()
 
+    # Le segnalazioni decise si cancellano al termine che la pagina /contatti promette (fase205).
+    import threading as _ths
+
+    def _tick_segnalazioni():
+        while True:
+            segnalazioni_una_passata(sistema)      # non solleva: scrive l'errore e riprova
+            __import__("time").sleep(3600)         # ogni ora
+    _ths.Thread(target=_tick_segnalazioni, name="segnalazioni-conservazione", daemon=True).start()
+
     # ── MARCA TEMPORALE (fase184) — indipendente da tutto il resto ──────────────
     # DIFETTO CHIUSO 2026-07-21, trovato avviando main_casavip.py per davvero: questo
     # giro stava dentro il blocco `if pp is not None and email_prov is not None`, cioe'
@@ -19030,6 +19204,19 @@ def ospiti_per_la_questura(ospiti: Any, gruppo: bool, check_in: Any,
             errori.append({"ospite": i, "errori": motivi})
         pronti.append(scheda)
     return pronti, errori
+
+
+def segnalazioni_una_passata(sistema: Any) -> int:
+    """Cancella le segnalazioni decise da oltre il termine scritto nella pagina (fase205)."""
+    try:
+        n = sistema.segnalazioni.cancella_scadute()
+    except Exception:
+        logger.error("SEGNALAZIONI | codice: cancellazione_fallita | messaggio: le decise oltre il "
+                     "termine restano in archivio, si riprova fra un'ora", exc_info=True)
+        return 0
+    if n > 0:
+        logger.info("SEGNALAZIONI: cancellate oltre il termine | righe=%d", n)
+    return n
 
 
 def checkin_conservazione_una_passata(sistema: Any, *, ora_ts: Any = None) -> Dict[str, Any]:

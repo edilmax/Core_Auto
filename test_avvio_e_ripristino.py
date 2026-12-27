@@ -115,6 +115,7 @@ TABELLE_ATTESE = {
     "pendenti.db": {"pendenti"},
     "recensioni.db": {"recensioni"},
     "registro_host.db": {"host"},
+    "segnalazioni.db": {"segnalazioni", "annunci_fermi"},     # 27/12 (fase205)
     "split.db": {"conti", "quote"},
     "tassa_comunale.db": {"tassa_regola", "tassa_riscossione"},
     "viral.db": {"crediti", "referral_codici", "referral_eventi"},

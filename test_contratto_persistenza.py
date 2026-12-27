@@ -1605,6 +1605,43 @@ class TestContrattoEventiStripeFase204(BaseContratto, unittest.TestCase):
                 "pendenti": ["evt_da_fare"]}
 
 
+class TestContrattoSegnalazioniFase205(BaseContratto, unittest.TestCase):
+    """Le segnalazioni di contenuti illegali (DSA art. 16) e gli annunci fermi: perso l'archivio,
+    chi ha segnalato non avrebbe mai risposta e un annuncio sospeso tornerebbe online."""
+    ETICHETTA = "fase205 segnalazioni (DSA art. 16)"
+    COLONNE = {
+        "segnalazioni": ("id TEXT PK1", "tipo TEXT NOT NULL", "dove TEXT NOT NULL",
+                         "motivo TEXT NOT NULL", "nome TEXT NOT NULL", "email TEXT NOT NULL",
+                         "lingua TEXT NOT NULL", "ts INTEGER NOT NULL", "stato TEXT NOT NULL",
+                         "motivazione TEXT NOT NULL", "decisa_ts INTEGER NOT NULL"),
+        "annunci_fermi": ("slug TEXT PK1", "segnalazione TEXT NOT NULL", "ts INTEGER NOT NULL"),
+    }
+    INDICI = {}
+    UNICI = {"segnalazioni": ("pk(id)",), "annunci_fermi": ("pk(slug)",)}
+    CHECK = {"segnalazioni": (), "annunci_fermi": ()}
+    FK = {"segnalazioni": (), "annunci_fermi": ()}
+    TRIGGER = {}
+    DENARO = ()
+
+    def costruisci(self, percorso):
+        from fase205_segnalazioni import crea_segnalazioni
+        return crea_segnalazioni(percorso, orologio=lambda: ORA)
+
+    def esercita(self, archivio):
+        r = archivio.registra({"tipo": "truffa", "dove": "https://bookinvip.com/?apri=casa",
+                               "motivo": "La casa nelle foto non esiste.", "nome": "Ada B",
+                               "email": "ada@example.com", "buona_fede": True, "lang": "it"})
+        decisa = archivio.decidi(r["id"], "accolta", "Foto di un'altra casa.", "casa")
+        riga = archivio.una(r["id"])
+        return {"decisa": decisa, "ferma": archivio.fermo("casa") == r["id"],
+                "riga": {k: riga[k] for k in ("email", "stato", "motivazione", "ts", "decisa_ts")}}
+
+    def atteso_esercizio(self):
+        return {"decisa": True, "ferma": True,
+                "riga": {"email": "ada@example.com", "stato": "accolta", "ts": ORA,
+                         "motivazione": "Foto di un'altra casa.", "decisa_ts": ORA}}
+
+
 class TestContrattoCodaEmailFase86(BaseContratto, unittest.TestCase):
     """Le email fallite da ritentare (ordine del fondatore 10/11): se l'archivio si perde,
     si perdono il voucher, il PIN di check-in e i link che non erano ancora arrivati."""
@@ -1946,6 +1983,7 @@ class TestOgniArchivioHaIlSuoContratto(unittest.TestCase):
         "db_kyc": "TestContrattoKycFase143",
         "db_eventi_stripe": "TestContrattoEventiStripeFase204",
         "db_coda_email": "TestContrattoCodaEmailFase86",
+        "db_segnalazioni": "TestContrattoSegnalazioniFase205",
     }
     # ancora SCOPERTI, per iscritto (onda 2 del contratto di persistenza): recensioni,
     # viral loop, marche temporali RFC 3161, check-in digitale, crediti single-use e le
@@ -1997,13 +2035,14 @@ class TestOgniArchivioHaIlSuoContratto(unittest.TestCase):
         `fase204_eventi_stripe` (gli eventi del webhook), che protegge la PROVA di aver
         ricevuto un pagamento: se quell'archivio si perde, nessuno riporta gli eventi,
         perche' a Stripe abbiamo gia' risposto 2xx. Alzato il 2026-11-10 con la coda delle
-        email fallite di `fase86` (ordine del fondatore).
+        email fallite di `fase86` (ordine del fondatore). Alzato il 2026-12-27 con le
+        segnalazioni di `fase205` (DSA art. 16).
         """
         contratti = sorted(n for n, o in globals().items()
                            if isinstance(o, type) and issubclass(o, BaseContratto)
                            and o is not BaseContratto)
-        self.assertEqual(len(contratti), 19,
-                         "attesi 19 contratti di persistenza, trovati %d: %r"
+        self.assertEqual(len(contratti), 20,
+                         "attesi 20 contratti di persistenza, trovati %d: %r"
                          % (len(contratti), contratti))
         for nome in contratti:
             classe = globals()[nome]

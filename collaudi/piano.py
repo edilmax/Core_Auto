@@ -536,7 +536,7 @@ BLOCCHI = (
             "fase79_dichiarazione", "fase100_dac7", "fase103_reverse_charge",
             "fase145_contratto_pdf", "fase151_alloggiati_web", "fase154_giurisdizioni_marketing",
             "fase156_erasure", "fase163_accettazioni", "fase184_marca_temporale",
-            "fase185_testi_legali",
+            "fase185_testi_legali", "fase205_segnalazioni",
         ),
         "attrezzi": ("occhio", "produzione", "finti_verdi", "e2e"),
         "finito_quando": (

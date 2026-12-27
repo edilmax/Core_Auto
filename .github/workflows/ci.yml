@@ -1469,7 +1469,7 @@ jobs:
                 *) echo "https://bookinvip.com/${F#deploy/}" ;;
               esac
             done
-            for P in /entra-admin /entra-bunker /entra-host /blog /grazie /annullato /stop /sitemap.xml /sitemap-index.xml /sitemap-host.xml /sitemap-blog.xml /feed.xml /robots.txt /llms.txt /openapi.json /.well-known/ai-plugin.json; do
+            for P in /entra-admin /entra-bunker /entra-host /contatti /blog /grazie /annullato /stop /sitemap.xml /sitemap-index.xml /sitemap-host.xml /sitemap-blog.xml /feed.xml /robots.txt /llms.txt /openapi.json /.well-known/ai-plugin.json; do
               echo "https://bookinvip.com$P"
             done
           } > "$RUNNER_TEMP/copia/video/partenze.txt"

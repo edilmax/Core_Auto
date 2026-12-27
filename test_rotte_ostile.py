@@ -744,6 +744,20 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         self.chiama("POST", "/api/admin/alloggio_stato", 200, [("stato", str)],
                     body={"slug": slug_ric, "stato": "sospeso"}, headers=BK,
                     valore={"stato": "sospeso"})
+        # LE SEGNALAZIONI (fase205): chi segnala, l'elenco dell'admin, la decisione
+        sg = self.chiama("POST", "/api/segnalazioni", 201, [("id", str)],
+                         body={"tipo": "truffa", "dove": "https://x/?apri=" + slug_ric,
+                               "motivo": "Le foto sono di un'altra casa.", "nome": "Ada Bianchi",
+                               "email": "ada@ostile.it", "buona_fede": True},
+                         valore={"ok": True})
+        el = self.chiama("GET", "/api/admin/segnalazioni", 200, [("segnalazioni", list)],
+                         headers=ADM)
+        self.assertEqual([sg["id"]], [r["id"] for r in el["segnalazioni"]])
+        self.chiama("POST", "/api/admin/segnalazioni/decidi", 200, [("host_avvisato", bool)],
+                    body={"id": sg["id"], "esito": "respinta",
+                          "motivazione": "Le foto sono della casa giusta."},
+                    headers=BK, valore={"ok": True})
+        self.assertEqual("respinta", self.sis.segnalazioni.una(sg["id"])["stato"])
         self.chiama("POST", "/api/admin/login", 200, [("_cookie", list)], body={},
                     headers=ADM, valore={"ok": True, "ruolo": "admin"})
         cr = self.chiama("POST", "/api/admin/controversia/risolvi", 200,
@@ -894,7 +908,7 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         inesistenti = provate - dichiarate
         self.assertEqual(inesistenti, set(),
                          "provate rotte che il router non dichiara: %s" % sorted(inesistenti))
-        self.assertEqual(len(dichiarate), 146,          # + «Bonifico fatto dalla banca» (B1c, 11/12)
+        self.assertEqual(len(dichiarate), 149,          # + le tre delle segnalazioni (fase205, 27/12)
                          "il router ha %d rotte: la mappa del collaudo va aggiornata"
                          % len(dichiarate))
         # nessuna 5xx inattesa: solo le due dormienti dichiarate

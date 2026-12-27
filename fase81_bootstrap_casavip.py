@@ -85,6 +85,7 @@ class ConfigCasaVIP:
     db_messaggi: str = ":memory:"
     db_domanda: str = ":memory:"       # lista d'attesa + credito fondatore (anti-vuoto)
     db_partner: str = ":memory:"       # candidature programma partner (fase201)
+    db_segnalazioni: str = ":memory:"  # segnalazioni di contenuti illegali (fase205)
     db_deposito: str = ":memory:"      # deposito cauzionale: hold sulla carta (fase149)
     db_garanzia: str = ":memory:"      # escrow di garanzia (soldi all'host solo se conforme)
     db_pendenti: str = ":memory:"      # pagamenti in attesa (hold prima del pagamento)
@@ -144,6 +145,7 @@ class SistemaCasaVIP:
     notificatore_prenotazione: Any = None
     domanda: Any = None
     partner: Any = None
+    segnalazioni: Any = None
     deposito: Any = None
     garanzia: Any = None
     pagamenti_pendenti: Any = None
@@ -407,6 +409,11 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
     partner = crea_gestore_partner(cfg.db_partner)
     partner.inizializza_schema()
     componenti.append("partner(201)")
+
+    from fase205_segnalazioni import crea_segnalazioni
+    segnalazioni = crea_segnalazioni(cfg.db_segnalazioni)
+    segnalazioni.inizializza_schema()
+    componenti.append("segnalazioni(205)")
 
     # DEPOSITO CAUZIONALE (fase149): era COSTRUITO ma non raggiungibile da nessuna parte del
     # prodotto. Qui viene collegato al sistema con archivio DUREVOLE (custodisce hold su carte
@@ -685,7 +692,8 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
                           dichiarazione=dichiarazione, noshow=noshow, marketing=marketing,
                           messaggistica=messaggistica, referral=referral,
                           notificatore_prenotazione=notificatore_prenotazione,
-                          domanda=domanda, partner=partner, deposito=deposito, garanzia=garanzia,
+                          domanda=domanda, partner=partner, segnalazioni=segnalazioni,
+                          deposito=deposito, garanzia=garanzia,
                           pagamenti_pendenti=pagamenti_pendenti, eventi_stripe=eventi_stripe,
                           tassa_comunale=tassa_comunale,
                           payout=payout, accettazioni=accettazioni, marche=marche, stripe=provider,
