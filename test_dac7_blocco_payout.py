@@ -20,6 +20,7 @@ import hmac
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -233,6 +234,24 @@ class TestBloccoPayoutDAC7(unittest.TestCase):
         riga = {h["host_id"]: h for h in d["host"]}[self.hid]
         self.assertTrue(riga["urgente"])
         self.assertGreater(riga["payout_fermi_cents"], 0)
+        # voce 329 (27/12): col registro dei bonifici che non risponde la cifra non e' zero, e chi
+        # va segnalato per legge RESTA in elenco: con un 503 la pagina scriveva «0 da segnalare»
+        with mock.patch.object(self.sis.payout, "elenca",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            s, d = self.r.gestisci("GET", "/api/bunker/dac7_conformita",
+                                   {"anno": str(anno)}, None, hb)
+        self.assertEqual((200, 1, [(self.hid, True, None)]),
+                         (s, d.get("urgenti"), [(h["host_id"], h["urgente"], h["payout_fermi_cents"])
+                                                for h in d.get("host", []) if h["urgente"]]), d)
+
+    def test_329_soldi_fermi_illeggibili_non_diventano_zero(self):
+        """L'avviso «i tuoi bonifici sono fermi» resta; la cifra che non si sa non e' zero."""
+        self._sopra_soglia()
+        self._prenota_paga()
+        with mock.patch.object(self.sis.payout, "elenca",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            s, d = self.r.gestisci("GET", "/api/host/dac7_stato", {}, None, self._token())
+        self.assertEqual((200, True, None), (s, d["payout_bloccati"], d["payout_fermi_cents"]), d)
 
     # ── 7) kill-switch d'emergenza ─────────────────────────────────────────────
     def test_killswitch(self):

@@ -196,14 +196,42 @@ class TestObblighiPendenti(_Base):
         self.assertTrue(o.get("_incerti"), "case illeggibili e nessun dubbio dichiarato: %r" % (o,))
 
     def test_se_NON_SI_LEGGONO_i_bonifici_resta_il_dubbio(self):
-        """Verde gia' prima della cura (26/12): `riepilogo` su un errore del database da' {} e non
-        solleva, ma il dubbio lo dichiara la lettura dopo, `tutti`. Se un giorno sparisse, qui si vede."""
+        """Tutto il registro illeggibile: il dubbio lo dichiara gia' la lettura di `tutti`."""
         self.assertTrue(self.sys.payout.registra_maturato("P9", self.hid, 9475, "EUR"))
         self.assertIn("payout_dovuto", self._obblighi(), "PREMESSA")
         with self._con_l_archivio_rotto(self.sys.payout):
             o = self._obblighi()
         self.assertNotIn("payout_dovuto", o, "PREMESSA: il guasto finto non e' scattato")
         self.assertIn("payout", o.get("_incerti", []), "%r" % (o,))
+
+    def test_329_se_il_CONTO_dei_bonifici_non_si_legge_l_host_non_si_cancella(self):
+        """Voce 329 (27/12): fallisce SOLO il conto per host («database is locked» in quell'istante),
+        le letture dopo riescono. `riepilogo` dava {}, cioe' «non gli devi niente», e l'host
+        spariva con 94,75 EUR ancora da ricevere."""
+        import sqlite3
+        from unittest import mock
+        self.assertTrue(self.sys.payout.registra_maturato("P9", self.hid, 9475, "EUR"))
+        vera, scattati = self.sys.payout._apri, []
+
+        class _ContoBloccato:
+            def __init__(self, con):
+                self._con = con
+
+            def execute(self, sql, *a):
+                if "SUM(minori)" in sql:
+                    scattati.append(sql)
+                    raise sqlite3.OperationalError("database is locked")
+                return self._con.execute(sql, *a)
+
+            def close(self):
+                self._con.close()
+
+        with mock.patch.object(self.sys.payout, "_apri", lambda: _ContoBloccato(vera())):
+            st, rep = self._cancella_host()
+        self.assertTrue(scattati, "PREMESSA: il guasto finto non e' scattato")
+        self.assertEqual((409, ["payout"]), (st, rep.get("obblighi", {}).get("_incerti")), rep)
+        self.assertIsNotNone(self.sys.registro_host.info_host(self.hid),
+                             "HOST CANCELLATO CON 94,75 EUR ANCORA DA RICEVERE")
 
 
 class TestNonSiCancellaConSoldiInBallo(_Base):

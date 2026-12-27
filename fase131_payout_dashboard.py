@@ -234,7 +234,8 @@ class PayoutDashboard:
             con.close()
 
     def riepilogo(self, host_id: str) -> Dict[str, Dict[str, int]]:
-        """{valuta: {stato: totale_minori, ...}, ...} per l'host."""
+        """{valuta: {stato: totale_minori, ...}, ...} per l'host. Voce 329 (27/12): un registro che
+        non si legge SOLLEVA, come `tutti`: {} diceva «non gli devi niente»."""
         con = self._apri()
         try:
             rows = con.execute("SELECT valuta, stato, SUM(minori) FROM payout "
@@ -245,8 +246,8 @@ class PayoutDashboard:
                 out.setdefault(valuta, {})[stato] = int(tot or 0)
             return out
         except Exception:
-            logger.warning("riepilogo: errore DB (ISOLATO)", exc_info=True)
-            return {}
+            logger.warning("riepilogo: errore DB (sollevato)", exc_info=True)
+            raise
         finally:
             con.close()
 
@@ -259,8 +260,8 @@ class PayoutDashboard:
                             "('maturato','in_transito','pagato')", (str(host_id),)).fetchone()
             return int(r[0]) if r else 0
         except Exception:
-            logger.warning("conta_pagati: errore DB (ISOLATO)", exc_info=True)
-            return 0
+            logger.warning("conta_pagati: errore DB (sollevato)", exc_info=True)
+            raise
         finally:
             con.close()
 
@@ -322,7 +323,8 @@ class PayoutDashboard:
                valuta: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
         """Righe payout di un host (per l'OFFSET penali del Financial Controller
         fase177: servono le righe 'maturato' nella valuta della penale, FIFO).
-        Read-only, ordine per ts crescente (le piu' vecchie si compensano prima)."""
+        Read-only, ordine per ts crescente (le piu' vecchie si compensano prima).
+        Voce 374 (27/12): un registro che non si legge SOLLEVA: [] diceva «nessun bonifico»."""
         if not (isinstance(host_id, str) and host_id):
             return []
         lim = limit if isinstance(limit, int) and 0 < limit <= 500 else 200
@@ -343,8 +345,8 @@ class PayoutDashboard:
                      "valuta": r[3], "stato": r[4], "ts": int(r[5])}
                     for r in con.execute(sql, par)]
         except Exception:
-            logger.warning("elenca payout fallita (ISOLATA)", exc_info=True)
-            return []
+            logger.warning("elenca payout fallita (sollevata)", exc_info=True)
+            raise
         finally:
             con.close()
 

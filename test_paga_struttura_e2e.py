@@ -932,6 +932,25 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
                 self.assertEqual([i for i, _k in _CARTA_ADDEBITI],
                                  [q["paga_in_struttura"]["penale_cents"]])
 
+    def test_373_la_regola_si_legge_una_volta_sola_prima_di_liberare_le_date(self):
+        """Un voucher di prima non porta la regola. Riletta una seconda volta, a date gia' libere,
+        bastava l'archivio occupato e la penale non la prendeva piu' nessuno: ci perdeva l'host."""
+        _q, b = self._pagata()
+        dati = self.sys.firma.decodifica(b["voucher_token"])
+        self.assertEqual(dati.pop("politica"), "rigida", "PREMESSA")
+        vera, letture = self.sys.catalogo.politica_cancellazione_di, []
+
+        def legge(slug):
+            letture.append(slug)
+            if len(letture) > 1:
+                raise sqlite3.OperationalError("database is locked")
+            return vera(slug)
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                mock.patch.object(self.sys.catalogo, "politica_cancellazione_di", legge):
+            s, c = self._cancella(self.sys.firma.codifica(dati))
+        self.assertEqual((s, letture, _CARTA_ADDEBITI),
+                         (200, ["cento"], [(10000, "penale_struttura:" + b["riferimento"])]), c)
+
     def test_all_host_la_penale_meno_la_tariffa_tecnica_dopo_l_attesa(self):
         b, _c = self._cancellata()                            # 100,00 di penale
         rif = b["riferimento"]

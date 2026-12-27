@@ -712,7 +712,7 @@ async function apri(slug){
     document.getElementById('mRating').innerHTML = stelle(a.recensioni);
     document.getElementById('mDescr').textContent = a.descrizione||'';
     const POL={flessibile:t('pol_flessibile'),moderata:t('pol_moderata'),rigida:t('pol_rigida'),non_rimborsabile:t('pol_non_rimborsabile')};
-    document.getElementById('mPolitica').textContent = POL[a.politica_cancellazione]||POL.flessibile;
+    document.getElementById('mPolitica').textContent = POL[a.politica_cancellazione]||'';
     // CIN: esposizione OBBLIGATORIA negli annunci italiani (Reg. UE 2024/1028 + DL 145/2023)
     document.getElementById('mCin').textContent = a.cin ? ('CIN: ' + a.cin) : '';
     document.getElementById('mMsg').innerHTML='';
@@ -737,6 +737,8 @@ async function apri(slug){
     const mq = document.getElementById('mQuote');
     if(q.quote_token){
       QUOTE = q.quote_token;
+      // la regola firmata nel preventivo: e' quella che vale se l'ospite cancella
+      document.getElementById('mPolitica').textContent = POL[q.politica_cancellazione]||'';
       // 0% ospite: soggiorno pulito + tassa di soggiorno separata (pass-through citta') = totale
       const V=q.valuta, buono=q.sconto_credito_cents||0;   // il buono, gia' tolto da prezzo_guest_cents
       let righe = `<div class="riga-prezzo"><span>${t('totale')} (${q.notti||''} x ${t('notte')})</span><span>${money(q.prezzo_guest_cents+buono,V)}</span></div>`;
