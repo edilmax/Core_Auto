@@ -88,6 +88,17 @@ class TestSlugSicurezza(unittest.TestCase):
         self.assertTrue(ok)
         self.assertLessEqual(len(sch.slug), SLUG_MAX)
 
+    def test_ripulire_due_volte_non_cambia_l_indirizzo(self):
+        """Chi controlla e chi salva puliscono ognuno per conto suo (voci 391 e 392): l'indirizzo
+        pulito, ripulito, dev'essere lo stesso. Si prova ogni posto del trattino attorno al
+        taglio; dove il trattino non cade in fondo il risultato resta quello di sempre."""
+        for prima in range(1, SLUG_MAX + 3):
+            with self.subTest(lettere_prima_del_trattino=prima):
+                una = _valida("-" + "a" * prima + "-" + "b" * SLUG_MAX)[2].slug
+                intero = ("a" * prima + "-" + "b" * SLUG_MAX)[:SLUG_MAX]
+                atteso = intero[:-1] if prima == SLUG_MAX - 1 else intero
+                self.assertEqual((atteso, atteso), (una, _valida(una)[2].slug))
+
     def test_slug_assurdo_respinto(self):
         """Oltre LIMITE_CAMPO (256) resta respinto come prima del fix: anti-abuso, non e' un id."""
         self.assertFalse(_valida("a" * 300)[0])

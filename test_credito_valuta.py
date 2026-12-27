@@ -14,13 +14,14 @@ SOLO annunci nella stessa valuta (mai FX, onesto e conservativo).
 import datetime
 import json
 import shutil
+import subprocess  # nosec B404 - lancia solo node con lo script scritto nella prova
 import tempfile
 import time
 import unittest
 
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
-from fase83_server import crea_router
+from fase83_server import crea_router, pagina_voucher_html
 from fase87_stripe_webhook import firma_di_test
 from fase163_accettazioni import doc_sha256, CONTRATTO_HOST_VERSIONE
 
@@ -126,6 +127,41 @@ class TestCreditoValuta(unittest.TestCase):
         self.assertEqual(self._quota("casa-eur", giorni=20,
                                      cred=cv_tok)["sconto_credito_cents"], 0,
                          "LEAK chiuso: credito nato in JPY non si spende come EUR")
+
+    def test_327_la_pagina_dice_il_rimborso_nella_moneta_pagata(self):
+        """Voce 327: chi aveva pagato 100000 yen leggeva «1000.00 EUR». Il pulsante vero della
+        pagina si ESEGUE (node) con la risposta vera del server."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node assente")
+        for slug, scritto in (("casa-jpy", "%d JPY"), ("casa-eur", "%d.%02d EUR")):
+            with self.subTest(slug=slug):
+                _, b = self.g("POST", "/api/concierge/book", {
+                    "quote_token": self._quota(slug)["quote_token"], "email": "cli@cv.it"})
+                pl = json.dumps({"type": "checkout.session.completed", "data": {"object": {
+                    "id": "cs_" + b["riferimento"], "metadata": {"riferimento": b["riferimento"]}}}})
+                self.r.gestisci("POST", "/api/payments/webhook", {}, pl, {
+                    "Stripe-Signature": firma_di_test(pl, "whsec_x", int(time.time()))})
+                h = pagina_voucher_html(self.sis, b["voucher_token"], "it")
+                inizio = h.index("document.getElementById('btnCanc').onclick")
+                gestore = h[inizio:h.index("</script>", inizio)]
+                s, canc = self.g("POST", "/api/concierge/cancella",
+                                 {"voucher_token": b["voucher_token"]})
+                self.assertEqual(s, 200, canc)
+                self.assertGreater(canc["rimborso_cents"], 0, "PREMESSA: un rimborso c'e'")
+                esito = subprocess.run([node, "-e", (  # nosec B603  # noqa: S603
+                    "var E={btnCanc:{style:{}},cancMsg:{style:{}}};"
+                    "var document={getElementById:function(i){return E[i]}};"
+                    "var location={pathname:'/voucher/x',reload:function(){}};"
+                    "function confirm(){return true}function setTimeout(){}"
+                    "var BVL={cancellata:'Rimborso:'};"
+                    "async function fetch(){return{json:async function(){return %s}}}"
+                    "%s;E.btnCanc.onclick.call(E.btnCanc).then(function(){"
+                    "process.stdout.write(E.cancMsg.textContent)})" % (json.dumps(canc), gestore))],
+                    capture_output=True, text=True, timeout=60)
+                cifra = canc["rimborso_cents"]
+                self.assertEqual(esito.stdout, "Rimborso: " + scritto % (
+                    cifra if slug == "casa-jpy" else divmod(cifra, 100)), esito.stderr)
 
     def test_legacy_senza_valuta_vale_eur(self):
         # un token emesso PRIMA del fix (senza campo valuta) deve valere come EUR

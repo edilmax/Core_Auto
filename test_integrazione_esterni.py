@@ -49,6 +49,7 @@ from fase194_canale_bluesky import CanaleBluesky, crea_canale_bluesky_da_env
 from fase195_canale_reddit import CanaleReddit, crea_canale_reddit_da_env
 from fase197_canale_nostr import (CanaleNostr, crea_canale_nostr_da_env, pubkey_xonly,
                                   schnorr_verify, serializza_evento)
+from test_gatekeeper import server_a_riposo
 from test_integrazione_servizi import (_CatturaLog, _ContrattiPuliti, _FintoSevero,
                                        azzera_finti)
 
@@ -675,6 +676,7 @@ class TestIndexNowChiaveServita(unittest.TestCase):
             kwargs=dict(sistema=cls.sis, host="127.0.0.1", porta=cls.porta,
                         cartella_statica="deploy", host_key="hk", admin_key="ak"),
             daemon=True)
+        cls.addClassCleanup(server_a_riposo, cls.sis)
         cls.t.start()
         for _ in range(300):
             try:

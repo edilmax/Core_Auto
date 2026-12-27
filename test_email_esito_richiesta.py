@@ -198,6 +198,40 @@ class TestEmailEsitoRichiesta(unittest.TestCase):
         self.assertIn("di nuovo libere", ogg)
         self.assertIn("pagamento non", corpo.lower())     # qui il pagamento c'era davvero
 
+    def test_397_approvata_a_casa_sospesa_restano_comune_e_nome(self):
+        """Voce 397: l'host sospende l'annuncio e poi approva la richiesta di prima. Il comune
+        serve alla tassa di soggiorno, il nome a chi legge."""
+        self._pubblica("casa-p", "su_richiesta")
+        ref = self._book("casa-p")
+        self.assertTrue(self.sis.catalogo.imposta_stato("casa-p", "sospeso"))
+        avvisi = mock.Mock()
+        avvisi.attivo.return_value = True
+        prima = len(self.sis.email_provider.inviate)
+        with mock.patch.object(self.sis, "notificatore_prenotazione", avvisi):
+            s, c = self.g("POST", "/api/host/richieste/approva",
+                          {"riferimento": ref}, {"X-Host-Token": self.tok})
+        self.assertEqual(s, 200, c)
+        rec = self.sis.pagamenti_pendenti.info(ref)
+        self.assertEqual((rec["comune"], json.loads(rec["corpo_json"])["titolo"]),
+                         ("Roma", "Casa ER"))
+        got = self._al_cliente(prima)
+        self.assertEqual(len(got), 1)
+        self.assertIn("Casa ER", got[0][2])
+        self.assertEqual(avvisi.avvisa.call_count, 1)
+        self.assertIn("Casa ER", str(avvisi.avvisa.call_args))
+
+    def test_397_rifiutata_o_scaduta_a_casa_sospesa_l_email_dice_il_nome(self):
+        for slug, modalita in (("casa-q", "su_richiesta"), ("casa-t", "immediata")):
+            with self.subTest(modalita=modalita):
+                self._pubblica(slug, modalita)
+                self._scadenza_passata(self._book(slug))
+                self.assertTrue(self.sis.catalogo.imposta_stato(slug, "sospeso"))
+                prima = len(self.sis.email_provider.inviate)
+                sweep_hold_una_passata(self.sis, self.r)
+                got = self._al_cliente(prima)
+                self.assertEqual(len(got), 1)
+                self.assertIn("Casa ER", got[0][2])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

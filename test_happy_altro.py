@@ -44,6 +44,7 @@ from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
+from test_gatekeeper import server_a_riposo
 
 SEGRETO = b"A" * 32
 RADICE = os.path.dirname(os.path.abspath(__file__))
@@ -405,6 +406,7 @@ class TestHappyAltroHTTP(unittest.TestCase):
                         cartella_statica=os.path.join(RADICE, "deploy"),
                         host_key="hk", admin_key="ak", base_url=cls.BASE),
             daemon=True)
+        cls.addClassCleanup(server_a_riposo, cls.sis)
         cls.t.start()
         for _ in range(300):                      # attesa attiva finche' risponde
             try:

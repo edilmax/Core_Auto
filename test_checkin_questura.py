@@ -23,6 +23,7 @@ import unittest
 import fase83_server
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
+from test_gatekeeper import server_a_riposo
 
 # codici veri delle tabelle ufficiali (deploy/alloggiati/)
 ROMA, ITALIA, FRANCIA = "412058091", "100000100", "100000215"
@@ -416,6 +417,38 @@ class TestFuoriDallItaliaNonCambiaNiente(_Banco):
         self.assertNotIn("id='qCog'", html)
 
 
+class TestLaCasaSospesaRestaDiChiLHaPrenotata(_Banco):
+    """Voce 397: sospendere ferma le vendite nuove, non toglie la casa a chi l'ha gia' presa."""
+
+    def setUp(self):
+        super().setUp()
+        self.paga()
+        self.sis.catalogo.inizializza_schema()      # come a ogni avvio: ricava il fuso da Roma
+        self.prima = self._cosa_ha_l_ospite()
+        self.assertTrue(self.sis.catalogo.imposta_stato("casa", "sospeso"))
+        self.assertIsNone(self.sis.catalogo.dettaglio("casa"), "PREMESSA: fuori dalla vetrina")
+
+    def _cosa_ha_l_ospite(self):
+        s, c = self.g("POST", "/api/contratto", {"voucher_token": self.voucher, "lingua": "it"})
+        self.assertEqual(s, 200, c)
+        return {"contratto": c["righe"], "fuso": self.r._fuso_alloggio("casa"),
+                "modulo": "id='qCog'" in fase83_server.pagina_voucher_html(
+                    self.sis, self.voucher, "it")}
+
+    def test_397_CONTRATTO_FUSO_E_MODULO_RESTANO_UGUALI(self):
+        self.assertEqual((self.prima["fuso"], self.prima["modulo"]), ("Europe/Rome", True),
+                         "PREMESSA: a casa pubblicata ci sono")
+        self.assertIn("Roma", str(self.prima["contratto"]), "PREMESSA")
+        self.assertEqual(self._cosa_ha_l_ospite(), self.prima)
+
+    def test_397_IL_CHECKIN_PRENDE_TUTTI_E_VUOLE_ANCORA_LA_SCHEDINA(self):
+        s, out = self.registra([{"nome": "Mario Rossi", "documento": "AB12345"}])
+        self.assertEqual((s, out.get("errore")), (422, "dati_questura"), out)
+        s, out = self.registra([_capo(), _familiare(), _familiare()])
+        self.assertEqual(s, 200, out)
+        self.assertEqual(len(self.salvati()), 3)
+
+
 class TestIDatiDegliOspitiNonRestano(_Banco):
 
     def _passata(self, giorno):
@@ -534,6 +567,7 @@ class TestIlGiroPartePerDavveroColServer(unittest.TestCase):
         sis = crea_sistema(ConfigCasaVIP(
             abilitato=True, segreto_hmac=b"T" * 32, db_catalogo=f"{d}/c.db",
             db_inventario=f"{d}/i.db", db_checkin=f"{d}/ck.db"))
+        self.addCleanup(server_a_riposo, sis)
         presa = socket.socket()
         presa.bind(("127.0.0.1", 0))
         porta = presa.getsockname()[1]

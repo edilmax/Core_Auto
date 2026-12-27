@@ -84,6 +84,7 @@ from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
+from test_gatekeeper import server_a_riposo
 
 WHSEC = "whsec_dormienti"
 SLUG = "casa-dormiente"
@@ -362,6 +363,7 @@ class TestIcalBidirezionaleAcceso(_BaseDormienti):
                         cartella_statica="deploy", host_key="hk", admin_key="ak",
                         base_url="http://127.0.0.1:%d" % self.porta),
             daemon=True)
+        self.addCleanup(server_a_riposo, self.sis)
         self.t.start()
         for _ in range(200):
             try:

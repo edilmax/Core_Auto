@@ -59,6 +59,7 @@ from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import (crea_router, pagina_recensione_html, pagina_ricevuta_html,
                            pagina_voucher_html, pagina_voucher_non_valido_html)
 from fase87_stripe_webhook import firma_di_test
+from test_gatekeeper import server_a_riposo
 
 OTTO = ("it", "en", "es", "fr", "de", "pt", "ja", "zh")
 # lingue che il prodotto NON conosce: il ripiego deve essere l'INGLESE, mai l'italiano
@@ -1054,6 +1055,7 @@ class TestRotteHTTPVere(unittest.TestCase):
         cls.vt = b["voucher_token"]
         cls.sis.pagamenti_pendenti.conferma(b["riferimento"])
         cls.porta = _porta_libera()
+        cls.addClassCleanup(server_a_riposo, cls.sis)
         threading.Thread(
             target=SRV.servi,
             kwargs=dict(sistema=cls.sis, host="127.0.0.1", porta=cls.porta,
