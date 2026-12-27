@@ -55,6 +55,7 @@ from fase83_server import (
     jsonld_alloggio, pagina_alloggio_html, sitemap_xml, robots_txt, _importo,
     _testo_per_registro,
 )
+from test_gatekeeper import server_a_riposo
 import fase59_concierge
 
 # IL PREVENTIVO SI CHIEDE PRIMA DEL SOGGIORNO (lotto D, 2026-10-10): il passato non si vende piu',
@@ -252,20 +253,27 @@ class TestIlPulsanteDellaControversia(_BancoDelleStrade):
         def monete():
             s, el = self.g("GET", "/api/admin/controversie", None, {"X-Admin-Key": "ak"})
             self.assertEqual(s, 200, el)
+            for c in el["controversie"]:
+                if c.get("prenotazione_id") == rif:
+                    self.assertEqual(c["titolo"], titolo, "l'arbitro non sa di quale casa si parla")
             return [c.get("valuta") for c in el["controversie"] if c.get("prenotazione_id") == rif]
 
+        casa = self.sis.pagamenti_pendenti.info(rif)["alloggio_id"]
+        titolo = self.sis.catalogo.dettaglio(casa)["titolo"]
         self.assertEqual(monete(), ["EUR"])
-        vero_pay, vero_det = self.sis.payout.info, self.sis.catalogo.dettaglio
+        vero_pay, vero_det = self.sis.payout.info, self.sis.catalogo.dettaglio_owner
+        # voce 397: l'host in lite sospende l'annuncio, e l'arbitro deve leggere le stesse cose
+        self.assertTrue(self.sis.catalogo.imposta_stato(casa, "sospeso"))
         try:
             # il bonifico e' in yen (scritto minuscolo): la riga dice JPY, non una costante
             self.sis.payout.info = lambda r: dict(vero_pay(r) or {}, valuta="jpy") if r == rif else vero_pay(r)
             self.assertEqual(monete(), ["JPY"])
             # nessun bonifico: vale la moneta dell'annuncio
             self.sis.payout.info = lambda r: None if r == rif else vero_pay(r)
-            self.sis.catalogo.dettaglio = lambda a: dict(vero_det(a) or {}, valuta="KRW")
+            self.sis.catalogo.dettaglio_owner = lambda a: dict(vero_det(a) or {}, valuta="KRW")
             self.assertEqual(monete(), ["KRW"])
         finally:
-            self.sis.payout.info, self.sis.catalogo.dettaglio = vero_pay, vero_det
+            self.sis.payout.info, self.sis.catalogo.dettaglio_owner = vero_pay, vero_det
 
 
 class TestLeCifreFisseDelPagaInStrutturaSonoInEuro(unittest.TestCase):
@@ -1860,6 +1868,7 @@ class TestAprireIlLinkNonDecideNiente(unittest.TestCase):
                        "unita_totali": 1, "prezzo_netto_cents": 10000}, {"X-Host-Token": tok})
         _deve(s == 200, s)
         cls.porta = _porta_libera()
+        cls.addClassCleanup(server_a_riposo, cls.sis)
         threading.Thread(
             target=fase83_server.servi,
             kwargs=dict(sistema=cls.sis, host="127.0.0.1", porta=cls.porta,

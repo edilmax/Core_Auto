@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 
+import fase203_ical_orologio
 import fase83_server
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 
@@ -30,6 +31,43 @@ def _porta_libera():
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+def server_a_riposo(sis):
+    """Chi accende `servi` in un filo mette questa in `addCleanup`/`addClassCleanup`. I fili di
+    quel server non si spengono: il giro dei blocchi scaduti e quello dell'iCal ripassano finche'
+    vive il processo, e senza piu' archivi gridavano ERROR dentro gli `assertLogs` delle prove
+    dopo (rosso in CI il 27/12 su una prova delle penali, col codice sano). Senza calendario
+    quei due giri tornano subito; gli altri passano ogni ora."""
+    sis.inventario = None
+
+
+class TestUnServerDiProvaSmontatoTace(unittest.TestCase):
+    """I due giri frequenti di un server lasciato acceso: con gli archivi spariti gridano, messo
+    a riposo no. Se domani un giro si procura gli archivi da un'altra parte, qui si vede."""
+
+    def test_con_gli_archivi_spariti_grida_e_a_riposo_tace(self):
+        d = tempfile.mkdtemp()
+        # come `test_checkin_questura.py`: prenotazioni in memoria, date su file. Con tutto su
+        # file il giro dei blocchi si ferma prima e scrive solo un WARNING.
+        sis = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"g" * 32, db_catalogo=f"{d}/c.db",
+            db_inventario=f"{d}/i.db"))
+        shutil.rmtree(d)
+        giri = {"STANZE FANTASMA": lambda: fase83_server.sweep_hold_una_passata(sis, None),
+                "ical: giro periodico": lambda: fase203_ical_orologio.giro_periodico(sis)}
+        for riga, giro in giri.items():
+            with self.subTest(riga, stato="archivi spariti"), \
+                    self.assertLogs("core_auto", "ERROR") as log:
+                giro()
+            self.assertIn(riga, "\n".join(log.output))
+        server_a_riposo(sis)
+        for riga, giro in giri.items():
+            with self.subTest(riga, stato="a riposo"), \
+                    self.assertLogs("core_auto", "WARNING") as log:
+                fase83_server.logger.warning("METRO")      # assertLogs vuole almeno una riga
+                giro()
+            self.assertEqual([r.getMessage() for r in log.records], ["METRO"])
 
 
 class TestGatekeeper(unittest.TestCase):
@@ -49,6 +87,7 @@ class TestGatekeeper(unittest.TestCase):
             kwargs=dict(sistema=cls.sis, host="127.0.0.1", porta=cls.porta,
                         cartella_statica="deploy", host_key="hk", admin_key="ak"),
             daemon=True)
+        cls.addClassCleanup(server_a_riposo, cls.sis)
         cls.t.start()
         # attendi che il server risponda
         for _ in range(200):
@@ -339,6 +378,7 @@ class TestIlSitoServeSoloIlSito(unittest.TestCase):
             db_catalogo=f"{d}/c.db", db_inventario=f"{d}/i.db", db_registro_host=f"{d}/r.db",
             db_finanza=f"{d}/fin.db"))
         cls.porta = _porta_libera()
+        cls.addClassCleanup(server_a_riposo, sis)
         threading.Thread(
             target=fase83_server.servi,
             kwargs=dict(sistema=sis, host="127.0.0.1", porta=cls.porta,

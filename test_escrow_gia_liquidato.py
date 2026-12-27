@@ -37,6 +37,7 @@ rosse: `test_fase83_server.TestUnSoggiornoGiaIniziatoNonSiCancellaDalVoucher`.
 """
 import json
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -233,6 +234,64 @@ class TestEscrowGiaLiquidato(unittest.TestCase):
         self.assertEqual(out.get("errore"), "escrow_gia_liquidato")
         # e NIENTE effetti: niente penale, record ancora 'pagato', date ancora bloccate
         self.assertEqual(self.sys.pagamenti_pendenti.info(rif)["stato"], "pagato")
+
+    def _tutto(self, rif, ci, co):
+        """Tutto quello che una cancellazione muove: prenotazione, bonifico, garanzia, giornale,
+        e se le date sono in vendita (un preventivo vero sulle stesse notti)."""
+        s, _q = self.g("POST", "/api/concierge/quote",
+                       {"alloggio_id": "casa-liq", "check_in": ci, "check_out": co, "party": 2})
+        return {"prenotazione": self.sys.pagamenti_pendenti.info(rif),
+                "bonifico": self.sys.payout.info(rif), "garanzia": self.sys.garanzia.stato(rif),
+                "giornale": [(m.get("tipo"), m.get("importo_cents"))
+                             for m in self.sys.finanza.movimenti(rif)],
+                "in_vendita": s == 200}
+
+    def test_395_col_bonifico_uscito_o_illeggibile_l_host_non_cancella(self):
+        """Voce 395 (27/12), gemella della 374: la garanzia dice «ancora ferma» ma il bonifico e'
+        partito, o il suo registro non si legge. L'host cancellava lo stesso: all'ospite tutto, con
+        l'host gia' pagato. Non si sa -> riprova; uscito -> chiusa; non uscito -> si cancella."""
+        for n, (bonifico, atteso) in enumerate((
+                ({"side_effect": sqlite3.OperationalError("database is locked")},
+                 (503, "service_unavailable")),
+                ({"return_value": "in_transito"}, (409, "escrow_gia_liquidato")),
+                ({"return_value": "pagato"}, (409, "escrow_gia_liquidato")))):
+            with self.subTest(atteso=atteso, bonifico=str(bonifico)):
+                ci, co = self._fra(100 + 4 * n), self._fra(102 + 4 * n)
+                rif = self._prenota_e_paga(ci, co)["riferimento"]
+                prima = self._tutto(rif, ci, co)
+                self.assertEqual((prima["garanzia"]["stato"], prima["in_vendita"]),
+                                 ("in_garanzia", False), "PREMESSA: garanzia ferma, date occupate")
+                with mock.patch.object(self.sys.payout, "stato_di", **bonifico), \
+                        self.assertLogs("core_auto.server", "ERROR") as reg:
+                    s, out = self.g("POST", "/api/host/cancella", {"riferimento": rif},
+                                    {"X-Host-Token": self.tok})
+                    self.assertEqual((s, out.get("errore")), atteso, out)
+                self.assertEqual(self._tutto(rif, ci, co), prima, "toccato qualcosa senza sapere")
+                self.assertTrue([r for r in reg.output if rif in r and "HOST CANCELLA" in r],
+                                "nel registro manca di quale prenotazione si parla")
+                s, out = self.g("POST", "/api/host/cancella", {"riferimento": rif},
+                                {"X-Host-Token": self.tok})
+                self.assertEqual((s, out.get("stato")), (200, "cancellata_host"), out)
+                self.assertTrue(self._tutto(rif, ci, co)["in_vendita"], "le date tornano libere")
+
+    def test_395_una_prenotazione_NON_pagata_si_cancella_anche_col_registro_illeggibile(self):
+        """L'altro verso: senza un incasso non c'e' nessun bonifico da perdere, e l'host deve
+        poter liberare le date e spegnere il link di pagamento."""
+        s, q = self.g("POST", "/api/concierge/quote",
+                      {"alloggio_id": "casa-liq", "check_in": self._fra(110),
+                       "check_out": self._fra(112), "party": 2})
+        self.assertEqual(s, 200, q)
+        s, b = self.g("POST", "/api/concierge/book",
+                      {"quote_token": q["quote_token"], "email": "cli@liq.it"})
+        self.assertEqual(s, 201, b)
+        rif = b["riferimento"]
+        self.assertNotEqual(self.sys.pagamenti_pendenti.info(rif)["stato"], "pagato", "PREMESSA")
+        with mock.patch.object(self.sys.payout, "stato_di",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            s, out = self.g("POST", "/api/host/cancella", {"riferimento": rif},
+                            {"X-Host-Token": self.tok})
+        self.assertEqual((s, out.get("stato")), (200, "cancellata_host"), out)
+        self.assertEqual(int(out.get("penale_host_cents") or 0), 0, out)
 
     def _rimborso_all_ospite(self, rif):
         """Il rimborso promesso all'ospite, letto dove vive: le righe «rimborso» del giornale (in

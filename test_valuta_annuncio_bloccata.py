@@ -26,8 +26,10 @@ import json
 import shutil
 import sqlite3
 import tempfile
+import threading
 import unittest
 
+import fase83_server
 import fase85_pagamenti_stripe as _stripe
 from fase57_vetrina import SLUG_MAX
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
@@ -224,9 +226,14 @@ class TestValutaAnnuncioBloccata(unittest.TestCase):
         self._pubblica(valuta="JPY")
         self._metti("sospeso")
         vera = self.sys.catalogo.dettaglio_owner
-        for slug, quale, altro in (("zen", 1, {}), ("zen", 1, {"valuta": "JPY"}),
-                                   ("zen", 2, {}), ("zen", 2, {"valuta": "JPY"}),
-                                   ("casa-nuova", 1, {}), ("casa-nuova", 2, {})):
+        # Quante volte legge l'annuncio un salvataggio sano: si MISURA, e cadono tutte, una per
+        # volta. Una lettura in piu' nata domani entra da sola nella prova.
+        with mock.patch.object(self.sys.catalogo, "dettaglio_owner", side_effect=vera) as sana:
+            self._pubblica()
+        self.assertGreaterEqual(sana.call_count, 1, "il salvataggio non legge piu' l'annuncio")
+        for slug, quale, altro in [
+                (s, n, a) for n in range(1, sana.call_count + 1)
+                for s, a in (("zen", {}), ("zen", {"valuta": "JPY"}), ("casa-nuova", {}))]:
             with self.subTest(slug=slug, cade_la_lettura=quale, altro=altro):
                 prima, letture = self._riga(slug), []
 
@@ -243,6 +250,60 @@ class TestValutaAnnuncioBloccata(unittest.TestCase):
                 self.assertIn("codice: annuncio_illeggibile", "\n".join(registro.output))
         st, c = self._pubblica(prezzo_notte_cents=19000)
         self.assertEqual((201, ("JPY", "sospeso", 19000)), (st, self._riga()), c)
+
+    def _salva_il_prezzo_mentre(self, gesto):
+        """Salva il prezzo (senza dire ne' moneta ne' stato) mentre arriva `gesto`. L'ordine non e'
+        affidato al caso: appena il salvataggio ha letto l'annuncio parte `gesto`, e si va avanti
+        quando ha finito, oppure quando si e' messo in coda alla serratura."""
+        vera, serratura = self.sys.catalogo.dettaglio_owner, fase83_server._SERRATURA_PREZZO_BASE
+        avanti, risposte, fili = threading.Event(), [], []
+
+        class _InCoda:
+            def __enter__(self):
+                if not serratura.acquire(blocking=False):
+                    avanti.set()
+                    serratura.acquire()
+
+            def __exit__(self, *_a):
+                serratura.release()
+
+        def l_altro():
+            try:
+                risposte.append(gesto())
+            finally:
+                avanti.set()
+
+        def legge(slug):
+            riga = vera(slug)
+            if not fili:
+                fili.append(threading.Thread(target=l_altro, daemon=True))
+                fili[0].start()
+                self.assertTrue(avanti.wait(30), "l'altro gesto non e' ne' finito ne' in coda")
+            return riga
+        with mock.patch.object(fase83_server, "_SERRATURA_PREZZO_BASE", _InCoda()), \
+                mock.patch.object(self.sys.catalogo, "dettaglio_owner", legge):
+            st, c = self._pubblica(prezzo_notte_cents=19000)
+            fili[0].join(30)
+        self.assertEqual((201, 1), (st, len(risposte)), c)
+        return risposte[0]
+
+    def test_392_sospesa_MENTRE_si_salva_il_prezzo_resta_sospesa(self):
+        """La gara trovata dalla seconda lettura del 27/12: il salvataggio leggeva lo stato FUORI
+        dalla serratura e lo riscriveva dentro. L'host sospendeva in quel mezzo, il server gli
+        rispondeva «sospeso», e la casa tornava online."""
+        self._pubblica(valuta="JPY")
+        risposta = self._salva_il_prezzo_mentre(lambda: self.g(
+            "POST", "/api/host/stato", {"slug": "zen", "stato": "sospeso"},
+            {"X-Host-Token": self.tok}))
+        self.assertEqual(((200, {"stato": "sospeso"}), ("JPY", "sospeso", 19000)),
+                         (risposta, self._riga()))
+
+    def test_391_moneta_cambiata_MENTRE_si_salva_il_prezzo_resta_cambiata(self):
+        """La stessa gara sulla moneta (annuncio aperto in due schede): una la cambia e riceve
+        «salvato», l'altra salvava la moneta letta prima e la rimetteva com'era."""
+        self._pubblica(valuta="JPY")
+        st, c = self._salva_il_prezzo_mentre(lambda: self._pubblica(valuta="USD"))
+        self.assertEqual((201, ("USD", "pubblicato", 18000)), (st, self._riga()), c)
 
 
 if __name__ == "__main__":

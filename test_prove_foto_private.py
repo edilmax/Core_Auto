@@ -47,6 +47,7 @@ import fase83_server
 from fase57_vetrina import SchedaAlloggio
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router, pagina_voucher_html
+from test_gatekeeper import server_a_riposo
 
 SEGRETO = b"P" * 32
 RADICE = os.path.dirname(os.path.abspath(__file__))
@@ -89,6 +90,7 @@ class TestLeProveFotoSonoPrivate(unittest.TestCase):
         cls.r = crea_router(cls.sis, host_key="hk", admin_key="ak")
         cls._prepara()
         cls.porta = _porta_libera()
+        cls.addClassCleanup(server_a_riposo, cls.sis)
         threading.Thread(
             target=fase83_server.servi,
             kwargs=dict(sistema=cls.sis, host="127.0.0.1", porta=cls.porta,

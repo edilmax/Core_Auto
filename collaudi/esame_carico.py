@@ -182,16 +182,39 @@ def precondizioni(con_rete=True):
 # --------------------------------------------------------------------------------------
 # IL SERVER (processo a parte): `python collaudi/esame_carico.py --servi CARTELLA PORTA`
 # --------------------------------------------------------------------------------------
+def foto_dei_fili(percorso, ogni_s):
+    """Ogni `ogni_s` secondi scrive dove sta ogni filo (file, riga, funzione). Torna il gesto che
+    smette. ⛔ La scatta un filo NORMALE di Python, che mentre scrive tiene fermi gli altri. La
+    sveglia di `faulthandler` li legge mentre corrono: sotto carico, con Python 3.11 su Linux,
+    ha fatto cadere il server a meta' dell'esame (giro 52132126710 del 27/12, riprodotto a parte
+    senza codice nostro)."""
+    import faulthandler
+    import threading
+    fermo = threading.Event()
+
+    def scatta():
+        with open(percorso, "w", encoding="utf-8") as f:
+            while not fermo.wait(ogni_s):
+                f.write("=== %s\n" % time.strftime("%H:%M:%S"))
+                f.flush()
+                faulthandler.dump_traceback(file=f, all_threads=True)
+    filo = threading.Thread(target=scatta, daemon=True)
+    filo.start()
+
+    def smetti():
+        fermo.set()
+        filo.join(10)
+    return smetti
+
+
 def servi_banco(cartella, porta, con_guasto=False):
     import esame_orologi
     import fase83_server
     import fase85_pagamenti_stripe as f85
     chiave = e2e.leggi_chiave()
     if os.environ.get("CARICO_PILE_S"):     # diagnosi: dove stanno fermi i fili, ogni N secondi
-        import faulthandler
-        faulthandler.dump_traceback_later(int(os.environ["CARICO_PILE_S"]), repeat=True,
-                                          file=open(os.path.join(cartella, "pile.txt"), "w"))
-    b = esame_orologi.Banco(chiave, cartella)
+        foto_dei_fili(os.path.join(cartella, "pile.txt"), int(os.environ["CARICO_PILE_S"]))
+    b =esame_orologi.Banco(chiave, cartella)
     if b.WH != WH:                  # firmare con un altro segreto = notifiche tutte rifiutate (400)
         raise SystemExit("il segreto delle notifiche del banco non e' quello dell'esame")
     # ⛔ COME LA PRODUZIONE, OGNI ARCHIVIO SU FILE (14/12, misurato): il banco degli orologi
@@ -346,7 +369,11 @@ def ritenta_come_stripe(porta, righe, giri=RITENTATIVI):
 # --------------------------------------------------------------------------------------
 # IL GIUDIZIO (puro sui dati: si prova senza rete in `--autoprova` e nella guardia)
 # --------------------------------------------------------------------------------------
-def giudica_carico(righe, ospiti, senza_2xx, uscita_locust, in_memoria):
+def giudica_carico(righe, ospiti, senza_2xx, uscita_locust, in_memoria, server_uscito):
+    """`server_uscito`: il codice d'uscita del server PRIMA che l'esame lo spenga; None = vivo."""
+    passo("carico", "PREMESSA: il server e' rimasto acceso fino alla fine del carico",
+          server_uscito is None, "" if server_uscito is None else
+          "morto da solo, uscita=%s: i passi rossi qui sotto possono venire da qui" % server_uscito)
     passo("carico", "PREMESSA: il server aveva OGNI archivio su file, come la produzione",
           in_memoria == [], "in memoria: %s" % (in_memoria if in_memoria is not None else "non letto"))
     prenotate = [r for r in righe if r.get("rif")]
@@ -448,21 +475,22 @@ def autoprova():
         for rotto in (None, "perso", "abusivo", "doppio", "centesimo", "scambiato", "invariante"):
             del PASSI[:]
             righe = _righe_finte()
-            giudica_carico(righe, 4, 0, 0, [])
+            giudica_carico(righe, 4, 0, 0, [], None)
             giudica_conti(righe, *_conti_finti(righe, rotto))
             verde = giudica(PASSI)[0]
             risultati.append((rotto or "sano", verde == (rotto is None)))
         for nome, memoria, senza in (("5xx non gestito", [], 0), ("notifica senza 2xx", [], 1),
                                      ("notifica oltre il tempo di Stripe", [], 0),
                                      ("archivio in memoria", ["db_eventi_stripe"], 0),
-                                     ("archivi non letti", None, 0)):
+                                     ("archivi non letti", None, 0),
+                                     ("server morto a meta'", [], 0)):
             del PASSI[:]
             righe = _righe_finte()
             if nome == "5xx non gestito":
                 righe[0]["risposte"].append(["webhook", 500, False])
             if nome == "notifica oltre il tempo di Stripe":
                 righe[0]["risposte"].append(["webhook", -1, False, "oltre 10s"])
-            giudica_carico(righe, 4, senza, 0, memoria)
+            giudica_carico(righe, 4, senza, 0, memoria, -11 if nome.startswith("server") else None)
             giudica_conti(righe, *_conti_finti(righe))
             risultati.append((nome, not giudica(PASSI)[0]))
     finally:
@@ -510,6 +538,7 @@ def giro(chiave, ospiti, durata, con_guasto):
         print("LOCUST finito in %.0f s, uscita %d" % (time.time() - t0, loc.returncode))
         righe = leggi_registro(registro) if os.path.isfile(registro) else []
         senza_2xx = ritenta_come_stripe(porta, righe)
+        server_uscito = srv.poll()      # prima di spegnerlo noi: dopo, un codice c'e' sempre
     finally:
         _spegni(srv)
         err.close()
@@ -518,7 +547,7 @@ def giro(chiave, ospiti, durata, con_guasto):
             in_memoria = json.load(f).get("in_memoria")
     except Exception:
         in_memoria = None
-    giudica_carico(righe, ospiti, senza_2xx, loc.returncode, in_memoria)
+    giudica_carico(righe, ospiti, senza_2xx, loc.returncode, in_memoria, server_uscito)
     b = esame_orologi.Banco(chiave, cartella)
     pp = b.sis.pagamenti_pendenti
     pagate = [p.get("rif") for p in leggi_archivi(cartella)["prenotazioni"]

@@ -28,6 +28,7 @@ import fase178_watchdog as wd
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase177_financial_controller import crea_financial_controller
+from test_gatekeeper import server_a_riposo
 
 
 class TestValutaPura(unittest.TestCase):
@@ -194,6 +195,7 @@ class TestBattitoDelGuardiano(unittest.TestCase):
                              "premessa non valida: senza `inventario` il tick non nasce")
         import threading as _thr
         from fase83_server import servi
+        self.addCleanup(server_a_riposo, sis)
         _thr.Thread(target=servi, args=(sis,), daemon=True,
                     kwargs={"host": "127.0.0.1", "porta": 0,   # porta 0 = la sceglie il sistema
                             "host_key": "hk", "admin_key": "ak"}).start()
@@ -255,6 +257,7 @@ class TestIlTickLasciaLEsitoEIlRapportoArrivaSEMPRE(unittest.TestCase):
         sis.email_provider = provider
         import threading as _thr
         from fase83_server import servi
+        self.addCleanup(server_a_riposo, sis)
         _thr.Thread(target=servi, args=(sis,), daemon=True,
                     kwargs={"host": "127.0.0.1", "porta": 0,
                             "host_key": "hk", "admin_key": "ak"}).start()

@@ -73,6 +73,7 @@ import fase83_server
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
+from test_gatekeeper import server_a_riposo
 from unittest import mock
 
 import fase59_concierge
@@ -504,6 +505,7 @@ class TestRotteHTTPIntercettate(unittest.TestCase):
                         cartella_statica="deploy", host_key="hk", admin_key="ak",
                         base_url="https://bookinvip.com"),
             daemon=True)
+        cls.addClassCleanup(server_a_riposo, cls.sis)
         cls.thread.start()
         for _ in range(300):
             try:

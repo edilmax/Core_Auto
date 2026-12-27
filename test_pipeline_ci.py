@@ -16512,6 +16512,45 @@ class TestLEsameDelleGareNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertTrue(riuscita, righe)
 
 
+class TestChiAccendeUnServerDiProvaLoMetteARiposo(unittest.TestCase):
+    """27/12: una prova delle penali ROSSA in CI col codice sano. Un server acceso da un'altra
+    prova, con la cartella gia' cancellata, ha gridato dentro il suo `assertLogs`. Ogni prova che
+    accende `servi` in un filo chiama `server_a_riposo` quando si smonta (`test_gatekeeper.py`,
+    dove una prova mostra che cosi' tace). Si legge il codice, non il testo: un commento non
+    conta."""
+
+    @staticmethod
+    def _accesi_e_a_riposo(sorgente):
+        import ast
+        accesi = riposi = 0
+        for nodo in ast.walk(ast.parse(sorgente)):
+            if not isinstance(nodo, ast.Call):
+                continue
+            nome = getattr(nodo.func, "attr", getattr(nodo.func, "id", ""))
+            primo = nodo.args[0] if nodo.args else None
+            if nome == "Thread":
+                bersagli = [k.value for k in nodo.keywords if k.arg == "target"]
+                accesi += any(getattr(b, "attr", getattr(b, "id", "")) == "servi" for b in bersagli)
+            elif nome == "server_a_riposo" or (nome in ("addCleanup", "addClassCleanup") and
+                                               getattr(primo, "id", "") == "server_a_riposo"):
+                riposi += 1
+        return accesi, riposi
+
+    def test_OGNI_SERVER_ACCESO_HA_IL_SUO_RIPOSO(self):
+        visti, scoperti = 0, []
+        for nome in sorted(os.listdir(QUI)):
+            if not (nome.startswith("test_") and nome.endswith(".py")):
+                continue
+            with io.open(os.path.join(QUI, nome), encoding="utf-8") as f:
+                accesi, riposi = self._accesi_e_a_riposo(f.read())
+            visti += accesi
+            # in `test_gatekeeper.py` una chiamata in piu' e' la prova della funzione stessa
+            if riposi - (nome == "test_gatekeeper.py") < accesi:
+                scoperti.append("%s: %d accesi, %d a riposo" % (nome, accesi, riposi))
+        self.assertGreater(visti, 0, "nessun server trovato: la guardia non sta guardando niente")
+        self.assertEqual(scoperti, [])
+
+
 class TestLEsameDelCaricoGiraAncheSuGitHubSoloInPROVA(_GuardieSugliAttrezziDelLavoro):
     """CARICO-2 (15/12/2026): sul PC l'esame del carico misurava anche la rete di casa (100
     aperture di linea verso Stripe insieme: a volte 33 perse e 15 s di attesa per le altre),
@@ -16611,7 +16650,7 @@ class TestLEsameDelCaricoNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         esame.MUTO[0] = True
         try:
             esame.giudica_carico(righe, kw.get("ospiti", 4), kw.get("senza_2xx", 0), 0,
-                                 kw.get("in_memoria", []))
+                                 kw.get("in_memoria", []), kw.get("server_uscito"))
             esame.giudica_conti(righe, *conti)
             return esame.giudica(esame.PASSI)
         finally:
@@ -16659,6 +16698,91 @@ class TestLEsameDelCaricoNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             righe = esame._righe_finte()
             self.assertFalse(self._giudizio(esame, righe, esame._conti_finti(righe),
                                             in_memoria=memoria)[0], memoria)
+
+    def test_SE_IL_SERVER_MUORE_L_ESAME_LO_DICE_COL_CODICE_D_USCITA(self):
+        """27/12, giro 52132126710: il server dell'esame e' morto a meta' e il rapporto parlava
+        di connessioni rotte e pagamenti persi. Chi legge deve sapere subito che e' morto."""
+        esame = self._esame()
+        righe = esame._righe_finte()
+        self.assertTrue(self._giudizio(esame, righe, esame._conti_finti(righe))[0])
+        for codice in (-11, 0):
+            righe = esame._righe_finte()
+            verde, motivi, _ = self._giudizio(esame, righe, esame._conti_finti(righe),
+                                              server_uscito=codice)
+            self.assertFalse(verde, codice)
+            self.assertEqual([m for m in motivi if "server" in m and "uscita=%d" % codice in m],
+                             motivi)
+
+    def test_IL_CODICE_D_USCITA_ARRIVA_AL_GIUDIZIO_ED_E_QUELLO_DI_PRIMA_DI_SPEGNERLO(self):
+        """Il giro vero con server e Locust finti: letto DOPO `_spegni` ogni server avrebbe un
+        codice (sempre rosso), non letto mai nessun server risulterebbe morto (sempre verde)."""
+        from unittest import mock
+        esame = self._esame()
+
+        class FermatiQui(Exception):
+            pass
+
+        class ServerFinto:
+            def __init__(self, uscito):
+                self.uscito = uscito
+
+            def poll(self):
+                return self.uscito
+
+            def terminate(self):
+                self.uscito = -15 if self.uscito is None else self.uscito
+
+            def wait(self, timeout=None):
+                return self.uscito
+
+        for uscito in (None, -11):
+            visti = []
+
+            def giudizio(*a, visti=visti):
+                visti.append(a[-1])
+                raise FermatiQui()
+            locust = mock.Mock(stdout=b"", returncode=0)
+            with tempfile.TemporaryDirectory() as d, \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(esame.tempfile, "mkdtemp", return_value=d), \
+                    mock.patch.object(esame.subprocess, "Popen", return_value=ServerFinto(uscito)), \
+                    mock.patch.object(esame.subprocess, "run", return_value=locust), \
+                    mock.patch.object(esame, "_aspetta_salute", return_value=True), \
+                    mock.patch.object(esame, "ritenta_come_stripe", return_value=0), \
+                    mock.patch.object(esame, "giudica_carico", side_effect=giudizio):
+                with self.assertRaises(FermatiQui):
+                    esame.giro("chiave_finta", 4, 1, False)
+            self.assertEqual(visti, [uscito])
+
+    def test_LA_FOTO_DEI_FILI_NON_UCCIDE_IL_SERVER(self):
+        """La causa di quel giro, dimostrata a parte senza codice nostro (Python 3.11 su Linux,
+        sotto carico): `dump_traceback_later` legge i fili mentre corrono e fa cadere il processo;
+        la stessa foto scattata da un filo normale no. Qui: la prima non si usa piu', e la
+        seconda scrive davvero, piu' volte, i nomi delle funzioni in cui stanno i fili."""
+        import ast
+        import threading
+        with io.open(os.path.join(self.RADICE, "collaudi", "esame_carico.py"),
+                     encoding="utf-8") as f:
+            nomi = {getattr(n, "attr", getattr(n, "id", "")) for n in ast.walk(ast.parse(f.read()))}
+        self.assertEqual({n for n in nomi if n.startswith("dump_")}, {"dump_traceback"})
+        esame, fermo = self._esame(), threading.Event()
+
+        def dove_aspetta_il_filo_di_prova():
+            fermo.wait(30)
+        threading.Thread(target=dove_aspetta_il_filo_di_prova, daemon=True).start()
+        with tempfile.TemporaryDirectory() as d:
+            pile = os.path.join(d, "pile.txt")
+            smetti = esame.foto_dei_fili(pile, 0.02)
+            try:
+                fine, testo = time.time() + 30, ""
+                while time.time() < fine and testo.count("dove_aspetta_il_filo_di_prova") < 3:
+                    time.sleep(0.02)
+                    with io.open(pile, encoding="utf-8") as f:
+                        testo = f.read()
+            finally:
+                smetti()
+                fermo.set()
+        self.assertGreaterEqual(testo.count("dove_aspetta_il_filo_di_prova"), 3, testo[:400])
 
     def test_SENZA_CARICO_O_SENZA_CARTE_RIFIUTATE_NON_E_VERDE(self):
         esame = self._esame()
