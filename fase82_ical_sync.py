@@ -32,11 +32,21 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("core_auto.ical_sync")
 
 MAX_GIORNI_EVENTO = 366    # tetto anti-abuso su un singolo VEVENT
+
+
+def _rif_per_registro(v: Any) -> str:
+    """Un valore SICURO da scrivere nel registro: alloggio, feed e PRODID arrivano da fuori, e un
+    a-capo li' dentro fabbrica una riga finta. Come `fase131._rif_per_registro`, piu' i segni di
+    un feed («host#impronta», «(feed unico)»). La `re.sub` e' la difesa vera; la `.replace` la
+    rende visibile a CodeQL (`ReplaceLineBreaksSanitizer`)."""
+    pulito = re.sub(r"[^A-Za-z0-9:_.#()/ -]", "", str(v))[:120]
+    return pulito.replace("\r\n", "").replace("\n", "")
 
 
 def _srotola(testo: str) -> List[str]:
@@ -162,10 +172,13 @@ def sincronizza(inventario: Any, alloggio_id: str, ical_testo: Any,
     """
     fid = str(feed_id).strip() if isinstance(feed_id, str) and feed_id.strip() else FEED_UNICO
     aid = str(alloggio_id)
+    # Nel registro si scrivono questi due; `aid` e `fid` restano interi per l'inventario.
+    r_aid, r_fid = _rif_per_registro(aid), _rif_per_registro(fid)
 
     if e_nostro(ical_testo):
         logger.warning("ical_sync: feed IGNORATO, e' il nostro calendario riesportato "
-                       "(alloggio=%s feed=%s prodid=%s)", aid, fid, prodid(ical_testo))
+                       "(alloggio=%s feed=%s prodid=%s)", r_aid, r_fid,
+                       _rif_per_registro(prodid(ical_testo)))
         return {"eventi": 0, "giorni_bloccati": 0, "riaperte": 0, "tenute_da_altri": 0,
                 "mano_dell_host": 0, "occupate": 0, "eco_ignorata": True,
                 "anomalia": ""}
@@ -196,8 +209,8 @@ def sincronizza(inventario: Any, alloggio_id: str, ical_testo: Any,
         prima_letta = True
     except Exception:
         prima, prima_letta = [], False
-        logger.warning("ical_sync: notti di prima illeggibili (alloggio=%s feed=%s)", aid, fid,
-                       exc_info=True)
+        logger.warning("ical_sync: notti di prima illeggibili (alloggio=%s feed=%s)", r_aid,
+                       r_fid, exc_info=True)
 
     # Voce 351 (26/12): «non so quante ne teneva» non e' «non ne teneva nessuna». Con un feed
     # vuoto la difesa qui sotto si spegneva e si riaprivano notti gia' vendute altrove. Un feed
@@ -205,7 +218,7 @@ def sincronizza(inventario: Any, alloggio_id: str, ical_testo: Any,
     if not prima_letta and not giorni:
         logger.error("ical_sync | codice: feed_azzerato | sottocodice: prima_illeggibile | "
                      "messaggio: il feed non porta nessun evento e non so quante notti teneva: "
-                     "NON riapro niente (alloggio=%s feed=%s)", aid, fid)
+                     "NON riapro niente (alloggio=%s feed=%s)", r_aid, r_fid)
         return {"eventi": 0, "giorni_bloccati": 0, "riaperte": 0,
                 "tenute_da_altri": 0, "mano_dell_host": 0, "occupate": 0,
                 "eco_ignorata": False,
@@ -221,7 +234,7 @@ def sincronizza(inventario: Any, alloggio_id: str, ical_testo: Any,
         logger.error("ical_sync | codice: feed_azzerato | sottocodice: da_%d_a_zero | "
                      "messaggio: il feed teneva %d notti e adesso non porta nessun evento: "
                      "NON riapro niente (alloggio=%s feed=%s)",
-                     len(prima), len(prima), aid, fid)
+                     len(prima), len(prima), r_aid, r_fid)
         return {"eventi": 0, "giorni_bloccati": len(prima), "riaperte": 0,
                 "tenute_da_altri": 0, "mano_dell_host": 0, "occupate": 0,
                 "eco_ignorata": False,
@@ -238,9 +251,9 @@ def sincronizza(inventario: Any, alloggio_id: str, ical_testo: Any,
         # notte lasciata aperta si vende DUE VOLTE -- e la seconda vendita la paghiamo noi,
         # con l'ospite davanti a una porta occupata. Quindi: blocca comunque, e dichiara
         # nel risultato che la riapertura in questo giro non c'e' stata.
-        logger.error("ical_sync | codice: feed_applica_fallita | sottocodice: ripiego_un_verso "
-                     "| messaggio: blocco comunque le notti occupate, nessuna riapertura "
-                     "(alloggio=%s feed=%s)", aid, fid, exc_info=True)
+        logger.exception("ical_sync | codice: feed_applica_fallita | sottocodice: ripiego_un_verso "
+                         "| messaggio: blocco comunque le notti occupate, nessuna riapertura "
+                         "(alloggio=%s feed=%s)", r_aid, r_fid)
         bloccati = 0
         for g in giorni:
             try:

@@ -9587,9 +9587,12 @@ class RouterHTTP:
         """Il giro orario della garanzia (tick di `avvia_server`): 24h di silenzio = tutto ok ->
         rilascio + bonifico AUTOMATICO all'host. PREVENZIONE perdita: non si versa l'escrow
         all'host se la prenotazione e' RIMBORSATA/cancellata_host (il passo che chiude l'escrow nel
-        rimborso puo' saltare in isolamento). Fail-safe verso l'host: in dubbio -> non salta
-        (rilascia). Il guardiano fase186 resta la rete a valle. Una cancellazione dell'ospite a
-        meta' ASPETTA (voce 351): la finisce `_finisci_cancellazioni_a_meta`."""
+        rimborso puo' saltare in isolamento). `salta_se` in dubbio non salta: annullare toglierebbe
+        tutto a un host legittimo (eccezione aperta, voce 371: cosi' una rimborsata illeggibile per
+        un attimo puo' risultare rilasciata). Ma se non si sa se l'ospite ha cancellato, o se
+        litigano, la garanzia ASPETTA (`_aspetta`): si riguarda al giro dopo, e il guardiano fase186
+        resta la rete a valle. Una cancellazione a meta' (voce 351) la finisce
+        `_finisci_cancellazioni_a_meta`."""
         gz = getattr(self._sys, "garanzia", None)
         pp = getattr(self._sys, "pagamenti_pendenti", None)
         if gz is None or not hasattr(gz, "auto_rilascia"):
@@ -9615,10 +9618,10 @@ class RouterHTTP:
             try:
                 _a_meta = pp is not None and self._cancellazione_ospite_a_meta(_rif)
             except Exception:
-                _a_meta = False
-                logger.warning("GARANZIA SCADUTA | RIF: %s | codice: a_meta_illeggibile | messaggio: "
-                               "non so se l'ospite aveva cancellato: si va avanti come se no",
-                               _rif_per_registro(_rif), exc_info=True)
+                logger.error("GARANZIA IN ATTESA | RIF: %s | codice: a_meta_illeggibile | messaggio: "
+                             "non so se l'ospite aveva cancellato: il bonifico all'host aspetta, "
+                             "ci riprova il giro dopo", _rif_per_registro(_rif), exc_info=True)
+                return True
             if _a_meta:
                 logger.error("CANCELLAZIONE A META' | RIF: %s | codice: cancellazione_a_meta | "
                              "messaggio: date liberate ma soldi non sistemati: bonifico all'host "

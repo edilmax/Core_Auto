@@ -5165,20 +5165,43 @@ class TestIlGiroVeroDellaGaranzia(_BancoDeiSoldiDelServer):
                          "GARANZIA RILASCIATA ALL'HOST SU UNA PRENOTAZIONE RIMBORSATA: garanzia %r, "
                          "bonifici %r" % (self.sis.garanzia.stato(rif), self.connect.bonifici))
 
-    def test_177c_se_i_pendenti_non_si_leggono_il_giro_rilascia_lo_stesso(self):
-        # IL VERSO E' VOLUTO, non va «corretto»: la prevenzione e' FAIL-SAFE VERSO L'HOST (docstring
-        # di `auto_rilascia` e di `_sblocca_garanzie_scadute`). In dubbio si rilascia: con
-        # l'archivio dei pendenti giu' un host legittimo non resta senza soldi, e la rete a valle
-        # e' il guardiano fase186. Saltare qui fermerebbe la garanzia di TUTTI gli host.
-        rif = self._pagata("casa-gv-c", "pi_gv_c")
+    def _aspetta_e_poi_e_pagato_una_volta(self, slug, pi, archivio, lettura):
+        rif = self._pagata(slug, pi)
+        pieno, dopo = int(self.sis.payout.info(rif)["minori"]), int(time.time()) + self.DOPO
+        with self.ascolta() as righe, mock.patch.object(
+                archivio, lettura,
+                side_effect=sqlite3.OperationalError("database is locked")) as rotta:
+            for giro in (1, 2):      # due: chi si stufa di aspettare paga alla cieca al secondo
+                self.r._ritenta_bonifici_fermi()
+                self.r._sblocca_garanzie_scadute(ora_ts=dopo)
+                self.assertEqual(
+                    ("in_garanzia", []),
+                    (self.sis.garanzia.stato(rif)["stato"], self.connect.bonifici),
+                    "NON SI SA SE L'OSPITE HA CANCELLATO E LA GARANZIA NON ASPETTA: giro %d" % giro)
+        self.assertTrue(rotta.called, "il guasto finto non e' scattato: prova vuota")
+        allarmi = [r for r in righe if "a_meta_illeggibile" in r]
+        self.assertEqual(2, len(allarmi), "un allarme a giro: %r" % (righe,))
+        for a in allarmi:
+            self.assertTrue(a.startswith("ERROR:") and a.endswith("|exc_info:OperationalError"), a)
+        for giro in ("il primo giro sano", "quello dopo"):
+            self.r._ritenta_bonifici_fermi()
+            self.r._sblocca_garanzie_scadute(ora_ts=dopo)
+            self.assertEqual(("rilasciato", [("acct_banco", pieno, "EUR", rif)]),
+                             (self.sis.garanzia.stato(rif)["stato"], self.connect.bonifici),
+                             "HOST LEGITTIMO NON PAGATO, O PAGATO DUE VOLTE: " + giro)
 
-        def esplode(_rif):
-            raise sqlite3.OperationalError("database is locked")
-        with mock.patch.object(self.sis.pagamenti_pendenti, "info", esplode):
-            self.r._sblocca_garanzie_scadute(ora_ts=int(time.time()) + self.DOPO)
-        self.assertEqual("rilasciato", self.sis.garanzia.stato(rif)["stato"],
-                         "UNA LETTURA FALLITA HA FERMATO LA GARANZIA DI UN HOST LEGITTIMO: %r"
-                         % (self.sis.garanzia.stato(rif),))
+    def test_177c_se_i_pendenti_non_si_leggono_l_host_aspetta_ed_e_pagato_una_volta(self):
+        # Fino al 26/12 il verso era l'opposto, «in dubbio si rilascia». Misurato: coi pendenti
+        # giu' il rilascio alla cieca non pagava nessuno (il bonifico rilegge lo stesso archivio)
+        # e l'host prendeva i soldi al giro dopo comunque; se invece l'ospite aveva cancellato a
+        # meta', la sua parte andava all'host per sempre.
+        self._aspetta_e_poi_e_pagato_una_volta(
+            "casa-gv-c", "pi_gv_c", self.sis.pagamenti_pendenti, "info")
+
+    def test_177c_bis_se_il_calendario_non_si_legge_l_host_aspetta_ed_e_pagato_una_volta(self):
+        # un caso in cui aspettare costa davvero: prima l'host era pagato subito
+        self._aspetta_e_poi_e_pagato_una_volta(
+            "casa-gv-f", "pi_gv_f", self.sis.inventario, "stato_blocco")
 
     def test_177d_un_bonifico_che_esplode_nel_giro_lo_dice_con_la_traccia(self):
         self._pagata("casa-gv-d", "pi_gv_d")
@@ -5886,6 +5909,57 @@ class TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic(_OraVeraPerIlPreventivo, _Ba
         with self._il_giorno(arrivo + datetime.timedelta(days=5)):
             self.r._finisci_cancellazioni_a_meta()
         self.assertEqual(atteso, self._conti(rif))
+
+    def _giro_alla_cieca(self, dopo):
+        """Un giro della garanzia in cui la prenotazione non si legge. Ritorna gli allarmi: livello
+        e causa."""
+        with mock.patch.object(self.sis.pagamenti_pendenti, "info",
+                               side_effect=sqlite3.OperationalError("database is locked")) as rotta:
+            with self.assertLogs("core_auto.server", level="WARNING") as reg:
+                self.r._sblocca_garanzie_scadute(ora_ts=dopo)
+        self.assertTrue(rotta.called, "il guasto finto non e' scattato: prova vuota")
+        return [(r.levelname, str((r.exc_info or (None, None))[1])) for r in reg.records
+                if "a_meta_illeggibile" in r.getMessage()]
+
+    def test_351_se_non_si_sa_se_ha_cancellato_la_garanzia_scaduta_aspetta(self):
+        """Seconda lettura (26/12): «non lo so» valeva «non ha cancellato», e tutta la somma andava
+        all'host per sempre. Finito il guasto l'ospite deve riavere quanto deciso al primo clic."""
+        rif, vt, arrivo, primo, atteso = self._gemelle()
+        self._primo_clic_a_meta(rif, vt, primo)
+        prima, dopo = self._conti(rif), int(time.time()) + 10 ** 8
+        allarmi = self._giro_alla_cieca(dopo)
+        self.assertEqual(prima, self._conti(rif), "non si sa se l'ospite ha cancellato: si aspetta")
+        self.assertEqual([("ERROR", "database is locked")], allarmi)
+        with self._il_giorno(arrivo + datetime.timedelta(days=5)):
+            self.r._finisci_cancellazioni_a_meta()
+            self.r._sblocca_garanzie_scadute(ora_ts=dopo)
+        self.assertEqual(atteso, self._conti(rif))
+
+    def test_351_finito_il_guasto_l_host_che_non_c_entra_e_pagato(self):
+        rif, _vt, _arrivo, _primo, _atteso = self._gemelle()
+        dopo, dovuto = int(time.time()) + 10 ** 8, self._conti(rif)["bonifico_importo"]
+        self.assertGreater(dovuto, 0, "PREMESSA")
+        self._giro_alla_cieca(dopo)
+        self.assertEqual("in_garanzia", self._conti(rif)["garanzia"], "aspetta un giro")
+        self.r._sblocca_garanzie_scadute(ora_ts=dopo)
+        conti = self._conti(rif)
+        self.assertEqual(("rilasciato", dovuto), (conti["garanzia"], conti["host_riceve"]))
+
+    def test_351_una_prenotazione_illeggibile_non_ferma_le_altre_del_giro(self):
+        rif, _vt, arrivo, _primo, _atteso = self._gemelle()
+        altra, _ = self._prenota_m(arrivo.isoformat(),
+                                   (arrivo + datetime.timedelta(days=2)).isoformat(), "c@x.it")
+        self._paga(altra, 3)
+        vera = self.sis.pagamenti_pendenti.info
+
+        def una_sola_illeggibile(r):
+            if r == rif:
+                raise sqlite3.OperationalError("database is locked")
+            return vera(r)
+        with mock.patch.object(self.sis.pagamenti_pendenti, "info", una_sola_illeggibile):
+            self.r._sblocca_garanzie_scadute(ora_ts=int(time.time()) + 10 ** 8)
+        self.assertEqual(["in_garanzia", "rilasciato"],
+                         [self._conti(r)["garanzia"] for r in (rif, altra)])
 
     def test_351_il_giro_non_decide_da_solo_quando_la_decisione_non_vale(self):
         """Seconda lettura (26/12): il giro prendeva ogni riga con la chiave, anche scritta male, e
@@ -13449,17 +13523,20 @@ class TestPR314PezzoDueLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
         r._cancellazione_ospite_a_meta = lambda rif: False
         self.assertIs(gz.aspetta_se("R-VA2", 0), False)
 
-    def test_351_se_non_si_sa_se_e_a_meta_la_garanzia_fa_come_prima_ma_si_dice(self):
-        """La scelta di prima (caso 13, voce 353) resta: nel dubbio l'host si paga. Ma si legge."""
-        gz = _GaranziaCheChiede()
+    def test_351_se_non_si_sa_se_e_a_meta_la_garanzia_aspetta_e_non_si_annulla(self):
+        """Il dubbio fa ASPETTARE: mai pagare alla cieca, e mai 'annullato', che toglierebbe
+        tutto a un host legittimo."""
+        gz, guasto = _GaranziaCheChiede(), RuntimeError("inventario giu'")
         r = RouterHTTP.__new__(RouterHTTP)
         r._sys = types.SimpleNamespace(garanzia=gz, pagamenti_pendenti=_PendenteFinto(self._PAGATA))
-        r._cancellazione_ospite_a_meta = mock.Mock(side_effect=RuntimeError("inventario giu'"))
+        r._cancellazione_ospite_a_meta = mock.Mock(side_effect=guasto)
         r._sblocca_garanzie_scadute(ora_ts=0)
         with self.assertLogs("core_auto.server", level="WARNING") as reg:
-            self.assertIs(gz.aspetta_se("R-VA2", 0), False)
-        self.assertEqual("WARNING", reg.records[0].levelname)
-        self.assertIsInstance(reg.records[0].exc_info, tuple)
+            self.assertIs(gz.aspetta_se("R-VA2", 0), True)
+        self.assertIs(gz.salta_se("R-VA2"), False)
+        self.assertEqual(["ERROR"], [x.levelname for x in reg.records])
+        self.assertIs(guasto, reg.records[0].exc_info[1])
+        self.assertIn(fase83_server._rif_per_registro("R-VA2"), reg.records[0].getMessage())
 
     def _cancellazione_con(self, esiti, pagata=True):
         """Il banco della paga in struttura: una prenotazione online cancellata con l'inventario

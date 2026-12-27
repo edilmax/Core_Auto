@@ -517,11 +517,11 @@
  "555972b586e3": {
   "blocco": 2,
   "comando": "python collaudi/esame_feed_due_versi.py --scrivi",
-  "commit": "3cd12f9",
+  "commit": "e8ec2f4",
   "condizione": "il feed esterno vale nei due versi: una notte chiusa da un feed si riapre quando sparisce da QUEL feed (e da nessun altro), con lo stato di prima, e solo se l'host non l'ha toccata nel frattempo; i blocchi esterni sono oggetti con origine, non sovrascritture dell'inventario; l'eco del nostro calendario riesportato dall'OTA non chiude le nostre notti; un feed che passa da N eventi a zero non riapre niente e diventa un'anomalia",
   "denominatore": 14,
   "esito": true,
-  "impronta": "3a60570e5f10",
+  "impronta": "eab9d28b02eb",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -535,10 +535,10 @@
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
-   "fase82_ical_sync": "96b4e1811756"
+   "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:36"
+  "quando": "2026-12-27T00:37:30"
  },
  "5c447a0ee514": {
   "blocco": 5,
@@ -1492,11 +1492,11 @@
  "ec84faaea398": {
   "blocco": 2,
   "comando": "python collaudi/esame_prenotazioni.py --scrivi",
-  "commit": "3cd12f9",
+  "commit": "e8ec2f4",
   "condizione": "la macchina a stati copre cancellazioni, modifiche, no-show e sovra-affitto",
   "denominatore": 34,
   "esito": true,
-  "impronta": "3a60570e5f10",
+  "impronta": "eab9d28b02eb",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1510,10 +1510,10 @@
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
-   "fase82_ical_sync": "96b4e1811756"
+   "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:24"
+  "quando": "2026-12-27T00:37:35"
  },
  "eec63adbaf5b": {
   "blocco": 3,
@@ -1540,11 +1540,11 @@
  "f10f35b6a7b3": {
   "blocco": 2,
   "comando": "python collaudi/esame_ical.py --scrivi",
-  "commit": "3cd12f9",
+  "commit": "e8ec2f4",
   "condizione": "iCal ha una difesa dal RITARDO 15 min-2 ore (oggi: zero, e' la finestra delle prenotazioni fantasma)",
   "denominatore": 24,
   "esito": true,
-  "impronta": "3a60570e5f10",
+  "impronta": "eab9d28b02eb",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1558,10 +1558,10 @@
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
-   "fase82_ical_sync": "96b4e1811756"
+   "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:36"
+  "quando": "2026-12-27T00:37:19"
  },
  "f132bc4f619c": {
   "blocco": 10,
@@ -1577,11 +1577,11 @@
  "f5d22a937896": {
   "blocco": 2,
   "comando": "python collaudi/esame_gare.py --scrivi",
-  "commit": "3cd12f9",
+  "commit": "e8ec2f4",
   "condizione": "il blocco atomico regge sotto gara (misurato: 10 giri x 24 agenti, 1 conferma)",
   "denominatore": 51,
   "esito": true,
-  "impronta": "3a60570e5f10",
+  "impronta": "eab9d28b02eb",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1595,10 +1595,10 @@
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
-   "fase82_ical_sync": "96b4e1811756"
+   "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:34"
+  "quando": "2026-12-27T00:37:30"
  },
  "fb42414c3b6b": {
   "blocco": 3,

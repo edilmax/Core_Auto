@@ -232,5 +232,91 @@ class TestLeGuardieDelGiro2(unittest.TestCase):
             self.assertIs(a.exc_info[0], RuntimeError)
 
 
+class TestNelRegistroUnaRigaSola(unittest.TestCase):
+    """27/12, avvisi CodeQL 244 e 245 (py/log-injection) sulle righe della voce 351: alloggio, feed
+    e PRODID arrivano da fuori, e un a-capo li' dentro fabbricava nel registro una riga finta, dove
+    il Guardiano cerca i guasti sui soldi. La pulizia vale SOLO per il registro: l'inventario deve
+    ricevere i nomi interi, o si chiudono le notti di un'altra casa."""
+
+    VUOTO = TestLeGuardieDelGiro2.ICS_VUOTO
+    FINTA = "ERROR GARANZIA IN ATTESA | RIF: finta"
+    # tutti i segni su cui `str.splitlines()` taglia una riga
+    SPEZZA = ("\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+    STRANO = "casa\u00e0+1"
+
+    @staticmethod
+    def _inventario(prima=(), **guasti):
+        inv = mock.Mock(spec=["feed_giorni", "feed_applica", "imposta_disponibilita"])
+        inv.feed_giorni.return_value, inv.feed_applica.return_value = list(prima), {}
+        for nome, guasto in guasti.items():
+            getattr(inv, nome).side_effect = guasto
+        return inv
+
+    def _righe(self, inventario, testo, alloggio, feed):
+        with self.assertLogs("core_auto.ical_sync", level="WARNING") as preso:
+            sincronizza(inventario, alloggio, testo, feed_id=feed)
+        return [r.getMessage() for r in preso.records]
+
+    def _casi(self):
+        """Le cinque righe che scrivono alloggio e feed, ognuna col suo guasto."""
+        rotto = OSError("illeggibile")
+        return (("eco", self._inventario(), TestLeGuardieDelGiro2.ICS_NOSTRO, 1, "IGNORATO"),
+                ("prima illeggibile, feed pieno", self._inventario(feed_giorni=rotto), ICS_BASE, 1,
+                 "illeggibili"),
+                ("prima illeggibile, feed vuoto", self._inventario(feed_giorni=rotto), self.VUOTO, 2,
+                 "prima_illeggibile"),
+                ("da N a zero", self._inventario(["2026-07-01"]), self.VUOTO, 1, "da_1_a_zero"),
+                ("applica fallita", self._inventario(feed_applica=rotto), ICS_BASE, 1,
+                 "feed_applica_fallita"))
+
+    def test_un_a_capo_non_fabbrica_una_riga(self):
+        for s in self.SPEZZA:
+            for nome, inventario, testo, quante, segno in self._casi():
+                with self.subTest(caso=nome, segno=repr(s)):
+                    righe = self._righe(inventario, testo, "casa-a" + s + self.FINTA,
+                                        "feed-b" + s + self.FINTA)
+                    self.assertEqual(quante, len(righe), righe)
+                    self.assertIn(segno, righe[-1])
+                    for r in righe:
+                        self.assertEqual(1, len(r.splitlines()), "riga spezzata: %r" % r)
+                        self.assertIn("casa-a", r)      # chi cura il guasto deve sapere QUALE casa
+                        self.assertIn("feed-b", r)
+
+    def test_il_prodid_dell_eco_non_spezza(self):
+        for s in ("\x0b", "\x0c", "\x1c", "\x85", "\u2028"):   # «\n» e «\r» li toglie gia' il parser
+            with self.subTest(segno=repr(s)):
+                testo = "PRODID:-//BookinVIP//IT" + s + self.FINTA + "\n"
+                righe = self._righe(self._inventario(), testo, "casa-a", "feed-b")
+                self.assertEqual([1], [len(r.splitlines()) for r in righe], righe)
+
+    def test_l_inventario_riceve_i_nomi_interi(self):
+        inventario = self._inventario()
+        sincronizza(inventario, self.STRANO, ICS_BASE, feed_id="ics.airbnb.it#ab12\u00e9")
+        inventario.feed_giorni.assert_called_once_with(self.STRANO, "ics.airbnb.it#ab12\u00e9")
+        inventario.feed_applica.assert_called_once_with(
+            self.STRANO, "ics.airbnb.it#ab12\u00e9", ["2026-07-01", "2026-07-02"])
+
+    def test_anche_nei_due_ripieghi_l_inventario_riceve_il_nome_intero(self):
+        """Trovato dalla seconda chat: qui un nome ripulito chiude le notti di un'ALTRA casa."""
+        senza = mock.Mock(spec=["imposta_disponibilita"])      # non conosce i blocchi esterni
+        for nome, inventario in (("feed_applica rotta", self._inventario(feed_applica=OSError("x"))),
+                                 ("senza feed_applica", senza)):
+            with self.subTest(ripiego=nome):
+                sincronizza(inventario, self.STRANO, ICS_BASE, feed_id="feed-b")
+                self.assertEqual([mock.call(self.STRANO, g, unita_totali=0, prezzo_netto_cents=0)
+                                  for g in ("2026-07-01", "2026-07-02")],
+                                 inventario.imposta_disponibilita.call_args_list)
+
+    def test_un_nome_lunghissimo_non_gonfia_il_registro(self):
+        riga = self._righe(self._inventario(["2026-07-01"]), self.VUOTO, "a" * 50000, "b" * 50000)[0]
+        self.assertLess(len(riga), 600, "il nome entra nel registro senza un tetto")
+
+    def test_un_nome_normale_si_legge_intero(self):
+        for feed, scritto in (("ics.airbnb.it#ab12cd34", "ics.airbnb.it#ab12cd34"),
+                              (None, "(feed unico)")):
+            riga = self._righe(self._inventario(["2026-07-01"]), self.VUOTO, "casa-al-mare_2", feed)[0]
+            self.assertTrue(riga.endswith("(alloggio=casa-al-mare_2 feed=%s)" % scritto), riga)
+
+
 if __name__ == "__main__":
     unittest.main()
