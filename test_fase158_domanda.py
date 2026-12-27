@@ -2,6 +2,7 @@
 con guardia floor (sconto finanziato dalla NOSTRA commissione, mai in perdita; host invariato).
 """
 import contextlib
+import datetime
 import json
 import shutil
 import tempfile
@@ -14,24 +15,19 @@ from fase83_server import crea_router
 from fase158_domanda import crea_gestore_domanda, nome_citta
 from unittest import mock
 
-import fase59_concierge
-
-# IL PREVENTIVO SI CHIEDE PRIMA DEL SOGGIORNO (lotto D, 2026-10-10): il passato non si vende piu',
-# e le date fisse di questo file si quotano con l'orologio del preventivo fermo al 1 gennaio 2026,
-# prima di tutte; il resto del sistema resta sull'ora vera.
-_PREVENTIVO_PRIMA = mock.patch.object(fase59_concierge, "time",
-                                      mock.Mock(time=lambda: 1767225600))
-
-
-def setUpModule():
-    _PREVENTIVO_PRIMA.start()
-
-
-def tearDownModule():
-    _PREVENTIVO_PRIMA.stop()
-
 SEG = b"d" * 32
 HK = {"X-Host-Key": "hk"}
+
+
+def _fra(giorni):
+    """Una data sempre futura (voce 347, 26/12): una citta' e' aperta se si prenota da OGGI in
+    avanti, e i giorni fissi di settembre 2026, una volta passati, la chiudevano."""
+    return (datetime.date.today() + datetime.timedelta(days=giorni)).isoformat()
+
+
+# la casa e' libera da qui a qui, e il soggiorno di prova ci cade in mezzo
+APERTA = {"da": _fra(20), "a": _fra(60)}
+UNA_NOTTE = {"check_in": _fra(30), "check_out": _fra(31), "party": 1}
 
 
 class TestDomandaModulo(unittest.TestCase):
@@ -172,7 +168,7 @@ class TestRiscattoNelConcierge(unittest.TestCase):
             "descrizione": "x", "prezzo_notte_cents": 10000, "capacita": 2,
             "servizi": [], "immagini": []}, HK)
         self.g("POST", "/api/host/disponibilita_range", {
-            "alloggio_id": "casa", "da": "2026-09-01", "a": "2026-09-30",
+            "alloggio_id": "casa", **APERTA,
             "unita_totali": 1, "prezzo_netto_cents": 10000}, HK)
 
     def tearDown(self):
@@ -196,7 +192,7 @@ class TestRiscattoNelConcierge(unittest.TestCase):
     def test_credito_sconta_ospite_da_nostra_commissione(self):
         ct = self._credito()
         _, q = self.g("POST", "/api/concierge/quote", {
-            "alloggio_id": "casa", "check_in": "2026-09-10", "check_out": "2026-09-12",
+            "alloggio_id": "casa", "check_in": _fra(30), "check_out": _fra(32),
             "party": 1, "credito_token": ct})
         self.assertEqual(q["sconto_credito_cents"], 500)        # 5,00 applicati
         self.assertEqual(q["prezzo_guest_cents"], 19500)        # ospite paga -5
@@ -205,13 +201,14 @@ class TestRiscattoNelConcierge(unittest.TestCase):
 
     def test_floor_credito_non_applicato_se_niente_margine(self):
         # prenotazione piccola: la commissione non copre i costi -> sconto 0 (mai in perdita)
-        self.g("POST", "/api/host/disponibilita_range", {
-            "alloggio_id": "casa", "da": "2026-09-01", "a": "2026-09-30",
-            "unita_totali": 1, "prezzo_netto_cents": 800})          # 8,00/notte
+        s, c = self.g("POST", "/api/host/disponibilita_range", {
+            "alloggio_id": "casa", **APERTA,
+            "unita_totali": 1, "prezzo_netto_cents": 800}, HK)      # 8,00/notte
+        self.assertEqual(s, 200, c)         # senza chiave era 401: si provava il prezzo di prima
         ct = self._credito()
         _, q = self.g("POST", "/api/concierge/quote", {
-            "alloggio_id": "casa", "check_in": "2026-09-20", "check_out": "2026-09-21",
-            "party": 1, "fonte": "diretto", "credito_token": ct})
+            "alloggio_id": "casa", **UNA_NOTTE, "fonte": "diretto", "credito_token": ct})
+        self.assertEqual(q["prezzo_netto_cents"], 800)          # la premessa: e' quel prezzo
         self.assertEqual(q["sconto_credito_cents"], 0)          # protetti: niente sconto
         self.assertEqual(q["prezzo_guest_cents"], q["prezzo_netto_cents"])
 
@@ -220,10 +217,9 @@ class TestRiscattoNelConcierge(unittest.TestCase):
         """Una notte a `prezzo`, con la commissione di quell'host (zero nei primi mesi)."""
         self.sis.concierge._commissione_all = lambda n, *a: n * commissione_bps // 10000
         self.g("POST", "/api/host/disponibilita_range", {
-            "alloggio_id": "casa", "da": "2026-09-01", "a": "2026-09-30",
+            "alloggio_id": "casa", **APERTA,
             "unita_totali": 1, "prezzo_netto_cents": prezzo}, HK)
-        corpo = {"alloggio_id": "casa", "check_in": "2026-09-10", "check_out": "2026-09-11",
-                 "party": 1}
+        corpo = {"alloggio_id": "casa", **UNA_NOTTE}
         if credito:
             corpo["credito_token"] = credito
         s, q = self.g("POST", "/api/concierge/quote", corpo)
@@ -435,18 +431,18 @@ class TestRiscattoNelConcierge(unittest.TestCase):
         self.assertEqual(s, 201)
 
     def _apre_napoli(self, prezzo=30000):
-        """La prima casa a Napoli: parte l'email «aperta» a chi era in lista.
-        -> {indirizzo: (oggetto, html)}"""
+        """La prima casa a Napoli: l'email «aperta» a chi era in lista parte quando si aprono i
+        giorni, non quando si pubblica (voce 347). -> {indirizzo: (oggetto, html)}"""
         self.sis.concierge._commissione_all = lambda n, *a: 0
         with self._posta() as partite:
             s, c = self.g("POST", "/api/host/pubblica", {
                 "host_id": "demo", "slug": "vesuvio", "titolo": "Vesuvio", "citta": "Napoli",
                 "paese": "IT", "cin": "IT012034B4ABC1DEFG", "descrizione": "x",
                 "prezzo_notte_cents": prezzo, "capacita": 2, "servizi": [], "immagini": []}, HK)
-        self.assertEqual(s, 201, c)
-        self.g("POST", "/api/host/disponibilita_range", {
-            "alloggio_id": "vesuvio", "da": "2026-09-01", "a": "2026-09-30",
-            "unita_totali": 1, "prezzo_netto_cents": prezzo}, HK)
+            self.assertEqual((s, partite), (201, []), c)
+            self.g("POST", "/api/host/disponibilita_range", {
+                "alloggio_id": "vesuvio", **APERTA,
+                "unita_totali": 1, "prezzo_netto_cents": prezzo}, HK)
         self.assertEqual(len({a for a, _o, _h in partite}), len(partite))    # una a testa
         return {a: (oggetto, html) for a, oggetto, html in partite}
 
@@ -481,8 +477,7 @@ class TestRiscattoNelConcierge(unittest.TestCase):
                 self.assertTrue(fine <= exp < fine + 86400, (giorno, exp))
                 self.assertGreater(exp, time.time() + (GIORNI_VALIDITA - 1) * 86400)
                 s, q = self.g("POST", "/api/concierge/quote", {
-                    "alloggio_id": "vesuvio", "check_in": "2026-09-10",
-                    "check_out": "2026-09-11", "party": 1, "credito_token": token})
+                    "alloggio_id": "vesuvio", **UNA_NOTTE, "credito_token": token})
                 self.assertEqual((s, q.get("sconto_credito_cents")), (200, 500), q)
                 visti.add(html.split("<a ")[0])                     # la frase, senza il link
         self.assertEqual(len(visti), 8)
@@ -504,8 +499,7 @@ class TestRiscattoNelConcierge(unittest.TestCase):
         posta = mock.Mock()
         with mock.patch.object(self.sis, "email_provider", posta, create=True):
             s, c = self.g("POST", "/api/preventivo/email", {
-                "email": "a@x.it", "alloggio_id": "casa", "check_in": "2026-09-10",
-                "check_out": "2026-09-11", "party": 1, "lang": "it",
+                "email": "a@x.it", "alloggio_id": "casa", **UNA_NOTTE, "lang": "it",
                 "credito_token": self._credito()})
         self.assertEqual(s, 200, c)
         (_a, _o, html), _kw = posta.invia.call_args_list[-1]
