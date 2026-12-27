@@ -9,9 +9,11 @@ Fix: /api/recensioni richiede una prenotazione PAGATA. Qui: (1) non pagata -> 40
 """
 import json
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
@@ -120,6 +122,69 @@ class TestRecensioniAntiFake(unittest.TestCase):
         rie = self.sys.recensioni.riepilogo("casa")
         self.assertEqual(rie["conteggio"], 1)
         self.assertEqual(rie["media_centesimi"], 400)
+
+    def _diritto_maturo(self, rif):
+        """Il diritto di chi e' gia' ripartito (stessa firma di sistema, check-out passato)."""
+        from fase63_recensioni import EmettitoreDiritto
+        return EmettitoreDiritto(self.sys.firma).emetti(rif, "casa",
+                                                        non_prima_ts=int(time.time()) - 60)
+
+    def test_se_non_si_sa_se_ha_pagato_la_recensione_aspetta(self):
+        """27/12: con l'archivio dei pagamenti, o quello delle date, che non risponde la recensione
+        entrava lo stesso, e «verificata», anche da chi non aveva pagato. Non si sa = si riprova."""
+        b = self._book(self._fra(10), self._fra(13))         # hold NON pagato
+        corpo = {"token": self._diritto_maturo(b["riferimento"]), "voto": 5, "testo": "finta"}
+
+        def guasto(*_a, **_k):
+            guasti.append(1)
+            raise sqlite3.OperationalError("database is locked")
+
+        for archivio, metodo in ((self.sys.pagamenti_pendenti, "info"),
+                                 (self.sys.inventario, "elenco_prenotazioni")):
+            with self.subTest(metodo=metodo):
+                guasti = []
+                if metodo == "elenco_prenotazioni":          # ci si arriva a riga gia' tolta
+                    self.assertTrue(self.sys.pagamenti_pendenti.rimuovi(b["riferimento"]))
+                with mock.patch.object(archivio, metodo, guasto), \
+                        self.assertLogs("core_auto.server", level="ERROR") as reg:
+                    s, res = self.g("POST", "/api/recensioni", corpo)
+                self.assertTrue(guasti, "PREMESSA: il guasto e' scattato")
+                self.assertEqual((503, {"errore": "service_unavailable"}, 0),
+                                 (s, res, self.sys.recensioni.riepilogo("casa")["conteggio"]))
+                self.assertIn("codice: pagamento_illeggibile", reg.output[-1])
+        # l'altra direzione: chi ha pagato, tornato l'archivio, recensisce
+        c = self._book(self._fra(20), self._fra(23))
+        self._paga(c["riferimento"])
+        corpo["token"] = self._diritto_maturo(c["riferimento"])
+        with mock.patch.object(self.sys.pagamenti_pendenti, "info", guasto):
+            self.assertEqual(503, self.g("POST", "/api/recensioni", corpo)[0])
+        self.assertEqual(201, self.g("POST", "/api/recensioni", corpo)[0])
+
+    def test_una_cancellata_si_riconosce_anche_dietro_a_tante_prenotazioni(self):
+        """27/12: tolta la riga del pagamento, la cancellata si cercava solo fra le ultime 500
+        prenotazioni della casa: piu' indietro tornava recensibile come «verificata»."""
+        b = self._book(self._fra(10), self._fra(13))
+        self._paga(b["riferimento"])
+        s, _ = self.g("POST", "/api/concierge/cancella", {"voucher_token": b["voucher_token"]})
+        self.assertEqual(200, s)
+        self.assertTrue(self.sys.pagamenti_pendenti.rimuovi(b["riferimento"]))
+        con = sqlite3.connect(f"{self.dir}/i.db")
+        try:
+            with con:
+                con.executemany(
+                    "INSERT INTO movimenti (idem_key, alloggio_id, tipo, esito, check_in, "
+                    "check_out, origine, ts) SELECT ?, alloggio_id, tipo, esito, check_in, "
+                    "check_out, origine, '9999-01-01T00:00:00' FROM movimenti "
+                    "WHERE tipo='blocco' AND substr(idem_key,1,24)=?",
+                    [("altra-%04d" % i, b["riferimento"]) for i in range(501)])
+        finally:
+            con.close()
+        self.assertNotIn(b["riferimento"], [
+            p["idem_key"][:24] for p in self.sys.inventario.elenco_prenotazioni(
+                alloggio_id="casa", limit=500)], "PREMESSA: e' oltre le prime 500")
+        s, res = self.g("POST", "/api/recensioni", {
+            "token": self._diritto_maturo(b["riferimento"]), "voto": 5, "testo": "mai stato"})
+        self.assertEqual((402, 0), (s, self.sys.recensioni.riepilogo("casa")["conteggio"]), res)
 
 
 if __name__ == "__main__":

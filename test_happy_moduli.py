@@ -539,6 +539,8 @@ CODICI_VISIBILI = (
     # paese, o in Italia senza CIN, l'annuncio non va online; dal pulsante della lista l'host
     # leggeva la frase generica «riprova fra qualche minuto» e non sapeva cosa mancava.
     "paese_obbligatorio", "cin_obbligatorio_italia",
+    # 27/12: un codice che non ha la forma del CIN si ferma nel pannello e sul server.
+    "cin_non_valido",
 )
 
 

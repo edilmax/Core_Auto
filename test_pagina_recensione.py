@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import subprocess  # nosec B404 - lancia solo node con lo script della pagina
 import tempfile
 import time
 import unittest
@@ -23,7 +24,7 @@ import unittest
 import fase85_pagamenti_stripe as _stripe
 from fase63_recensioni import EmettitoreDiritto
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
-from fase83_server import (crea_router, pagina_recensione_html, pagina_voucher_html)
+from fase83_server import (_ui, crea_router, pagina_recensione_html, pagina_voucher_html)
 from fase87_stripe_webhook import firma_di_test
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
 
@@ -133,6 +134,40 @@ class TestPaginaRecensione(unittest.TestCase):
         s, rr = self.g("GET", "/api/recensioni/attico")
         self.assertEqual(rr["riepilogo"]["conteggio"], 1)
         self.assertEqual(rr["riepilogo"]["categorie"]["pulizia"]["media_centesimi"], 500)
+
+    def test_se_il_server_dice_riprova_l_ospite_legge_riprova(self):
+        """27/12: col 503 l'ospite leggeva solo «Errore» e la sua recensione andava persa. La
+        funzione vera delle due pagine si ESEGUE (node) con risposte finte."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        vt = self._vt_con_checkout(-1)
+        for lng in ("it", "en", "es", "fr", "de", "pt", "ja", "zh"):
+            for nome, pagina in (("recensione", pagina_recensione_html(self.sis, vt, lng)),
+                                 ("voucher", pagina_voucher_html(self.sis, vt, lng))):
+                script = [s for s in re.findall(r"<script>(.*?)</script>", pagina, re.S)
+                          if "'/api/recensioni'" in s]
+                with self.subTest(lingua=lng, pagina=nome):
+                    self.assertEqual(1, len(script), "PREMESSA: il modulo e' nella pagina")
+                    prova = """
+const el = () => ({style: {}, children: [], value: '', appendChild(x) { this.children.push(x); }});
+const pezzi = {}, document = {createElement: el, getElementById: k => pezzi[k] = pezzi[k] || el()};
+let risposta; const fetch = async () => { if (!risposta) throw Error('rete'); return {status: risposta}; };
+""" + script[0] + """
+(async () => {
+  pezzi.recRows.children[0].children[1].children[4].onclick();
+  const letti = [];
+  for (risposta of [503, 0, 402]) {
+    await pezzi.recSend.onclick(); letti.push([pezzi.recMsg.textContent, pezzi.recSend.disabled]);
+  }
+  console.log(JSON.stringify(letti));
+})();"""
+                    esito = subprocess.run([node, "-e", prova], capture_output=True, text=True,  # nosec B603  # noqa: S603
+                                           encoding="utf-8", timeout=60)
+                    riprova, errore = _ui("v_js_riprova", lng), _ui("errore", lng)
+                    self.assertNotIn("", (riprova, errore), "PREMESSA")
+                    self.assertEqual([[riprova, False], [riprova, False], [errore, False]],
+                                     json.loads(esito.stdout or "null"), esito.stderr[-600:])
 
     # ── 3. fasi: prima del soggiorno / già recensita ────────────────────────────
     def test_prima_del_checkout_niente_form(self):
