@@ -543,11 +543,11 @@
  "5c447a0ee514": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella spunte --scrivi",
-  "commit": "3cd12f9",
+  "commit": "894d045",
   "condizione": "le 3 spunte obbligatorie sono bloccate lato browser E rifiutate 422 lato server",
   "denominatore": 36,
   "esito": true,
-  "impronta": "eb2c86603c34",
+  "impronta": "d9931ea251e1",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -558,10 +558,11 @@
    "fase163_accettazioni": "1d5e40ffdade",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
+   "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:37"
+  "quando": "2026-12-27T21:26:22"
  },
  "60dbdb18df4f": {
   "blocco": 1,
@@ -702,11 +703,11 @@
  "7d0c5b891c14": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella lingue --scrivi",
-  "commit": "3cd12f9",
+  "commit": "894d045",
   "condizione": "termini e privacy sono leggibili in tutte le lingue dichiarate",
   "denominatore": 43,
   "esito": true,
-  "impronta": "eb2c86603c34",
+  "impronta": "d9931ea251e1",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -717,10 +718,11 @@
    "fase163_accettazioni": "1d5e40ffdade",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
+   "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:37"
+  "quando": "2026-12-27T21:26:21"
  },
  "7d18024afbe0": {
   "blocco": 1,
@@ -958,11 +960,11 @@
  "a5c77ac6c76a": {
   "blocco": 5,
   "comando": "python collaudi/esame_oblio.py --scrivi",
-  "commit": "3cd12f9",
+  "commit": "894d045",
   "condizione": "il giro del CANCELLAMI e' percorso intero: ogni archivio che conteneva il dato e' pulito oppure DICHIARATO trattenuto per legge col suo perche', e il dato non si rilegge dai byte di quelli da pulire",
   "denominatore": 7,
   "esito": true,
-  "impronta": "eb2c86603c34",
+  "impronta": "d9931ea251e1",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -973,10 +975,11 @@
    "fase163_accettazioni": "1d5e40ffdade",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
+   "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:42"
+  "quando": "2026-12-27T21:26:23"
  },
  "a6c9694a48f1": {
   "blocco": 2,
@@ -1284,9 +1287,9 @@
  "d22022c687dd": {
   "blocco": 3,
   "comando": "python collaudi/esame_catene_admin.py --scrivi",
-  "commit": "5ebde09",
+  "commit": "894d045",
   "condizione": "ogni gesto del pannello admin -- rotte, bottoni e campi CONTATI dalla pagina a ogni giro, non da un elenco scritto a mano -- ha le sue tre colonne dichiarate (cosa deve succedere e dove finisce il dato · quali importi si muovono e cosa deve coincidere al centesimo · in quale archivio si scrive, se ci resta, se si cancella e per quale legge) e la catena PERCORSA anello per anello, dove ogni anello e' una differenza fra prima e dopo; una voce nuova senza catena e' rossa lo stesso giorno",
-  "denominatore": 171,
+  "denominatore": 187,
   "esito": true,
   "impronta": "1eaa1fa6675b",
   "impronte_moduli": {
@@ -1301,7 +1304,7 @@
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-25T13:45:56"
+  "quando": "2026-12-27T21:26:21"
  },
  "d4e612aafcd1": {
   "blocco": 9,
@@ -1464,7 +1467,7 @@
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "9f4e5e8",
+  "commit": "894d045",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
@@ -1487,7 +1490,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-27T19:30:47"
+  "quando": "2026-12-27T21:26:23"
  },
  "ec84faaea398": {
   "blocco": 2,

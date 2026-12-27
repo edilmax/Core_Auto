@@ -96,6 +96,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 from urllib.parse import unquote
 
 QUI = os.path.dirname(os.path.abspath(__file__))
@@ -143,6 +144,8 @@ NON_GUARDA = (
     "qui i canali sono finti e si misura che il rapporto conti il vero",
     "nella catena 13 la cancellazione FORZATA (`forza`), che la pagina non offre, e una cancellazione "
     "riuscita a meta' per un archivio rotto",
+    "nella catena 14 l'archivio delle segnalazioni che non risponde (503 «riprova»), le 8 lingue delle email "
+    "e la cancellazione dopo il termine: li provano le guardie di `test_fase205_segnalazioni`",
     "nella catena 3 la controversia aperta dalla BANCA (motivo 'chargeback:', decide la banca), la "
     "divisione al 100% all'ospite e quella in euro esatti: qui si percorre la divisione in "
     "percentuale aperta dall'ospite; gli altri rami li provano le guardie di `test_fase83_server`",
@@ -2583,9 +2586,158 @@ CATENA_13 = Catena(
     percorre=percorre_catena_13,
 )
 
+
+# ---------------------------------------------------------------- CATENA 14: le segnalazioni
+ANELLI_CATENA_14 = ("porta", "vede", "motivo", "ferma", "avvisa", "doppio", "respinta", "libera", "traccia")
+
+
+class _PostaCheTiene(object):
+    """Le email partono da un filo a parte: qui si tengono, e si aspettano per destinatario."""
+    def __init__(self):
+        self.lettere = []
+
+    def invia(self, a, oggetto, corpo, *_a, **_k):
+        self.lettere.append((a, oggetto, corpo))
+        return True
+
+    def per(self, a, quante, attesa_s=10):
+        fine = time.time() + attesa_s
+        while time.time() < fine and len([x for x in self.lettere if x[0] == a]) < quante:
+            time.sleep(0.02)
+        return [x for x in self.lettere if x[0] == a]
+
+
+def percorre_catena_14(b, BH, con_guasto=False):
+    """Il riquadro «Segnalazioni da decidere»: chiunque segnala, una persona decide col suo motivo, e
+    l'annuncio fermato non lo riaccende l'host (Reg. UE 2022/2065, artt. 16 e 17)."""
+    print("\n--- CATENA 14, «Segnalazioni»: elenco -> accogli e sospendi -> respingi -> libera ---")
+    elenco, decidi = "/api/admin/segnalazioni", "/api/admin/segnalazioni/decidi"
+    H, motivo = dict(ADMIN, **IP), "Le foto sono di un'altra casa: art. 640 c.p."
+    tk, _hid = b.registra_host("host-segnalato@esame.it")
+    from collaudi.gare_estreme import _host_pubblica
+    slug = _host_pubblica(b.g, tk, "casa-segnalata", 1, 10000, "2027-07-01", "2027-07-31")
+    posta_prima, posta = b.sis.email_provider, _PostaCheTiene()
+    b.sis.email_provider = posta
+
+    def segnala(chi):
+        s, c = b.g("POST", "/api/segnalazioni", {
+            "tipo": "truffa", "dove": "https://x/?apri=" + slug, "motivo": "La casa nelle foto e' la mia.",
+            "nome": "Ada Bianchi", "email": chi, "buona_fede": True, "lang": "it"}, IP)
+        if s != 201:
+            raise RuntimeError("la segnalazione non entra: %s %s" % (s, c))
+        return c["id"]
+
+    def righe():
+        s, c = b.g("GET", elenco, None, H)
+        return {r["id"]: r for r in ((c or {}).get("segnalazioni") or [])} if s == 200 else {}
+
+    def stato():
+        return (b.sis.catalogo.dettaglio_owner(slug) or {}).get("stato")
+
+    def in_vetrina():
+        return b.g("GET", "/api/catalogo/" + slug, None, {})[0] == 200
+    try:
+        prima = righe()
+        if con_guasto:
+            # I GUASTI, sull'ISTANZA: l'elenco dice «nessuna», e «accolta» non sospende l'annuncio.
+            b.sis.segnalazioni.elenco = lambda *a, **k: []
+            b.sis.catalogo.imposta_stato = lambda *a, **k: True
+        una, due = segnala("ada@esame.it"), segnala("bea@esame.it")
+        viste = righe()
+        passo("vede", "la segnalazione COMPARE nell'elenco (prima non c'era), aperta, con l'indirizzo e chi l'ha "
+                      "scritta, e segnalare da solo non spegne niente",
+              una not in prima and (viste.get(una) or {}).get("stato") == "aperta" and due in viste
+              and viste[una]["email"] == "ada@esame.it" and slug in viste[una]["dove"] and stato() == "pubblicato",
+              "prima=%d dopo=%d annuncio=%s" % (len(prima), len(viste), stato()))
+
+        corpo = {"id": una, "esito": "accolta", "sospendi": slug, "motivazione": motivo}
+        op = _supporto(b, BH, "supporto14@esame.it")
+        senza = (b.g("GET", elenco, None, {})[0], b.g("POST", decidi, corpo, {})[0])
+        s_b, c_b = b.g("POST", decidi, corpo, H)
+        s_o, c_o = b.g("POST", decidi, corpo, op)
+        s_l, c_l = b.g("GET", elenco, None, op)
+        passo("porta", "senza chiave 401 · decidere con la sola chiave 403 'bunker_richiesto' · col ruolo 'supporto' "
+                       "403 sia a leggere (ci sono nome ed email) sia a decidere · niente e' cambiato",
+              senza == (401, 401) and (s_b, (c_b or {}).get("errore")) == (403, "bunker_richiesto")
+              and (s_o, (c_o or {}).get("errore")) == (s_l, (c_l or {}).get("errore")) == (403, "permesso_negato_ruolo")
+              and b.sis.segnalazioni.una(una)["stato"] == "aperta" and stato() == "pubblicato",
+              "senza=%s chiave=%s supporto=%s/%s" % (senza, s_b, s_o, s_l))
+
+        s_m, c_m = b.g("POST", decidi, dict(corpo, motivazione="no"), BH)
+        passo("motivo", "senza un motivo vero 422 'motivo_troppo_corto' e la segnalazione resta aperta: lo leggono chi "
+                        "ha segnalato e l'host",
+              (s_m, (c_m or {}).get("errore")) == (422, "motivo_troppo_corto")
+              and b.sis.segnalazioni.una(una)["stato"] == "aperta" and stato() == "pubblicato",
+              "http=%s errore=%s" % (s_m, (c_m or {}).get("errore")))
+
+        vista_prima = in_vetrina()
+        (s_a, c_a), reg = _registro_di(lambda: b.g("POST", decidi, corpo, BH))
+        s_h, c_h = b.g("POST", "/api/host/stato", {"slug": slug, "stato": "pubblicato"}, tk)
+        passo("ferma", "«Accogli» col nome dell'annuncio lo toglie dalla vetrina, e l'host che preme «Pubblica» riceve "
+                       "422 'annuncio_fermato'",
+              vista_prima and s_a == 200 and stato() == "sospeso" and not in_vetrina()
+              and (s_h, (c_h or {}).get("errore")) == (422, "annuncio_fermato"),
+              "http=%s annuncio=%s host=%s/%s" % (s_a, stato(), s_h, (c_h or {}).get("errore")))
+        b.sis.catalogo.__dict__.pop("imposta_stato", None)
+
+        ada = posta.per("ada@esame.it", 2)
+        host = posta.per("host-segnalato@esame.it", 1)
+        passo("avvisa", "chi ha segnalato riceve la conferma e poi la decisione, l'host riceve UNA email col motivo e "
+                        "senza il nome di chi ha segnalato, e la pagina sa che l'host e' stato avvisato",
+              (c_a or {}).get("host_avvisato") is True and len(ada) == 2 and len(host) == 1
+              and "art. 640 c.p." in ada[1][2] and "art. 640 c.p." in host[0][2]
+              and "Ada" not in host[0][2] and "ada@" not in host[0][2],
+              "a chi segnala=%d all'host=%d host_avvisato=%s" % (len(ada), len(host), (c_a or {}).get("host_avvisato")))
+
+        s_d, c_d = b.g("POST", decidi, dict(corpo, esito="respinta", sospendi=""), BH)
+        passo("doppio", "una seconda decisione risponde 409 'segnalazione_gia_decisa' e la prima resta",
+              (s_d, (c_d or {}).get("errore")) == (409, "segnalazione_gia_decisa")
+              and b.sis.segnalazioni.una(una)["stato"] == "accolta",
+              "http=%s stato=%s" % (s_d, b.sis.segnalazioni.una(una)["stato"]))
+
+        s_r, _ = b.g("POST", decidi, {"id": due, "esito": "respinta", "motivazione": motivo}, BH)
+        passo("respinta", "«Respingi» chiude la segnalazione, lo dice a chi l'ha scritta e non scrive all'host",
+              s_r == 200 and b.sis.segnalazioni.una(due)["stato"] == "respinta"
+              and len(posta.per("bea@esame.it", 2)) == 2 and len(posta.per("host-segnalato@esame.it", 1)) == 1,
+              "http=%s stato=%s" % (s_r, b.sis.segnalazioni.una(due)["stato"]))
+
+        s_p, _ = b.g("POST", "/api/admin/alloggio_stato", {"slug": slug, "stato": "pubblicato"}, BH)
+        dopo = stato()
+        s_h2, _ = b.g("POST", "/api/host/stato", {"slug": slug, "stato": "pubblicato"}, tk)
+        passo("libera", "solo l'admin, da «Tutti gli annunci», lo rimette online; da li' in poi l'host torna padrone",
+              s_p == 200 and dopo == "pubblicato" and in_vetrina() and s_h2 == 200
+              and b.sis.segnalazioni.fermo(slug) is None,
+              "admin=%s annuncio=%s host=%s" % (s_p, dopo, s_h2))
+
+        tracce = [r for r in reg if "ADMIN_ACTION" in r and IP["X-Forwarded-For"] in r]
+        passo("traccia", "la decisione lascia UNA riga con CHI (ip), COSA e l'annuncio sospeso, senza i dati di chi ha "
+                         "segnalato",
+              len(tracce) == 1 and "accolta" in tracce[0] and slug in tracce[0]
+              and not any("ada@" in r or "Ada Bianchi" in r for r in reg),
+              "righe durante il gesto=%d, ADMIN_ACTION con ip=%d" % (len(reg), len(tracce)))
+    finally:
+        b.sis.segnalazioni.__dict__.pop("elenco", None)
+        b.sis.catalogo.__dict__.pop("imposta_stato", None)
+        b.sis.email_provider = posta_prima
+
+
+CATENA_14 = Catena(
+    voce="Segnalazioni da decidere",
+    rotte=("/api/admin/segnalazioni", "/api/admin/segnalazioni/decidi"),
+    anelli=ANELLI_CATENA_14,
+    bottone="premo «Carica segnalazioni», leggo, scrivo il motivo e premo «Accogli» (col nome dell'annuncio da "
+            "sospendere) o «Respingi»: chi ha segnalato riceve la decisione, l'host il motivo, l'annuncio si ferma",
+    soldi="non muove denaro: l'annuncio fermato non prende prenotazioni nuove, quelle gia' pagate restano (le "
+          "guarda la catena 1, anello [esistenti])",
+    archivio="scrive nell'archivio delle segnalazioni la decisione e il fermo dell'annuncio; le decise si cancellano "
+             "dopo il termine scritto nella pagina dei contatti, anche dai byte del file, il fermo resta finche' "
+             "l'admin non lo toglie. La traccia del gesto va nel registro, anello [traccia]",
+    percorre=percorre_catena_14,
+)
+
 #  ⛔ Una rotta qui che la pagina non nomina piu' e' ROSSA (dichiarazione invecchiata).
 CATENE = {rotta: cat for cat in (CATENA_1, CATENA_2, CATENA_3, CATENA_4, CATENA_5, CATENA_6, CATENA_7,
-                                 CATENA_8, CATENA_9, CATENA_10, CATENA_11, CATENA_12, CATENA_13)
+                                 CATENA_8, CATENA_9, CATENA_10, CATENA_11, CATENA_12, CATENA_13, CATENA_14)
           for rotta in cat.rotte}
 
 #  Ogni BOTTONE e ogni CAMPO della pagina va attribuito: alla rotta che il gesto attraversa
@@ -2633,6 +2785,8 @@ BOTTONI = {
     "risolviCtr()": "/api/admin/controversia/risolvi",
     ".danger": "/api/admin/rimborso",                 # «Rimborsa» nella tabella delle prenotazioni
     "#btnCancellaHost": "/api/admin/cancella_attivita",
+    "#btnSegnalazioni": "/api/admin/segnalazioni",
+    "decidiSegnalazione()": "/api/admin/segnalazioni/decidi",   # x2: accogli · respingi
 }
 
 CAMPI = {
@@ -2648,6 +2802,8 @@ CAMPI = {
     "#pct_*": "/api/admin/controversia/risolvi",       # la % e gli euro sono DUE vie allo stesso
     "#eur_*": "/api/admin/controversia/risolvi",       #   campo: la cifra da dare al cliente
     "#del_host": "/api/admin/cancella_attivita",
+    "#sgm_*": "/api/admin/segnalazioni/decidi",       # il motivo della decisione
+    "#sgs_*": "/api/admin/segnalazioni/decidi",       # l'annuncio da sospendere
     "#lang": PAGINA_SOLA,                             # lingua dell'interfaccia (localStorage)
 }
 

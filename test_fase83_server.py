@@ -16932,8 +16932,14 @@ def _ferma_i_postini_non_demoni():
     che Python aspetti i fili non daemon, a ogni postino non daemon si da' una lettera che lo
     chiude (SystemExit, che `_invia_tracciato` non prende). A codice sano non fa niente.
     Vale per TUTTO il processo che importa questo file (registrata all'import) e usa un'API
-    privata di CPython: se sparisse, `test_il_gancio_dei_postini_e_registrato` diventa rosso."""
-    postini = [f for f in threading.enumerate() if f.name.startswith("email-") and f.is_alive()]
+    privata di CPython: se sparisse, `test_il_gancio_dei_postini_e_registrato` diventa rosso.
+    Dal 27/12 vale anche per il giro che cancella le segnalazioni: dorme un'ora e nessuna lettera
+    lo sveglia, quindi si esce rossi qui. La guardia vera e'
+    `test_il_giro_delle_segnalazioni_non_trattiene_lo_spegnimento`."""
+    if any(f.name == "segnalazioni-conservazione" and not f.daemon for f in threading.enumerate()):
+        os.write(2, b"\nROSSO: il giro delle segnalazioni non e' demone, il processo non finirebbe\n")
+        os._exit(1)
+    postini =[f for f in threading.enumerate() if f.name.startswith("email-") and f.is_alive()]
     if all(f.daemon for f in postini):
         return
     vivi = postini          # una lettera per OGNI postino: la puo' prendere uno qualunque
@@ -17487,6 +17493,16 @@ class TestLaPubblicazioneHaIFreni(unittest.TestCase):
         self.assertEqual(["casa-cinque"] + ["casa-cinque-%d" % i for i in range(2, 6)],
                          [x for x, serrata in letture if not serrata])
         self.assertEqual(["casa-cinque"], [x for x, serrata in letture if serrata])
+
+    def test_l_indirizzo_di_una_casa_fermata_non_si_riassegna(self):
+        """27/12, voce 384: la casa fermata per una segnalazione e poi cancellata lascia fermo il
+        suo indirizzo. Il giro intero, con un host vero, sta in `test_fase205_segnalazioni`; qui
+        perche' il Giudice, per `_slug_unico`, quel file non lo accende."""
+        with mock.patch.object(self.sis.segnalazioni, "fermo",
+                               lambda slug: "SGN-1" if slug == "casa-ferma" else None):
+            self.assertEqual("casa-ferma-2", self.r._slug_unico("Casa ferma", "Livigno"))
+        with mock.patch.object(self.sis, "segnalazioni", None):     # senza l'archivio non si blocca
+            self.assertEqual("casa-ferma", self.r._slug_unico("Casa ferma", "Livigno"))
 
     def test_l_email_di_benvenuto_porta_l_indirizzo_del_pannello(self):
         # mutazione PR #335 (riga 12525, `or` -> `and`): senza indirizzo del sito configurato il
@@ -20685,6 +20701,36 @@ class TestCarico3IlServerNonRifiutaLeConnessioniInFila(unittest.TestCase):
                                     admin_key="ak")
         self.assertEqual(visti, [socket.SOMAXCONN],
                          "coda d'ingresso di 5: un'ondata di richieste trova la porta chiusa")
+
+    def test_il_giro_delle_segnalazioni_non_trattiene_lo_spegnimento(self):
+        """27/12, voce 384: dorme un'ora fra un giro e l'altro. Non demone, il server non si
+        spegnerebbe e la messa online aspetterebbe. I fili si guardano nascere, non partono."""
+        import http.server
+        nati = []
+
+        class ServerFinto:
+            def __init__(self, *_a):
+                pass
+
+            def serve_forever(self):
+                pass
+
+        class FiloSpia:
+            def __init__(self, *_a, name=None, daemon=None, **_k):
+                nati.append((name, daemon))
+
+            def start(self):
+                pass
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        sis = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"h" * 32, db_catalogo="%s/c.db" % d,
+            db_inventario="%s/i.db" % d, db_registro_host="%s/r.db" % d))
+        with mock.patch.object(http.server, "ThreadingHTTPServer", ServerFinto), \
+                mock.patch.object(threading, "Thread", FiloSpia):
+            fase83_server.servi(sis, host="127.0.0.1", porta=0, host_key="hk", admin_key="ak")
+        self.assertEqual([("segnalazioni-conservazione", True)],
+                         [f for f in nati if f[0] == "segnalazioni-conservazione"])
 
 
 class TestCarico4bLaCommissioneDelBloccoSiChiedeALucchettoAperto(_BancoDelBlocco):

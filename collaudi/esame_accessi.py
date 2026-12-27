@@ -127,6 +127,7 @@ PUBBLICHE_PER_PROGETTO = {
     "/api/chatbot": "Il Concierge (fase139): solo lettura a regole, testo cappato a 500, buttafuori per IP a gettoni (8/min)",
     "/api/domanda": "lista d'attesa: l'email e' il dato, non c'e' un conto da proteggere",
     "/api/partner": "candidatura partner: modulo pubblico con consenso GDPR, dedup per email",
+    "/api/segnalazioni": "segnalare un contenuto illegale e' di chiunque (DSA art. 16): cinque l'ora per IP",
     "/api/concierge/quote": "un preventivo non scrive: firma un token (e' l'inizio dell'identita')",
     "/api/concierge/book": "l'identita' e' il quote_token FIRMATO nel corpo (fase59:512-515)",
     "/api/concierge/cancella": "l'identita' e' il voucher FIRMATO nel corpo",

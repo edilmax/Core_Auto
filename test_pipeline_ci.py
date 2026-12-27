@@ -17843,6 +17843,7 @@ class TestLEsameDelleCateneAdminNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "CATENA_11": ("porta", "esci", "biglietto"),                # ingresso · Esci · biglietto
         "CATENA_12": ("muta", "onesta"),  # il rapporto conta usciti anche i messaggi mai partiti
         "CATENA_13": ("obblighi",),       # si cancella un host con un ospite pagato in arrivo
+        "CATENA_14": ("vede", "ferma"),   # elenco vuoto col guasto dentro · «accolta» che non sospende
     }
 
     def test_COL_GUASTO_DENTRO_NON_SCRIVE_MAI(self):
@@ -19370,6 +19371,7 @@ class TestOgniCancellazioneDichiaraSeAzzeraIByte(unittest.TestCase):
                                              "(gli account non si cancellano mai: si revocano)"),
         "fase86_email.py": (True, "la coda delle email fallite: indirizzo, oggetto e testo "
                                   "dell'email (voucher, PIN di check-in, link)"),
+        "fase205_segnalazioni.py": (True, "nome, email e racconto di chi segnala un annuncio"),
     }
 
     def _censimento(self):
