@@ -11623,16 +11623,17 @@ class RouterHTTP:
         nome = nome_citta(citta)
         # SERRATURA (2026-09-23, ordine del fondatore): il credito si emette SOLO quando
         # la citta' NON ha alloggi (e' il premio della lista d'attesa, non un buono a vita
-        # per qualunque citta'). Se la citta' ha gia' annunci, l'ospite prenota direttamente:
-        # zero credito. Senza una citta', o se il catalogo non risponde, niente buono: si
-        # promette solo quello che c'e' (voce 335 d).
+        # per qualunque citta'). Se la citta' ha gia' una casa coi giorni in vendita, anche tutti
+        # presi, e' aperta: zero credito. Senza una citta', o se il catalogo non risponde, niente
+        # buono: si promette solo quello che c'e' (voce 335 d).
         credito, esito = None, "wl_msg_tpl"
         try:
-            from fase57_vetrina import CriteriRicerca
+            from fase57_vetrina import PAGINA_MAX, CriteriRicerca
             if not nome:
                 esito = "wl_senza_citta"            # «sei in lista» no: non sapremmo quando avvisare
-            elif (self._sys.catalogo.cerca(CriteriRicerca(citta=nome, limit=1))
-                  or {}).get("risultati"):
+            elif any(self._si_prenota(casa["slug"], anche_prese=True)
+                     for casa in self._sys.catalogo.cerca(
+                         CriteriRicerca(citta=nome, limit=PAGINA_MAX))["risultati"]):
                 esito = "wl_gia_aperta_tpl"         # e «ha aperto» non gli va detto
                 dom.segna_avvisato(email, nome)
             else:
@@ -11736,14 +11737,26 @@ class RouterHTTP:
         except Exception:
             logger.warning("notifica domanda host fallita (ignorata)", exc_info=True)
 
+    def _si_prenota(self, slug, anche_prese=False):
+        """La casa ha almeno una notte da vendere, da oggi in poi? Pubblicare un annuncio non apre
+        nessun giorno (voce 347). La regola e' quella del calendario (fase58). `anche_prese`: contano
+        pure le notti occupate, perche' una citta' tutta piena e' aperta lo stesso."""
+        import datetime
+        inv, da, a = self._sys.inventario, datetime.date.today().isoformat(), "9999-12-31"
+        if anche_prese:
+            return any(g["unita_totali"] > 0 and g["prezzo_netto_cents"] > 0 and not g["chiuso"]
+                       for g in inv.stato_range(slug, da, a).values())
+        return inv.prezzo_minimo_prenotabile(slug, da, a) is not None
+
     def _avvisa_domanda_ospiti(self, citta, slug):
-        """COLD-START FLYWHEEL: un host pubblica il PRIMO annuncio in 'citta' -> avvisa gli OSPITI
+        """COLD-START FLYWHEEL: la PRIMA casa di 'citta' che si puo' PRENOTARE -> avvisa gli OSPITI
         in lista d'attesa per quella citta (fase158) col link all'annuncio + il loro Credito
         Fondatore di benvenuto. Cosi' la domanda RACCOLTA (email lasciate quando non c'era ancora
         nulla) diventa le PRIME PRENOTAZIONI appena arriva inventario. Una volta a persona
         (`segna_avvisato`): dopo il primo annuncio resta solo chi e' rimasto indietro, e chi si
         iscrive a citta' gia' aperta risulta gia' avvisato. ISOLATO + gated all'email (no-op se
-        spento). `citta` vuota (tasto «Pubblica» dell'host e dell'admin) = quella dell'annuncio.
+        spento). Si chiama quando l'annuncio si pubblica e quando si aprono i giorni: parte solo se
+        ci sono tutti e due. `citta` vuota = quella dell'annuncio.
         L'invio va in un filo suo: con mille persone in lista chi pubblicava aspettava 32 secondi
         (misurato il 25/12/2026) e il suo pannello si arrende a 15."""
         try:
@@ -11751,12 +11764,10 @@ class RouterHTTP:
             ep = getattr(self._sys, "email_provider", None)
             if dom is None or ep is None:
                 return
-            citta = citta or (self._sys.catalogo.dettaglio(slug) or {}).get("citta")
-            from fase57_vetrina import CriteriRicerca
-            if not (self._sys.catalogo.cerca(CriteriRicerca(citta=citta, limit=1))
-                    or {}).get("risultati"):
+            casa = self._sys.catalogo.dettaglio(slug)       # None se non e' pubblicata
+            if casa is None or not self._si_prenota(slug):
                 return
-            _FILO_AVVISI(target=self._avvisa_lista, args=(dom, ep, citta, slug),
+            _FILO_AVVISI(target=self._avvisa_lista, args=(dom, ep, citta or casa["citta"], slug),
                          name="lista-attesa", daemon=True).start()
         except Exception:
             logger.warning("avviso domanda ospiti fallito (ISOLATO)", exc_info=True)
@@ -15869,6 +15880,7 @@ class RouterHTTP:
         ok = self._sys.inventario.imposta_disponibilita(
             alloggio, giorno, unita_totali=unita, prezzo_netto_cents=prezzo,
             chiuso=bool(dati.get("chiuso", False)))
+        self._avvisa_domanda_ospiti("", alloggio)
         return (200 if ok else 422), {"stato": "ok" if ok else "rifiutato"}
 
     def _host_disponibilita_range(self, body, headers):
@@ -15910,6 +15922,7 @@ class RouterHTTP:
             if self._sys.inventario.imposta_disponibilita(
                     alloggio, g, unita_totali=unita, prezzo_netto_cents=prezzo, min_notti=mn):
                 impostati += 1
+        self._avvisa_domanda_ospiti("", alloggio)
         return 200, {"giorni_impostati": impostati}
 
     def _host_metriche(self, query, headers):

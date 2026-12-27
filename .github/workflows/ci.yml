@@ -542,26 +542,23 @@ jobs:
   #  stessi punti, le stesse prove e lo stesso verdetto, ma ogni macchina ne prova uno ogni N.
   #  Il tetto e' della PR intera, non del pezzo. Un pezzo rosso o annullato rende rosso il job,
   #  quindi il gate.
-  #  ⛔ 26/12/2026, TETTO DA 80 A 170 E PEZZI DA 10 A 20, SOLO PER QUESTA PR: le riparazioni delle
-  #  letture fallite (voci 344, 345, 348, 351) fanno 163 punti, 139 nel solo fase83_server. Dividerla
-  #  si poteva (prima chi chiama, poi i lettori che sollevano), smontando a mano codice dei soldi gia'
-  #  provato. Altri 8 punti, con l'operatore a cavallo di due righe, il Giudice NON li prova: voce 365
-  #  di RIPRENDI. IL TETTO ALZATO SCADE DA SOLO (`tetto_di_troppo`): rosso alla PR dopo finche' qui
-  #  non torna 80, e rosso anche in questa se i punti scendono a 160: si ricontano prima del push.
+  #  Il 26/12/2026 il tetto e' salito a 170 su 20 macchine per la sola PR #446 (170 punti), col si'
+  #  del fondatore, ed e' tornato 80 nella PR dopo. Un tetto alzato e non piu' necessario e' ROSSO
+  #  (`tetto_di_troppo`). I punti con l'operatore a cavallo di due righe il Giudice NON li prova:
+  #  voce 365 di RIPRENDI.
   #  ⛔ `--di` E' IL NUMERO DI VOCI DELLA MATRICE: se diverge, una parte dei guasti non la prova
   #  nessuno. Guardia: test_pipeline_ci.TestLaMisuraSegueIlCodice.
   giudice-diff:
     # MISURATO A PEZZI (PR #444, giro 51854530117, 77 punti): da 21 a 43 minuti a pezzo, con 7 o 8
-    # punti l'uno; 170 punti su 20 pezzi fanno al massimo 9 a pezzo. Un guasto che blocca le prove
-    # ne aggiunge fino a 80 (8 file da 600 s): 150 ne regge uno nel pezzo piu' lento, non due.
+    # punti l'uno; il tetto di 80 punti fa al massimo 8 a pezzo. Un guasto che blocca le prove ne
+    # aggiunge fino a 80 (8 file da 600 s): 150 ne regge uno nel pezzo piu' lento, non due.
     timeout-minutes: 150
     runs-on: ubuntu-24.04
     strategy:
       # Un pezzo rosso NON ferma gli altri: servono gli esiti di tutti.
       fail-fast: false
       matrix:
-        pezzo: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-                '10', '11', '12', '13', '14', '15', '16', '17', '18', '19']
+        pezzo: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
     steps:
       - uses: actions/checkout@v7
         with:
@@ -573,7 +570,7 @@ jobs:
       - name: Dipendenze di test
         run: pip install -r requirements.txt hypothesis pyyaml coverage z3-solver
       - name: La sua parte dei guasti sulle righe cambiate
-        run: python collaudi/mutazione_prodotto.py --diff HEAD^1 --tetto 170 --pezzo ${{ matrix.pezzo }} --di 20
+        run: python collaudi/mutazione_prodotto.py --diff HEAD^1 --tetto 80 --pezzo ${{ matrix.pezzo }} --di 10
 
   # ==========================================================================
   #  LA MACCHINA A STATI DI HYPOTHESIS SUI SOLDI (dal 2026-12-17) — BLOCCA
