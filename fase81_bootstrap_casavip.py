@@ -312,16 +312,15 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
         return max(0, netto * _bps // 10000)
 
     def _tassa_alloggio(slug, *, notti, ospiti, imponibile):
-        # tassa di soggiorno dichiarata dall'host per la sua citta'; ignota -> 0 (mai inventare)
-        try:
-            from fase66_tassa_soggiorno import calcola_tassa
-            regola = catalogo.regola_tassa_di(slug) if catalogo is not None else None
-            if regola is None:
-                return 0
-            return calcola_tassa(regola, notti=notti, ospiti=ospiti,
-                                 imponibile_cents=imponibile).tassa_cents
-        except Exception:
+        # tassa di soggiorno dichiarata dall'host per la sua citta'; nessuna regola -> 0 (mai
+        # inventare). Una regola che NON SI LEGGE non e' «nessuna tassa»: l'errore sale e il
+        # preventivo risponde «riprova» (voce 375, «autorizzato» 27/12).
+        from fase66_tassa_soggiorno import calcola_tassa
+        regola = catalogo.regola_tassa_di(slug) if catalogo is not None else None
+        if regola is None:
             return 0
+        return calcola_tassa(regola, notti=notti, ospiti=ospiti,
+                             imponibile_cents=imponibile).tassa_cents
 
     _tasso = None
     _tassi = None

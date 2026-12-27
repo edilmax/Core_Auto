@@ -5636,6 +5636,26 @@ class TestFB2CancellazioneConPenaleMortaDopoLaGaranzia(_OraVeraPerIlPreventivo, 
         self.assertEqual((s, c.get("errore")), (409, "escrow_gia_liquidato"), c)
         self.assertEqual(self.movimenti(rif, "rimborso"), [], "nessun rimborso scritto")
 
+    def test_374_col_bonifico_uscito_o_illeggibile_la_cancellazione_non_tocca_niente(self):
+        """Voce 374 (27/12): col registro dei bonifici illeggibile si rendeva tutto all'ospite con
+        l'host gia' pagato. Non si sa -> riprova; uscito -> chiusa; non uscito -> si cancella."""
+        rif, vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+        self._paga(rif, 4)
+        prima = self._conti(rif)
+        for bonifico, atteso in (
+                ({"side_effect": sqlite3.OperationalError("database is locked")},
+                 (503, "service_unavailable")),
+                ({"return_value": "in_transito"}, (409, "escrow_gia_liquidato")),
+                ({"return_value": "pagato"}, (409, "escrow_gia_liquidato"))):
+            with self.subTest(atteso=atteso, bonifico=str(bonifico)):
+                with mock.patch.object(self.sis.payout, "stato_di", **bonifico) as letto:
+                    s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": vt})
+                self.assertTrue(letto.called, "PREMESSA: il registro non e' stato guardato")
+                self.assertEqual((s, c.get("errore")), atteso, c)
+                self.assertEqual(self._conti(rif), prima, "toccato qualcosa senza sapere")
+        s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": vt})
+        self.assertEqual((s, self.stato(rif)), (200, "rimborsato"), c)
+
 
 class TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic(_OraVeraPerIlPreventivo, _BancoDelBlocco):
     """FB2b (silent-failure-hunter, 11/11): la cancellazione ripresa ricalcolava il rimborso con
@@ -7667,34 +7687,65 @@ class TestUnaControversiaApertaFermaISoldi(_BancoDeiSoldiDelServer):
                 self.assertEqual(200, s, "%s UN SECONDO PRIMA DELLO SBLOCCO L'OSPITE NON PUO' "
                                          "PREMERE: %r" % (rotta, c))
 
-    def _garanzia_illeggibile(self):
-        import sqlite3
+    def _garanzia_illeggibile(self, letture_buone=0):
+        """Dopo `letture_buone` letture l'archivio delle garanzie risponde «database is locked»."""
+        vero, lette = self.sis.garanzia.stato, []
 
-        def esplode(*a, **k):
-            raise sqlite3.OperationalError("database is locked")
-        self.sis.garanzia.stato = esplode
+        def stato(*a, **k):
+            lette.append(a)
+            if len(lette) > letture_buone:
+                raise sqlite3.OperationalError("database is locked")
+            return vero(*a, **k)
+        self.sis.garanzia.stato = stato
+        self.addCleanup(self.sis.garanzia.__dict__.pop, "stato", None)
 
-    def test_garanzia_ILLEGGIBILE_la_cancellazione_dell_host_PROSEGUE(self):
-        """Il freno di F1 legge la garanzia; se non si legge (un guasto nostro) la cancellazione
-        va avanti, come gli altri freni: mai bloccare una cancellazione legittima per un guasto
-        nostro (`return False` -> `True` sopravvissuto). Dall'HOST perche' la cancellazione
-        dell'ospite legge la garanzia gia' prima (`_garanzia_gia_divisa`, che su un guasto
-        solleva apposta) e non arriverebbe mai a questo freno."""
-        b = self._pagata("casa-gz-rotta", 2, "pi_gz_rotta")
-        self._garanzia_illeggibile()
-        s, c = self._cancella_host(b["riferimento"])
-        self.assertEqual((200, "cancellata_host"), (s, (c or {}).get("stato")),
-                         "UNA GARANZIA ILLEGGIBILE HA FERMATO LA CANCELLAZIONE: %s %r" % (s, c))
+    def test_381_garanzia_ILLEGGIBILE_l_host_RIPROVA_e_non_si_tocca_niente(self):
+        """Voce 381 («autorizzato» 27/12). Prima la cancellazione dell'host proseguiva («mai
+        bloccare una cancellazione legittima per un guasto nostro»): con la garanzia gia' data
+        all'host si rendevano 30000 all'ospite e 26100 li aveva gia' l'host. Non si sa -> riprova;
+        letta la garanzia, decide lei: ancora ferma si cancella, gia' data all'host no."""
+        for slug, gia_dell_host, atteso in (("casa-gz-a", False, (200, None)),
+                                            ("casa-gz-b", True, (409, "escrow_gia_liquidato"))):
+            with self.subTest(gia_dell_host=gia_dell_host):
+                b = self._pagata(slug, 2, "pi_" + slug[-4:])
+                rif = b["riferimento"]
+                if gia_dell_host:
+                    _deve(self.sis.garanzia.conferma_ospite(rif).get("ok"),
+                          "PREMESSA: garanzia data all'host")
+                prima = self._fotografia(rif)
+                self._garanzia_illeggibile()
+                with self.ascolta() as righe:
+                    s, c = self._cancella_host(rif)
+                self.sis.garanzia.__dict__.pop("stato")
+                self.assertEqual((503, "service_unavailable"), (s, (c or {}).get("errore")), c)
+                self.assertEqual(prima, self._fotografia(rif), "ha mosso soldi senza sapere")
+                self.assertTrue(self.errori_con(righe, "garanzia_illeggibile",
+                                                "|exc_info:OperationalError"), "%r" % (righe,))
+                s, c = self._cancella_host(rif)
+                self.assertEqual(atteso, (s, (c or {}).get("errore")), c)
 
-    def test_garanzia_ILLEGGIBILE_il_registro_porta_l_ERRORE_vero(self):
-        """L'altra meta' dello stesso guasto (`exc_info=True` -> `False` sopravvissuto): chi
-        legge il registro deve trovare l'errore vero, del tipo giusto, non solo la frase."""
+    def test_381_la_controversia_letta_una_volta_basta_a_fermare_l_host(self):
+        """Il freno di F1 rilegge la garanzia: se cade solo la SECONDA lettura, la controversia
+        vista dalla prima ferma lo stesso, e il registro porta l'errore vero (`exc_info`)."""
         b = self._pagata("casa-gz-registro", 2, "pi_gz_registro")
-        self._garanzia_illeggibile()
+        self._segnalata(b["riferimento"])
+        prima = self._fotografia(b["riferimento"])
+        self._garanzia_illeggibile(letture_buone=1)
         with self.ascolta() as righe:
-            self._cancella_host(b["riferimento"])
+            s, c = self._cancella_host(b["riferimento"])
+        self.sis.garanzia.__dict__.pop("stato")
         self.assertTrue(self.errori_con(righe, "CONTROVERSIA NON LETTA",
                                         "|exc_info:OperationalError"), "%r" % (righe,))
+        self.assertEqual((409, "controversia_aperta"), (s, (c or {}).get("errore")), c)
+        self.assertEqual(prima, self._fotografia(b["riferimento"]), "ha mosso soldi")
+
+    def test_381_garanzia_sana_e_seconda_lettura_caduta_l_host_CANCELLA(self):
+        """L'altra direzione: niente controversia nella prima lettura, la seconda cade: si va
+        avanti (`return False` -> `True` di `_controversia_aperta`)."""
+        b = self._pagata("casa-gz-sana", 2, "pi_gz_sana")
+        self._garanzia_illeggibile(letture_buone=1)
+        s, c = self._cancella_host(b["riferimento"])
+        self.assertEqual((200, "cancellata_host"), (s, (c or {}).get("stato")), c)
 
     # --- L'ARBITRO (pacco 4, voci 144-147: Kimi K13 2.1-2.4; prove rosse di PROTON P1-QUINQUIES,
     # 25/10 23:07, nel suo canale) ---
@@ -9940,6 +9991,19 @@ class TestLaPenaleFermataPartePoiQuandoLHostSiSblocca(_BancoDelBonificoLegato):
                          "LA QUOTA DELLA PENALE NON PARTE MAI: l'host ha completato i dati e "
                          "il bonifico fermo e' rimasto 'maturato' (%r)" % (self.connect.bonifici,))
         self.assertEqual("in_transito", self.sis.payout.stato_di(rif))
+
+    def test_372_la_quota_penale_ferma_salda_i_debiti_dell_host(self):
+        """L'altra direzione della voce 372: la prenotazione e' rimborsata, ma questa riga e' la
+        penale di chi ha cancellato, cioe' soldi dell'host: un suo debito si salda anche qui."""
+        rif, quota = self._penale_ferma("casa-d2g", "pi_d2g")
+        host = self.sis.payout.info(rif)["host_id"]
+        self.connect.bonifico_di = lambda acct, r: {"ok": True, "bonifico": None}
+        self.sis.finanza.processa_penale(
+            riferimento="B-DEB", host_id=host, penale_cents=100, valuta="EUR",
+            payout=types.SimpleNamespace(elenca=lambda *a, **k: []))
+        self._dati_fiscali()
+        self.assertEqual([quota - 100], [x[1] for x in self.connect.bonifici])
+        self.assertEqual([], self.sis.finanza.debiti_host(host, stato="aperto"))
 
     def test_ripartita_dopo_e_ancora_una_PENALE_niente_ritenuta(self):
         _deve(self.sis.ritenuta.imposta(True, motivo="collaudo", chi="test"),
@@ -14292,9 +14356,15 @@ class TestPR316IlTettoDiCassaDellaCancellazione(_BancoDeiSoldiDelServer):
         self.assertEqual((503, prima), (s, self._conti(rif)),
                          "con l'archivio dei pagamenti muto non si tocca niente: %r" % (c,))
         spento = mock.patch.object(self.r, "_garanzia_gia_divisa", return_value=False)
-        with spento, self.ascolta() as righe:
+        with spento:
             s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": b["voucher_token"]})
-        self.assertEqual(200, s, "PREMESSA: col freno davanti spento si arriva al taglio: %r"
+        self.assertEqual((409, "escrow_gia_liquidato", prima),
+                         (s, c.get("errore"), self._conti(rif)),
+                         "il bonifico gia' partito da solo non ferma la cancellazione (voce 374)")
+        muto = mock.patch.object(self.sis.payout, "stato_di", return_value="maturato")
+        with spento, muto, self.ascolta() as righe:
+            s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": b["voucher_token"]})
+        self.assertEqual(200, s, "PREMESSA: coi due freni davanti spenti si arriva al taglio: %r"
                          % (c,))
         self.assertEqual(pagato - gia_host, int(c["rimborso_soggiorno_cents"]),
                          "PERDITA: rimborso promesso %r su %d incassati, %d gia' all'host"

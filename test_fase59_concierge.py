@@ -736,11 +736,21 @@ class TestDenaroSempreIntero(unittest.TestCase):
                               "il log non porta la traccia dell'eccezione")
 
 
+class _CatDelPrezzo:
+    """Le due letture del catalogo che entrano nel prezzo firmato, senza sconti."""
+
+    def sconto_lungo_di(self, slug):
+        return (0, 0)
+
+    def politica_cancellazione_di(self, slug):
+        return "flessibile"
+
+
 class TestValutaDellAnnuncio(unittest.TestCase):
     def test_una_valuta_FUORI_MISURA_ricade_sul_default(self):
         """`_valuta_alloggio` accetta 1-8 caratteri. Senza il controllo sulla lunghezza,
         una stringa qualsiasi del catalogo finirebbe nella valuta dell'ADDEBITO."""
-        class _CatValutaAssurda:
+        class _CatValutaAssurda(_CatDelPrezzo):
             def dettaglio(self, slug):
                 return {"slug": slug, "valuta": "VALUTA-TROPPO-LUNGA"}
 
@@ -752,6 +762,14 @@ class TestValutaDellAnnuncio(unittest.TestCase):
                          "check_out": "2026-09-02"})
         self.assertEqual(r.status, 200)
         self.assertEqual(r.corpo["valuta"], "EUR")
+        for scritta, attesa in (("", "EUR"), ("X", "X"), ("OTTO-CAR", "OTTO-CAR"),
+                                ("NOVE-CARA", "EUR"), (None, "EUR"), (978, "EUR")):
+            with self.subTest(scritta=scritta):
+                with mock.patch.object(_CatValutaAssurda, "dettaglio",
+                                       return_value={"slug": "casa", "valuta": scritta}):
+                    self.assertEqual(proto._valuta_alloggio("casa"), attesa)
+        senza = ProtocolloConcierge(inv, FirmaQuote(SEGRETO))
+        self.assertEqual(senza._valuta_alloggio("casa"), "EUR", "senza catalogo")
 
 
 class TestCreditoFondatore(unittest.TestCase):
@@ -1187,20 +1205,43 @@ class TestAnnuncioVendibile(unittest.TestCase):
         self.assertEqual(r.status, 404)
         self.assertEqual(r.corpo["errore"], "alloggio_non_disponibile")
 
-    def test_un_catalogo_in_avaria_NON_blocca_tutte_le_vendite(self):
-        """Fail-open DICHIARATO: un errore transitorio del catalogo non deve fermare ogni
-        prenotazione della macchina. L'inventario resta la guardia vera."""
-        class _CatRotto:
-            def dettaglio(self, slug):
-                raise RuntimeError("catalogo giu'")
+    def test_un_catalogo_in_avaria_fa_riprovare_e_la_moneta_non_diventa_EURO(self):
+        """Moneta, sconto, regola di cancellazione e tassa entrano nel PREZZO firmato: dal 27/12
+        (voci 373, 375 e 377, «autorizzato») se non si leggono si risponde «riprova». Prima una
+        casa da 10000 yen, con la scheda illeggibile, usciva a 10000 centesimi di euro. «E' in
+        vendita?» (lettura 1) e il fuso (lettura 2) restano fail-open: guarda l'inventario."""
+        class _Yen(_CatDelPrezzo):
+            def __init__(self, guasti=()):
+                self.guasti, self.letture = dict(guasti), 0
 
+            def dettaglio(self, slug):
+                self.letture += 1
+                guasto = self.guasti.get(self.letture, {"slug": slug, "valuta": "JPY"})
+                if isinstance(guasto, Exception):
+                    raise guasto
+                return guasto
+
+        class _RegoleRotte(_Yen):
+            def sconto_lungo_di(self, slug):
+                raise RuntimeError("catalogo giu'")
+            politica_cancellazione_di = sconto_lungo_di
+
+        giu = RuntimeError("catalogo giu'")
         inv = crea_channel_manager()
         inv.imposta_disponibilita("casa", "2026-09-01", unita_totali=1,
                                   prezzo_netto_cents=10000)
-        proto = ProtocolloConcierge(inv, FirmaQuote(SEGRETO), catalogo=_CatRotto())
-        r = proto.quota({"alloggio_id": "casa", "check_in": "2026-09-01",
-                         "check_out": "2026-09-02"})
-        self.assertEqual(r.status, 200)
+        for nome, catalogo, atteso in (
+                ("sano", _Yen(), (200, "JPY")),
+                ("in vendita? illeggibile", _Yen({1: giu}), (200, "JPY")),
+                ("fuso illeggibile", _Yen({2: giu}), (200, "JPY")),
+                ("moneta illeggibile", _Yen({3: giu}), (503, None)),
+                ("annuncio sparito fra le letture", _Yen({3: None}), (503, None)),
+                ("sconto e regola illeggibili", _RegoleRotte(), (503, None))):
+            with self.subTest(nome):
+                proto = ProtocolloConcierge(inv, FirmaQuote(SEGRETO), catalogo=catalogo)
+                r = proto.quota({"alloggio_id": "casa", "check_in": "2026-09-01",
+                                 "check_out": "2026-09-02"})
+                self.assertEqual((r.status, r.corpo.get("valuta")), atteso, r.corpo)
 
 
 class TestPoliticaCancellazione(unittest.TestCase):

@@ -270,7 +270,6 @@ class ProtocolloConcierge:
         if not self._alloggio_vendibile(alloggio):
             return RispostaConcierge(404, {"errore": "alloggio_non_disponibile"})
         fonte = _stringa(richiesta.get("fonte")) or "marketplace"   # diretto | marketplace
-        valuta = self._valuta_alloggio(alloggio)   # LIKE-FOR-LIKE: si addebita nella valuta dell'host
 
         try:
             from fase58_channel_manager import notti
@@ -299,30 +298,29 @@ class ProtocolloConcierge:
             # SCONTO SOGGIORNO LUNGO (l'HOST lo offre, come Airbnb/Booking): >=7 notti = sconto
             # settimana, >=28 = sconto mese (prevale). Applicato sul netto -> l'ospite paga meno,
             # l'host riempie più notti; la commissione è sul netto scontato (mai in perdita).
-            sconto_lungo = 0
-            try:
-                if self._cat is not None:
-                    _ss, _sm = self._cat.sconto_lungo_di(alloggio)
-                    _nn = len(elenco_notti)
-                    # senza `_ss > 0` (2026-09-05, «autorizzato»): con lo sconto settimana a
-                    # zero `_bps` vale 0 e il ramo sotto non entra, come prima -- ma prima
-                    # quel confronto aveva un mutante che nessun test poteva distinguere.
-                    _bps = _sm if (_nn >= 28 and _sm > 0) else (_ss if _nn >= 7 else 0)
-                    # `max(_bps, 0)` e non `if _bps > 0` (2026-09-05, «autorizzato»): allo zero
-                    # i due rami davano lo stesso sconto (0) e un guasto nel confronto era
-                    # invisibile a ogni test; un bps negativo non alza mai il prezzo.
-                    sconto_lungo = netto_listino * max(_bps, 0) // 10000
-                    netto = netto_listino - sconto_lungo
-            except Exception:
-                sconto_lungo = 0
+            # Moneta, sconto lungo, regola di cancellazione e tassa entrano nel PREZZO firmato: se
+            # non si leggono l'errore sale e l'ospite riprova (503), mai un prezzo sbagliato (voci
+            # 373, 375 e 377, «autorizzato» 27/12). La regola si legge UNA volta e viaggia nel
+            # preventivo. LIKE-FOR-LIKE: si addebita nella valuta dell'host.
+            valuta = self._valuta_alloggio(alloggio)
+            sconto_lungo, politica = 0, ""
+            if self._cat is not None:
+                _ss, _sm = self._cat.sconto_lungo_di(alloggio)
+                _nn = len(elenco_notti)
+                # senza `_ss > 0` (2026-09-05, «autorizzato»): con lo sconto settimana a
+                # zero `_bps` vale 0 e il ramo sotto non entra, come prima -- ma prima
+                # quel confronto aveva un mutante che nessun test poteva distinguere.
+                _bps = _sm if (_nn >= 28 and _sm > 0) else (_ss if _nn >= 7 else 0)
+                # `max(_bps, 0)` e non `if _bps > 0` (2026-09-05, «autorizzato»): allo zero
+                # i due rami davano lo stesso sconto (0) e un guasto nel confronto era
+                # invisibile a ogni test; un bps negativo non alza mai il prezzo.
+                sconto_lungo = netto_listino * max(_bps, 0) // 10000
+                netto = netto_listino - sconto_lungo
+                politica = self._cat.politica_cancellazione_di(alloggio)
             sconto_nr = 0
-            try:
-                if self._cat is not None and \
-                        self._cat.politica_cancellazione_di(alloggio) == "non_rimborsabile":
-                    sconto_nr = netto * 1200 // 10000        # 12% (sul netto già scontato lungo)
-                    netto = netto - sconto_nr
-            except Exception:
-                sconto_nr = 0
+            if politica == "non_rimborsabile":
+                sconto_nr = netto * 1200 // 10000        # 12% (sul netto già scontato lungo)
+                netto = netto - sconto_nr
             try:
                 comm = (self._commissione_all(netto, alloggio, fonte)
                         if self._commissione_all else self._commissione(netto))
@@ -342,15 +340,12 @@ class ProtocolloConcierge:
             if guest <= 0 or guest > MAX_CENTS:
                 return RispostaConcierge(422, {"errore": "prezzo_fuori_banda"})
             # TASSA DI SOGGIORNO (pass-through alla citta', mostrata PRIMA dell'acquisto).
-            # Calcolata dalla regola dichiarata dall'host; ignota -> 0 (mai inventare). Isolata.
+            # Calcolata dalla regola dichiarata dall'host; nessuna regola -> 0 (mai inventare).
             tassa = 0
-            try:
-                if self._tassa_all:
-                    t = self._tassa_all(alloggio, notti=len(elenco_notti),
-                                        ospiti=party, imponibile=netto)
-                    tassa = t if (_intero(t) and t >= 0) else 0
-            except Exception:
-                tassa = 0
+            if self._tassa_all:
+                t = self._tassa_all(alloggio, notti=len(elenco_notti),
+                                    ospiti=party, imponibile=netto)
+                tassa = t if (_intero(t) and t >= 0) else 0
             totale = guest + tassa
             # COSTO SERVIZIO PAGAMENTI (carta): a carico dell'HOST, dedotto dal suo incasso.
             # Copre la fee Stripe sul TOTALE addebitato -> noi MAI in perdita. L'ospite paga
@@ -394,6 +389,7 @@ class ProtocolloConcierge:
             "tassa_soggiorno_cents": tassa, "totale_cents": totale,
             "costo_pagamento_cents": costo_pagamento,
             "fonte": fonte, "exp": scade_a, "valuta": valuta,
+            "politica": politica,   # la regola con cui e' fatto QUESTO prezzo (voce 373)
             # nonce: ogni preventivo e' UNICO -> due clienti distinti per la stessa
             # stanza/date competono davvero (idem-key distinte); un retry dello stesso
             # token resta idempotente (stesso nonce -> stessa firma -> stessa idem-key).
@@ -419,6 +415,7 @@ class ProtocolloConcierge:
             "tassa_soggiorno_cents": tassa,     # tassa citta' (pass-through, voce separata visibile)
             "totale_cents": totale,             # quello che l'ospite paga DAVVERO = soggiorno + tassa
             "fonte": fonte,
+            "politica_cancellazione": politica,  # la stessa firmata nel token: vale per il rimborso
             "valuta": valuta,                   # valuta dell'ADDEBITO (like-for-like)
             "valuta_indicativa": (v_osp if tot_ind else ""),
             "totale_indicativo_cents": tot_ind,  # display ~valuta ospite (la sua banca converte)
@@ -492,15 +489,13 @@ class ProtocolloConcierge:
 
     def _valuta_alloggio(self, slug: Any) -> str:
         """LIKE-FOR-LIKE: valuta dell'annuncio (l'host prezza in X -> ospite paga X -> host
-        incassa X -> commissione X). Nessuna conversione forzata = ZERO rischio cambio per noi."""
-        try:
-            if self._cat is not None:
-                d = self._cat.dettaglio(slug)
-                v = d.get("valuta") if isinstance(d, dict) else None
-                if isinstance(v, str) and 1 <= len(v) <= 8:
-                    return v
-        except Exception:
-            pass
+        incassa X -> commissione X). Nessuna conversione forzata = ZERO rischio cambio per noi.
+        Se l'annuncio non si legge l'errore sale e l'ospite riprova (voce 377, «autorizzato»
+        27/12): prima usciva la moneta della piattaforma con lo stesso numero, yen come euro."""
+        if self._cat is not None:
+            v = self._cat.dettaglio(slug).get("valuta")
+            if isinstance(v, str) and 1 <= len(v) <= 8:
+                return v
         return self._valuta
 
     def _fine_giorno_arrivo(self, slug: Any, arrivo: str) -> int:
@@ -685,6 +680,7 @@ class ProtocolloConcierge:
             "valuta": dati.get("valuta", self._valuta),
             "sconto_credito_cents": dati.get("sconto_credito_cents", 0),   # per il consumo fase167
             "credito_id": dati.get("credito_id", ""),          # credito da consumare alla finalizzazione
+            "politica_cancellazione": dati.get("politica", ""),   # firmata nel preventivo (voce 373)
             "idempotente": bool(getattr(esito, "idempotente", False)),
             "money_unit": "cents_integer",
         }

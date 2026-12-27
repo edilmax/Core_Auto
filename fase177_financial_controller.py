@@ -791,8 +791,8 @@ class FinancialController:
 
     # ── MOTORE PENALI, Scatto ①: ND + OFFSET sui payout esistenti ───────────
     def processa_penale(self, *, riferimento: str, host_id: str, penale_cents: int,
-                        valuta: str, payout: Any,
-                        emittente: str = "sistema") -> Optional[Dict[str, Any]]:
+                        valuta: str, payout: Any, emittente: str = "sistema",
+                        salta_se: Any = None) -> Optional[Dict[str, Any]]:
         """Gerarchia penali, gradino (a). IDEMPOTENTE per riferimento:
           1) emette la ND 15% ('penale:<rif>': il giornale e' il vincolo atomico —
              senza questa riga la cancellazione NON riceve conferma);
@@ -801,6 +801,8 @@ class FinancialController:
              riga rimossa dal ledger (il giornale ne conserva la verita'), parziale ->
              importo riallineato;
           3) residuo -> debito 'aperto' (gradini b/c: scatti successivi).
+        `salta_se` (voce 372, 27/12): callable(riga payout) -> bool, vero se la riga non sono soldi
+        dell'host (prenotazione rimborsata): li' non si compensa. Lo passa fase83.
         Ritorna {nota_id, penale_cents, offset_cents, residuo_cents} o None se il
         giornale non e' scrivibile (il chiamante decide il 503 onesto)."""
         imp = _cent(penale_cents)
@@ -848,6 +850,8 @@ class FinancialController:
             pid = r.get("prenotazione_id")
             disp = _cent(r.get("minori"))
             if not pid or pid == riferimento or disp <= 0:
+                continue
+            if salta_se and salta_se(r):
                 continue
             if self._storno_partito(nota["nota_id"]):
                 break                        # DB1 (8/11): storno entrato a meta' del giro
@@ -1008,8 +1012,8 @@ class FinancialController:
             con.close()
 
     # ── MOTORE PENALI, Scatto ②: RISCOSSIONE debiti aperti sui payout FUTURI ─
-    def riscuoti_debiti(self, *, host_id: str, payout: Any,
-                        emittente: str = "sistema") -> Dict[str, Any]:
+    def riscuoti_debiti(self, *, host_id: str, payout: Any, emittente: str = "sistema",
+                        salta_se: Any = None) -> Dict[str, Any]:
         """Debt Status (gradino b): quando l'host ha debiti 'aperto' (penali non coperte
         al momento della cancellazione), i payout 'maturato' SUCCESSIVI li saldano ALLA
         FONTE, prima di ogni bonifico. FIFO sui debiti (il piu' vecchio prima) e FIFO sui
@@ -1019,6 +1023,7 @@ class FinancialController:
         (il giornale rifiuta il doppione e qui si salta). Metodo AUTONOMO di proposito:
         non tocca processa_penale (money-path collaudato). Giornale prima del ledger,
         storno immediato se il ledger non si aggiorna (identico a Scatto ①).
+        `salta_se` come in `processa_penale`: le righe che non sono soldi dell'host.
         Ritorna {'riscossi_cents': n, 'debiti_saldati': k, 'debiti_aperti': j}."""
         esito = {"riscossi_cents": 0, "debiti_saldati": 0, "debiti_aperti": 0}
         if not (isinstance(host_id, str) and host_id) or payout is None:
@@ -1047,6 +1052,8 @@ class FinancialController:
                 pid = r.get("prenotazione_id")
                 disp = _cent(r.get("minori"))
                 if not pid or pid == rif_deb or disp <= 0:
+                    continue
+                if salta_se and salta_se(r):
                     continue
                 # DB1 (8/11): i debiti si leggono UNA volta, in cima; se intanto e' partito lo
                 # storno della nota, niente piu' compensazioni (il riscosso lo ha gia' contato)

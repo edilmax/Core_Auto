@@ -682,6 +682,14 @@ def _ui(chiave: str, lingua: str) -> str:
     return tab.get(lingua) or tab.get("en") or chiave
 
 
+def _testo_regola(politica: Any, modo_pagamento: Any, lingua: str) -> str:
+    """La regola di cancellazione con cui l'ospite ha comprato, nella sua lingua (voce 373).
+    Vuota se non si sa, e in struttura: li' l'anticipo non si rende e «gratuita» sarebbe falso."""
+    if not politica or modo_pagamento == "in_struttura":
+        return ""
+    return _ui("pol_" + str(politica), lingua)
+
+
 def _dizionario_i18n(lingua: str) -> Dict[str, Any]:
     from fase61_localizzazione import ETICHETTE_SERVIZI, ETICHETTE_STATI
     loc = Localizzatore()
@@ -1848,6 +1856,9 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
             "<strong style='font-size:1.15rem'>%s %s</strong></div>"
         ) % (e(_ui("ps_anticipo_pagato", lng)), e(_importo(_ant_v, _val_v)), e(_val_v),
              e(_ui("ps_saldo_nota", lng)), e(_importo(_saldo_v, _val_v)), e(_val_v))
+    _regola_v = _testo_regola(dati.get("politica"), _modo_v, lng)
+    if _regola_v:
+        blocco_saldo += "<p style='font-size:.9rem;color:#4a5b7a'>%s</p>" % e(_regola_v)
     if _cancellata:
         # CANCELLATA: niente PIN, niente azioni, e nessun invito a pagare (D14).
         blocco_pass = ("<div style='margin-top:1.2rem;padding:1rem;background:#fdecee;"
@@ -4539,7 +4550,7 @@ class RouterHTTP:
                 try:
                     fermi = sum(int(r["minori"]) for r in pd.elenca(hid, stato="maturato"))
                 except Exception:
-                    fermi = 0
+                    fermi = None        # non si sa: l'avviso resta, senza una cifra (voce 329)
         return 200, {"mancanti": manca, "payout_bloccati": bool(bloccato),
                      "payout_fermi_cents": fermi,
                      "dati": {c: info.get(c, "") for c in
@@ -4581,12 +4592,13 @@ class RouterHTTP:
                 fermi = 0
                 if urgente:
                     pd = getattr(self._sys, "payout", None)
-                    if pd is not None:
-                        try:
+                    try:
+                        if pd is not None:
                             fermi = sum(int(r["minori"])
                                         for r in pd.elenca(h["host_id"], stato="maturato"))
-                        except Exception:
-                            fermi = 0
+                    except Exception:           # voce 329: la cifra non si sa, l'host resta in lista
+                        fermi = None
+                        logger.warning("dac7 conformita: bonifici fermi illeggibili", exc_info=True)
                 out.append({"host_id": h["host_id"], "ragione_sociale": h["ragione_sociale"],
                             "email": h["email"], "completo": completo, "mancanti": manca,
                             "prenotazioni": n, "ricavi_cents": lordo, "reportabile": rep,
@@ -7422,7 +7434,12 @@ class RouterHTTP:
         # colossi). 'gratuita' = flessibile/moderata (annullabile con rimborso pieno per tempo).
         _memo_centro = {}
         for card in cards:
-            pol = card.get("politica_cancellazione") or self._politica_alloggio(card.get("slug"))
+            try:
+                pol = (card.get("politica_cancellazione")
+                       or self._politica_alloggio(card.get("slug")))
+            except Exception:        # la ricerca resta su, ma non promette niente (voce 373)
+                logger.warning("ricerca: regola di cancellazione non letta", exc_info=True)
+                pol = ""
             card["politica_cancellazione"] = pol
             card["cancellazione_gratuita"] = pol in ("flessibile", "moderata")
             # distanza dal CENTRO città (automatica, cache-first): la mostrano card+dettaglio
@@ -8122,6 +8139,14 @@ class RouterHTTP:
             _cod = "credito_gia_usato" if _esito_credito == "diverso" else "service_unavailable"
             return {"stato": "rifiutata", "motivo": _cod,
                     "riferimento": ref, "_rifiuta_credito": _cod}
+        if not corpo.get("politica_cancellazione"):
+            # preventivo o richiesta firmati prima della voce 373: si fissa adesso la regola
+            # dell'annuncio, o l'host la cambiava dopo la prenotazione
+            try:
+                corpo["politica_cancellazione"] = self._politica_alloggio(allog)
+            except Exception:
+                logger.warning("regola di cancellazione illeggibile: la rilegge la cancellazione",
+                               exc_info=True)
         pass_token = None
         if self._sys.emettitore_pass is not None:
             try:
@@ -8168,7 +8193,9 @@ class RouterHTTP:
                     "modo_pagamento": corpo.get("modo_pagamento", ""),
                     "saldo_in_loco_cents": corpo.get("saldo_in_loco_cents", 0),
                     "anticipo_online_cents": corpo.get("anticipo_online_cents", 0),
-                    "politica": self._politica_alloggio(allog),
+                    # la regola firmata nel PREVENTIVO, non quella che l'host ha messo dopo (voce
+                    # 373); vuota solo se non si leggeva: la cancellazione la rilegge
+                    "politica": corpo.get("politica_cancellazione", ""),
                     "prenotato_data": _dt.date.today().isoformat(),   # (storico)
                     # l'ISTANTE, in secondi epoch: le 48h di ripensamento sono un diritto
                     # legale e vanno contate in secondi veri, non in giorni di calendario
@@ -8240,7 +8267,10 @@ class RouterHTTP:
                 # col gate della pagina voucher: mai il PIN prima del pagamento.
                 html = corpo_voucher_html(_nome, _codice, ci, co, vurl,
                                           pin=("" if _purl else _pin),
-                                          payment_url=_purl, lingua=_lang_osp)
+                                          payment_url=_purl, lingua=_lang_osp,
+                                          regola=_testo_regola(
+                                              corpo.get("politica_cancellazione"),
+                                              corpo.get("modo_pagamento"), _lang_osp))
                 _ogg = _oggetto_email("v_ogg_pay" if _purl else "v_ogg_conf", _lang_osp)
                 # IN BACKGROUND: l'SMTP (rete) non deve MAI rallentare la conferma prenotazione.
                 # Il provider e' gia' fail-safe (non solleva); il thread e' daemon (isolato).
@@ -8557,6 +8587,8 @@ class RouterHTTP:
                                    "credito_id": corpo.get("credito_id", ""),   # quale credito ha scontato (audit)
                                    "tassa_soggiorno_cents": corpo.get("tassa_soggiorno_cents", 0),
                                    "valuta": corpo.get("valuta", "EUR"),
+                                   "politica_cancellazione":     # la dice l'email del pagamento
+                                       corpo.get("politica_cancellazione", ""),
                                    "host_id": host_id,
                                    "voucher_token": corpo.get("voucher_token", ""),
                                    # PAGA IN STRUTTURA: il webhook/conferma leggono di qui che
@@ -8955,7 +8987,9 @@ class RouterHTTP:
                            corpo_pagamento_confermato_html(
                                dj.get("titolo") or rec.get("alloggio_id", ""), vurl,
                                _importo_email, dj.get("valuta", "EUR"), lingua=lang,
-                               saldo_cents=_saldo_email),
+                               saldo_cents=_saldo_email,
+                               regola=_testo_regola(dj.get("politica_cancellazione"),
+                                                    dj.get("modo_pagamento"), lang)),
                            template="pagamento_confermato",
                            riferimento=str(rec.get("riferimento") or ""))
         except Exception:
@@ -9237,7 +9271,9 @@ class RouterHTTP:
                                      _testo_per_registro(host_id))
                         ris = {}
                     else:
-                        ris = fc_.riscuoti_debiti(host_id=host_id, payout=pd)
+                        ris = fc_.riscuoti_debiti(
+                            host_id=host_id, payout=pd,
+                            salta_se=lambda r: _non_sono_dell_host(self._sys, r))
                     if ris.get("riscossi_cents"):
                         logger.warning("DEBT_COLLECTED | HOST_ID: %s | RISCOSSI: %d cents "
                                        "| SALDATI: %d | ANCORA APERTI: %d",
@@ -9894,8 +9930,8 @@ class RouterHTTP:
         # una PERDITA SECCA nostra, farmabile all'infinito da una coppia host+ospite
         # complice. Uno stop netto PRIMA del CAS (nessun effetto, nessuna penale): un caso
         # cosi' — cancellare un soggiorno gia' iniziato/confermato — passa dall'assistenza,
-        # che ha l'arbitrato e puo' recuperare dall'host. Fail-open su errore della guardia
-        # (mai bloccare una cancellazione legittima per un bug nostro).
+        # che ha l'arbitrato e puo' recuperare dall'host. Se la garanzia non si legge l'host
+        # riprova (voce 381): prima si proseguiva.
         # ⛔ (al), 16/10: con la garanzia 'risolto' (decisione dell'arbitro) si ferma SEMPRE, anche
         # con zero all'host. Prima il freno guardava solo `host_riceve_cents > 0`: con l'arbitro
         # al 100% per l'ospite non scattava, e la cancellazione dopo la partenza riscriveva la
@@ -9923,9 +9959,14 @@ class RouterHTTP:
                                       "pagamento sbloccato")
                                      + ": contatta l'assistenza per l'annullamento."}
         except Exception:
-            logger.warning("guardia escrow su cancellazione host fallita (ignorata)",
-                           exc_info=True)
-        if self._controversia_aperta(ref):
+            # voce 381 («autorizzato» 27/12): prima si proseguiva, e con l'host gia' pagato si
+            # rendeva tutto all'ospite. Non si sa = si riprova, come per la cancellazione dell'ospite
+            logger.error("HOST CANCELLA RIMANDATA | RIF: %s | codice: garanzia_illeggibile | "
+                         "messaggio: non so se l'host e' gia' stato pagato: niente toccato, "
+                         "l'host riprova", _rif_per_registro(ref), exc_info=True)
+            return 503, {"errore": "service_unavailable"}
+        # la prima lettura vale anche se la seconda, dentro `_controversia_aperta`, cade
+        if self._controversia_aperta(ref) or (_st or {}).get("stato") == "contestato":
             return 409, {"errore": "controversia_aperta"}
         try:
             dj = _leggi_corpo(rec, "host_cancella")
@@ -9986,7 +10027,8 @@ class RouterHTTP:
                     esito_fin = fc.processa_penale(
                         riferimento=ref, host_id=(host_id or rec.get("host_id") or ""),
                         penale_cents=penale, valuta=valuta,
-                        payout=_payout_per_penale(self._sys, host_id or rec.get("host_id") or ""))
+                        payout=_payout_per_penale(self._sys, host_id or rec.get("host_id") or ""),
+                        salta_se=lambda r: _non_sono_dell_host(self._sys, r))
                 except Exception:
                     logger.error("host cancella %s: codice: nota_debito_rinviata | messaggio: la "
                                  "nota della penale e' ESPLOSA, la cancellazione prosegue e la "
@@ -10178,14 +10220,15 @@ class RouterHTTP:
         # compensate) e sa che i prossimi bonifici lo saldano alla fonte. Trasparenza.
         debiti = {}
         fc = getattr(self._sys, "finanza", None)
-        if fc is not None:
-            try:
-                for d in fc.debiti_host(host_id, stato="aperto"):
-                    v = str(d.get("valuta") or "EUR")
-                    debiti[v] = debiti.get(v, 0) + int(d.get("residuo_cents") or 0)
-            except Exception:
-                debiti = {}
-        return 200, {"payout": pd.riepilogo(host_id), "debiti_aperti_cents": debiti}
+        try:
+            for d in (fc.debiti_host(host_id, stato="aperto") if fc is not None else ()):
+                v = str(d.get("valuta") or "EUR")
+                debiti[v] = debiti.get(v, 0) + int(d.get("residuo_cents") or 0)
+            return 200, {"payout": pd.riepilogo(host_id), "debiti_aperti_cents": debiti}
+        except Exception:
+            # voce 329 (27/12): prima usciva «nessun incasso» o «nessun debito» senza averli letti
+            logger.error("pagina bonifici dell'host: archivio illeggibile", exc_info=True)
+            return 503, {"errore": "service_unavailable"}
 
     def _garanzia_da_voucher(self, body):
         dati = self._json(body)
@@ -10515,9 +10558,20 @@ class RouterHTTP:
             # risultava «nessuno» -> autorizzazione mai annullata e un rimborso senza incasso
             if self._corpo_rotto(rif, "cancellazione_ospite"):
                 return 503, {"errore": "corpo_illeggibile"}
+            # Voce 374: col registro dei bonifici illeggibile il freno qui sotto risponde «non
+            # partito», e si prometteva tutto all'ospite con l'host gia' pagato. Non si sa = si riprova
+            try:
+                _pd = getattr(self._sys, "payout", None)
+                _uscito = _pd is not None and _pd.stato_di(rif) in ("in_transito", "pagato")
+            except Exception:
+                logger.error("CANCELLAZIONE RIMANDATA | RIF: %s | codice: bonifico_illeggibile | "
+                             "messaggio: non so se l'host e' gia' stato pagato: niente toccato, "
+                             "l'ospite riprova", _rif_per_registro(rif), exc_info=True)
+                return 503, {"errore": "service_unavailable"}
             # FB2 (11/11): una garanzia divisa da QUESTA cancellazione (morta dopo la divisione)
             # non chiude la porta: il clic dopo la finisce, con la quota gia' decisa.
-            if self._garanzia_gia_divisa(rif) and not self._divisa_dalla_cancellazione(rif):
+            if ((_uscito or self._garanzia_gia_divisa(rif))
+                    and not self._divisa_dalla_cancellazione(rif)):
                 return 409, {"errore": "escrow_gia_liquidato"}
             # Voce 351 (26/12): le date le ha gia' liberate il primo clic. Valgono i giorni e il
             # ripensamento di allora: coi giorni di oggi l'ospite perdeva la sua parte, e dopo
@@ -10549,7 +10603,16 @@ class RouterHTTP:
                 return 409, {"errore": "controversia_aperta"}
             self._incasso_del_pagamento_vero(rif)       # g3-v4a-r1b
         # POLITICA dal VOUCHER FIRMATO (scelta dall'host, anti-furbata) - NON dalla richiesta
-        politica = v.get("politica") or self._politica_alloggio(allog)
+        try:
+            # scritta in `v`: la penale in struttura la legge di qui, a date gia' liberate
+            politica = v["politica"] = v.get("politica") or self._politica_alloggio(allog)
+        except Exception:
+            # voce 373: date e soldi non ancora toccati, l'ospite riprova. Prima diventava
+            # «flessibile» e si rendeva tutto anche a chi aveva comprato non rimborsabile
+            logger.error("CANCELLAZIONE RIMANDATA | RIF: %s | codice: politica_illeggibile | "
+                         "messaggio: il voucher non porta la regola di cancellazione e quella "
+                         "dell'annuncio non si legge", _rif_per_registro(rif), exc_info=True)
+            return 503, {"errore": "service_unavailable"}
         # PAGA IN STRUTTURA (FASE 3): online abbiamo incassato solo l'ANTICIPO (fee di servizio
         # nostra); il SALDO non e' mai passato da noi (lo incassa l'host in loco) -> non c'e'
         # nulla di suo da rimborsare. L'anticipo NON e' rimborsabile su cancellazione volontaria,
@@ -10766,8 +10829,12 @@ class RouterHTTP:
                              "dell'host (%d) e dice ancora l'importo pieno: il bonifico NON parte; "
                              "correggere l'importo e pagare a mano", _rif_per_registro(rif),
                              "trattenuto" if fermo else "TRATTENUTA_FALLITA", host_tiene)
-        else:
-            self._payout_trattieni(rif)        # nessuna quota host -> niente payout
+        elif not self._payout_trattieni(rif):  # nessuna quota host -> niente payout
+            logger.error("RIGA DI BONIFICO RIMASTA | RIF: %s | codice: payout_non_tolto | "
+                         "messaggio: cancellata senza niente per l'host, ma il registro dei "
+                         "bonifici non si e' aggiornato. Da adesso il bonifico non parte (la "
+                         "prenotazione non e' piu' pagata): se la riga non e' 'in_transito' va "
+                         "tolta, se lo e' sono soldi da riprendere", _rif_per_registro(rif))
         # STORNA SEMPRE (non solo se pagato_davvero): il tombstone del ledger tassa deve
         # essere posato anche quando il pagamento non risulta ancora incassato, perche' un
         # webhook CONCORRENTE potrebbe registrare la tassa un istante DOPO -> senza il
@@ -10926,8 +10993,7 @@ class RouterHTTP:
             import fase188_paga_struttura as _ps
             penale = _ps.penale_cents(
                 prezzo, _notti_count(v.get("check_in", ""), v.get("check_out", "")), giorni,
-                v.get("politica") or self._politica_alloggio(v.get("alloggio_id", "")),
-                entro_ripensamento=entro_ripensamento)
+                v.get("politica"), entro_ripensamento=entro_ripensamento)
             if penale <= 0:
                 return {"applicata": False, "motivo": "nessuna_penale"}
 
@@ -11114,10 +11180,10 @@ class RouterHTTP:
         return maturate
 
     def _politica_alloggio(self, slug):
-        try:
-            return self._sys.catalogo.politica_cancellazione_di(slug)
-        except Exception:
-            return "flessibile"
+        """La regola scritta OGGI nell'annuncio. Se non si legge SOLLEVA: «flessibile» regalava
+        il rimborso intero e prometteva la cancellazione gratuita (voce 373)."""
+        cat = self._sys.catalogo
+        return cat.politica_cancellazione_di(slug) if cat is not None else "flessibile"
 
     def _lang_da_voucher(self, vt):
         """La lingua dell'ospite, letta dal gettone FIRMATO del voucher. 'en' se assente
@@ -12044,7 +12110,7 @@ class RouterHTTP:
                         # quanto perde al massimo chi cancella (il giorno dell'arrivo): si legge
                         # PRIMA di pagare
                         "penale_cents": _ps.penale_cents(corpo.get("prezzo_guest_cents"), nn, 0,
-                                                         self._politica_alloggio(slug)),
+                                                         corpo.get("politica_cancellazione")),
                     }
                 else:
                     corpo["paga_in_struttura"] = {"accettato": False}
@@ -12167,6 +12233,8 @@ class RouterHTTP:
         except Exception:
             logger.warning("preventivo email: quota ISOLATA fallita", exc_info=True)
             return 503, {"errore": "service_unavailable"}
+        if status == 503:                   # «riprova», non «date occupate» (voce 375)
+            return status, corpo
         if status != 200 or not corpo.get("quote_token"):
             return 422, {"errore": "non_disponibile"}
         titolo = slug
@@ -12195,7 +12263,9 @@ class RouterHTTP:
         righe.append((_T("prev_totale", lang), self._fmt_importo(tot, v)))
         url = self._link_con_buono(dati["credito_token"] if sconto else "",
                                    apri=slug, ci=ci, co=co)
-        html = corpo_preventivo_html(titolo, ci, co, righe, url, lingua=lang)
+        html = corpo_preventivo_html(titolo, ci, co, righe, url, lingua=lang,
+                                     regola=_testo_regola(corpo.get("politica_cancellazione"),
+                                                          "", lang))
         oggetto = _oggetto_email("prev_ogg", lang, titolo)
         if not prov.invia(email.strip(), oggetto, html):
             return 502, {"errore": "invio_fallito"}
@@ -17530,7 +17600,8 @@ def _riprendi_cancellazione_host(sistema: Any, router: Any, rec: Dict[str, Any])
         return
     esito = fc.processa_penale(riferimento=rif, host_id=str(rec.get("host_id") or ""),
                                penale_cents=pen, valuta=valuta,
-                               payout=_payout_per_penale(sistema, str(rec.get("host_id") or "")))
+                               payout=_payout_per_penale(sistema, str(rec.get("host_id") or "")),
+                               salta_se=lambda r: _non_sono_dell_host(sistema, r))
     if esito is None:
         # (None anche con host o penale non validi, fase177: la causa non e' sempre il giornale)
         logger.error("riasserzione penale %s: codice: nota_debito_rinviata | messaggio: nota non "
@@ -17570,6 +17641,24 @@ def _bonifici_forse_partiti(connect: Any, acct: str, host_id: str, pd: Any) -> b
     return any(not x.get("ok") or (x.get("bonifico") is not None
                                    and x["bonifico"].get("stornato_tutto") is not True)
                for x in letture)
+
+
+def _non_sono_dell_host(sistema: Any, r: Dict[str, Any]) -> bool:
+    """Voce 372 (27/12): vero se la riga `r` del registro dei bonifici non sono soldi dell'host,
+    perche' la sua prenotazione non e' piu' pagata e la riga e' rimasta (un passo del rimborso
+    fallito). Un debito saldato li' non lo paga nessuno. Sono dell'host la penale di chi ha
+    cancellato (`quota_dell_host`) e le righe senza prenotazione (una penale stornata). Non si sa
+    -> vero: il debito resta aperto e ci riprova il prossimo bonifico."""
+    from fase186_guardiano import quota_dell_host
+    try:
+        rec = sistema.pagamenti_pendenti.info(r["prenotazione_id"])
+        return (rec is not None and rec["stato"] != "pagato"
+                and not quota_dell_host(sistema.garanzia, r, rec["stato"]))
+    except Exception:
+        logger.error("DEBITO NON SALDATO SU QUESTA RIGA | RIF: %s | codice: compensazione_rinviata "
+                     "| messaggio: non si legge se la prenotazione e' ancora pagata",
+                     _rif_per_registro(r["prenotazione_id"]), exc_info=True)
+        return True
 
 
 class _NessunaRigaDaCompensare:

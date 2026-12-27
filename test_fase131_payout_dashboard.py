@@ -157,11 +157,8 @@ class TestIBuchiDelGiudice(unittest.TestCase):
             ("registra_in_attesa", ("p1", "h1", 100, "EUR"), False),   # 130
             ("rimuovi", ("p1",), False),                               # 145
             ("aggiorna_stato", ("p1", "in_transito"), False),          # 164
-            ("riepilogo", ("h1",), {}),                                # 181
-            ("conta_pagati", ("h1",), 0),                              # 195
             ("aumenta_payout", ("p1", 5), False),                      # 232
             ("info", ("p1",), None),                                   # 251
-            ("elenca", ("h1",), []),                                   # 281
             ("imposta_importo", ("p1", 5), False),                     # 327
             ("riallinea_maturato", ("p1", 5), False),                  # busta A3
         ]
@@ -174,8 +171,10 @@ class TestIBuchiDelGiudice(unittest.TestCase):
                                       "%s: exc_info=%r (False non e' un traceback)" % (nome, rec.exc_info))
                 self.assertIsInstance(rec.exc_info[1], sqlite3.OperationalError, nome)
         # `tutti` (V1 del B1c, 11/12) non torna piu' [] e `stato_di` (voce 351, 26/12) non torna
-        # piu' '': SOLLEVANO, e lasciano lo stesso il traceback
-        for nome, args in (("tutti", ()), ("stato_di", ("p1",))):
+        # piu' '': SOLLEVANO, e lasciano lo stesso il traceback. Voci 329 e 374 (27/12):
+        # `riepilogo`, `conta_pagati` ed `elenca` davano {}, 0 e [], cioe' «nessun bonifico»
+        for nome, args in (("tutti", ()), ("stato_di", ("p1",)), ("riepilogo", ("h1",)),
+                           ("conta_pagati", ("h1",)), ("elenca", ("h1",))):
             with self.subTest(metodo=nome):
                 with self.assertLogs("core_auto.payout_dashboard", level="WARNING") as cm:
                     with self.assertRaises(sqlite3.OperationalError):

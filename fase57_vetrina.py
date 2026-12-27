@@ -889,15 +889,14 @@ class CatalogoVetrina:
 
     def sconto_lungo_di(self, slug: Any) -> Tuple[int, int]:
         """(sconto_settimana_bps, sconto_mese_bps) dell'alloggio, per il preventivo soggiorni
-        lunghi. (0,0) se assenti/slug ignoto. BLINDATO: colonne mancanti -> 0."""
+        lunghi. (0,0) se assenti/slug ignoto. Un archivio che non si legge SOLLEVA: «nessuno
+        sconto» sarebbe un prezzo sbagliato (voce 375); le colonne le crea la migrazione."""
         if not (isinstance(slug, str) and slug):
             return (0, 0)
         con = self._apri()
         try:
             r = con.execute("SELECT sconto_settimana_bps, sconto_mese_bps FROM alloggi "
                             "WHERE slug=?", (slug,)).fetchone()
-        except sqlite3.OperationalError:
-            return (0, 0)
         finally:
             con.close()
         if r is None:

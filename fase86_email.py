@@ -770,6 +770,12 @@ def _nota(testo: str) -> str:
     return "<p style=\"color:#5e6f8d;font-size:.85rem\">%s</p>" % testo
 
 
+def _riga_regola(regola: str) -> str:
+    """La regola di cancellazione con cui l'ospite compra, gia' nella sua lingua. Vuota -> niente
+    riga: chi chiama non la sa, e non se ne promette una (voce 373)."""
+    return "<p style=\"color:#4a5b7a\">%s</p>" % _html.escape(regola) if regola else ""
+
+
 def _soldi(cents: int, valuta: str) -> str:
     """Importo scritto secondo i decimali VERI della valuta.
 
@@ -792,10 +798,10 @@ def _soldi(cents: int, valuta: str) -> str:
 
 def corpo_voucher_html(titolo_alloggio: str, codice: str, check_in: str,
                        check_out: str, voucher_url: str, pin: str = "",
-                       payment_url: str = "", lingua: Any = "en") -> str:
+                       payment_url: str = "", lingua: Any = "en", regola: str = "") -> str:
     """Email di conferma prenotazione, LOCALIZZATA. XSS-safe. `codice` = codice leggibile
     (BVIP-XXXX-XXXX); `pin` = PIN check-in; `payment_url`: se presente, la prenotazione e'
-    riservata ma da pagare (bottone di pagamento in cima)."""
+    riservata ma da pagare (bottone di pagamento in cima); `regola`: vedi `_riga_regola`."""
     e = _html.escape
     lg = _lingua(lingua)
     link = _btn(voucher_url, T("v_apri", lg), colore="#1e3c72", grande=False)
@@ -815,11 +821,12 @@ def corpo_voucher_html(titolo_alloggio: str, codice: str, check_in: str,
                 (T("v_dal_al", lg) % (e(check_in), e(check_out))), link))
     return _wrap("#1e3c72", titolo_email,
                  "<p><strong>%s</strong></p>" % e(titolo_alloggio), corpo,
-                 _nota(T("v_conserva", lg)))
+                 _riga_regola(regola), _nota(T("v_conserva", lg)))
 
 
 def corpo_preventivo_html(titolo_alloggio: str, check_in: str, check_out: str,
-                          righe: Any, url_prenota: str, lingua: Any = "en") -> str:
+                          righe: Any, url_prenota: str, lingua: Any = "en",
+                          regola: str = "") -> str:
     """Email 'il tuo preventivo' (recupero ONESTO: parte solo se l'ospite la chiede col
     clic). `righe` = [(etichetta, importo_formattato), ...]. LOCALIZZATA. XSS-safe."""
     e = _html.escape
@@ -865,12 +872,12 @@ def corpo_preventivo_html(titolo_alloggio: str, check_in: str, check_out: str,
         "<p>%s <strong>%s</strong><br>%s → %s</p>" % (e(sotto), e(titolo_alloggio),
                                                       e(check_in), e(check_out)),
         "<table style=\"width:100%%;border-collapse:collapse\">%s</table>" % corpo_righe,
-        _btn(url_prenota, btn), _nota(e(nota)))
+        _riga_regola(regola), _btn(url_prenota, btn), _nota(e(nota)))
 
 
 def corpo_pagamento_confermato_html(titolo: str, voucher_url: str, importo_cents: int,
                                     valuta: str, lingua: Any = "en",
-                                    saldo_cents: int = 0) -> str:
+                                    saldo_cents: int = 0, regola: str = "") -> str:
     """Email dopo il PAGAMENTO riuscito. LOCALIZZATA. XSS-safe.
     `saldo_cents` > 0 (PAGA IN STRUTTURA): mostra il SALDO da pagare all'host in loco.
     Default 0 (online) -> email invariata."""
@@ -887,7 +894,7 @@ def corpo_pagamento_confermato_html(titolo: str, voucher_url: str, importo_cents
                       and saldo_cents > 0) else "")
     return _wrap("#0f4c3a", T("pc_titolo", lg),
                  "<p>%s</p>" % (T("pc_ok", lg) % e(titolo)), riga_importo, riga_saldo,
-                 _btn(voucher_url, T("v_apri", lg)), _nota(T("pc_nota", lg)))
+                 _riga_regola(regola), _btn(voucher_url, T("v_apri", lg)), _nota(T("pc_nota", lg)))
 
 
 def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,

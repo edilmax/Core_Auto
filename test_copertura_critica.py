@@ -638,14 +638,20 @@ class TestPayoutDashboardRamiDErrore(unittest.TestCase):
         self.fab.sana()
         self.assertEqual(self.p.stato_di("P1"), "maturato")
 
-    def test_riepilogo_e_conta_pagati_con_db_rotto_sono_vuoti_mai_esplodono(self):
+    def test_riepilogo_e_conta_pagati_con_db_rotto_SOLLEVANO_mai_uno_zero_finto(self):
+        """Voce 329 (27/12): davano {} e 0. «Non gli devi niente» detto da un registro che non si
+        legge ha fatto cancellare un host coi soldi dentro."""
         self.p.registra_maturato("P1", "h1", 700, "EUR")
         self.fab.rompi("SELECT valuta, stato, SUM(minori) FROM payout")
-        self.assertEqual(self.p.riepilogo("h1"), {})
-        self.assertEqual(self.p.da_pagare("h1", "EUR"), 0)
+        with self.assertRaises(sqlite3.Error):
+            self.p.riepilogo("h1")
+        with self.assertRaises(sqlite3.Error):
+            self.p.da_pagare("h1", "EUR")
         self.fab.rompi("SELECT COUNT(*) FROM payout")
-        self.assertEqual(self.p.conta_pagati("h1"), 0)
+        with self.assertRaises(sqlite3.Error):
+            self.p.conta_pagati("h1")
         self.fab.sana()
+        self.assertEqual(self.p.da_pagare("h1", "EUR"), 700)
         self.assertEqual(self.p.conta_pagati("h1"), 1)
 
     def test_stato_di_input_non_valido_e_db_rotto(self):
@@ -695,7 +701,8 @@ class TestPayoutDashboardRamiDErrore(unittest.TestCase):
         self.assertEqual([r["prenotazione_id"]
                           for r in self.p.elenca("h1", valuta="usd")], ["P2"])
         self.fab.rompi("FROM payout WHERE host_id=?")
-        self.assertEqual(self.p.elenca("h1"), [])
+        with self.assertRaises(sqlite3.Error):     # voce 374 (27/12): dava [], «nessun bonifico»
+            self.p.elenca("h1")
         self.fab.sana()
         self.assertEqual(len(self.p.elenca("h1")), 2)
 
@@ -1419,13 +1426,18 @@ class TestConciergeRamiDErrore(unittest.TestCase):
         r = p.prenota({"quote_token": tok, "email": "g@x.it"})
         self.assertEqual((r.status, r.corpo["errore"]), (404, "alloggio_non_disponibile"))
 
-    def test_catalogo_in_avaria_NON_blocca_le_vendite_e_usa_la_valuta_di_sistema(self):
-        """Fail-open dichiarato: un errore transitorio del catalogo non deve fermare
-        TUTTE le prenotazioni (l'inventario resta la guardia vera)."""
-        p = _proto(catalogo=_CatFinto(esplode=("dettaglio",)), valuta="CHF")
+    def test_catalogo_in_avaria_niente_preventivo_ma_chi_ce_l_ha_PRENOTA(self):
+        """Fino al 27/12 si vendeva lo stesso, nella valuta di sistema: lo stesso numero in
+        un'altra moneta (voce 377, «autorizzato»). Il fail-open resta dove il prezzo e' gia'
+        firmato: l'ospite col preventivo in mano prenota (l'inventario e' la guardia vera)."""
+        cat = _CatFinto(dett={"slug": "casa", "valuta": "JPY"})
+        p = _proto(catalogo=cat, valuta="CHF")
+        firmato = p.quota(dict(alloggio_id="casa", **DATE)).corpo
+        cat.esplode = ("dettaglio",)
         r = p.quota(dict(alloggio_id="casa", **DATE))
-        self.assertEqual(r.status, 200)
-        self.assertEqual(r.corpo["valuta"], "CHF")
+        self.assertEqual((503, {"errore": "service_unavailable"}), (r.status, r.corpo))
+        r = p.prenota({"quote_token": firmato["quote_token"], "email": "g@x.it"})
+        self.assertEqual((201, "JPY"), (r.status, r.corpo.get("valuta")), r.corpo)
 
     def test_annuncio_senza_valuta_dichiarata_usa_quella_di_sistema(self):
         p = _proto(catalogo=_CatFinto(dett={"slug": "casa"}), valuta="GBP")
@@ -1434,16 +1446,23 @@ class TestConciergeRamiDErrore(unittest.TestCase):
                     valuta="GBP")
         self.assertEqual(p2.quota(dict(alloggio_id="casa", **DATE)).corpo["valuta"], "GBP")
 
-    def test_sconti_e_tassa_illeggibili_valgono_ZERO_non_rompono_il_preventivo(self):
-        p = _proto(catalogo=_CatFinto(esplode=("sconto", "politica")),
-                   tassa_alloggio=lambda *a, **k: (_ for _ in ()).throw(
-                       RuntimeError("tassa giu'")))
-        r = p.quota(dict(alloggio_id="casa", **DATE))
-        self.assertEqual(r.status, 200)
-        self.assertEqual(r.corpo["sconto_soggiorno_lungo_cents"], 0)
-        self.assertEqual(r.corpo["sconto_non_rimborsabile_cents"], 0)
-        self.assertEqual(r.corpo["tassa_soggiorno_cents"], 0)
-        self.assertEqual(r.corpo["totale_cents"], r.corpo["prezzo_guest_cents"])
+    def test_sconti_regola_o_tassa_illeggibili_fanno_RIPROVARE_non_valgono_zero(self):
+        """Fino al 27/12 valevano zero e il preventivo si firmava lo stesso, col prezzo sbagliato
+        (voci 373 e 375, «autorizzato»). Uno alla volta: ognuno da solo basta a fermarlo."""
+        def tassa_giu(*a, **k):
+            raise RuntimeError("tassa giu'")
+
+        def quota(esplode=(), tassa=lambda *a, **k: 300):
+            return _proto(catalogo=_CatFinto(esplode=esplode, politica="non_rimborsabile"),
+                          tassa_alloggio=tassa).quota(dict(alloggio_id="casa", **DATE))
+        for nome, r in (("sconto", quota(("sconto",))), ("politica", quota(("politica",))),
+                        ("tassa", quota(tassa=tassa_giu))):
+            with self.subTest(illeggibile=nome):
+                self.assertEqual((503, "service_unavailable"), (r.status, r.corpo.get("errore")))
+        sano = quota()
+        self.assertEqual((200, 300, "non_rimborsabile"),
+                         (sano.status, sano.corpo["tassa_soggiorno_cents"],
+                          sano.corpo.get("politica_cancellazione")))
 
     def test_commissione_in_avaria_ripiega_e_mai_negativa(self):
         p = _proto(commissione=lambda netto: 1500,
@@ -1635,8 +1654,8 @@ class TestConciergeRamiDErrore(unittest.TestCase):
 #  fase177 — FINANCIAL CONTROLLER: il giornale e' la verita', anche quando crolla
 # ═══════════════════════════════════════════════════════════════════════════════
 class _LedgerCheEsplode:
-    """Ledger payout che SOLLEVA (il vero fase131 non solleva mai): serve a provare
-    che il Financial Controller isola un ledger davvero rotto."""
+    """Ledger payout che SOLLEVA (come il vero fase131 quando il registro non si legge): serve
+    a provare che il Financial Controller isola un ledger davvero rotto."""
 
     def __init__(self, righe=(), su=("elenca",)):
         self.righe = [dict(r) for r in righe]

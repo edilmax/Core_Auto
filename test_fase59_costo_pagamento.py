@@ -49,13 +49,19 @@ def default_di_produzione(nome):
 
 
 class CatFinto:
-    """Catalogo minimo: serve solo a dire in che VALUTA e' prezzato l'annuncio."""
+    """Catalogo minimo: dice in che VALUTA e' prezzato l'annuncio, senza sconti."""
 
     def __init__(self, valuta="EUR"):
         self._v = valuta
 
     def dettaglio(self, slug):
         return {"slug": slug, "valuta": self._v}
+
+    def sconto_lungo_di(self, slug):
+        return (0, 0)
+
+    def politica_cancellazione_di(self, slug):
+        return "flessibile"
 
 
 class InvFinto:
