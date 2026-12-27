@@ -15,9 +15,11 @@
 import datetime
 import json
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
@@ -135,6 +137,61 @@ class TestRecensionePurga(unittest.TestCase):
         s, o = self.g("POST", "/api/recensioni", {"token": maturo, "voto": 4, "testo": "bello"})
         self.assertEqual(s, 201, o)
         self.assertTrue(o["verificata"])
+
+    def _recensisci(self, rif, alloggio="casa-rp"):
+        """Manda una recensione con un diritto FIRMATO da noi, anche monco: (stato, motivo)."""
+        token = self.sis.firma.codifica({"prenotazione_id": rif, "alloggio_id": alloggio,
+                                         "exp": int(time.time()) + 3600})
+        s, o = self.g("POST", "/api/recensioni", {"token": token, "voto": 4, "testo": "bello"})
+        return s, o.get("motivo", o.get("errore"))
+
+    def test_una_cancellata_si_riconosce_anche_dietro_a_tante_prenotazioni(self):
+        """27/12: tolta la riga del pagamento, la cancellata si cercava solo fra le ultime 500
+        prenotazioni della casa: piu' indietro tornava recensibile come «verificata»."""
+        rif = self._book_paga_cancella()["riferimento"]
+        self.assertTrue(self.sis.pagamenti_pendenti.rimuovi(rif))
+        con = sqlite3.connect(f"{self.dir}/i.db")
+        try:
+            with con:
+                con.executemany(
+                    "INSERT INTO movimenti (idem_key, alloggio_id, tipo, esito, check_in, "
+                    "check_out, origine, ts) SELECT ?, alloggio_id, tipo, esito, check_in, "
+                    "check_out, origine, '9999-01-01T00:00:00' FROM movimenti "
+                    "WHERE tipo='blocco' AND substr(idem_key,1,24)=?",
+                    [("altra-%04d" % i, rif) for i in range(501)])
+        finally:
+            con.close()
+        prime = self.sis.inventario.elenco_prenotazioni(alloggio_id="casa-rp", limit=500)
+        self.assertEqual((500, False), (len(prime), rif in [p["idem_key"][:24] for p in prime]),
+                         "PREMESSA: e' oltre le prime 500")
+        self.assertEqual((402, "prenotazione_non_pagata"), self._recensisci(rif))
+        self.assertEqual(0, self.sis.recensioni.riepilogo("casa-rp")["conteggio"])
+
+    def test_senza_un_pagamento_atteso_la_recensione_entra(self):
+        """Nessuna riga di pagamento e nessuna traccia fra le date = conferma senza pagamento: chi
+        ha il diritto firmato recensisce. Vale anche dove l'inventario non c'e'."""
+        self.assertEqual((201, ""), self._recensisci("mai-vista-1"))
+        with mock.patch.object(self.sis, "inventario", None):
+            self.assertEqual((201, ""), self._recensisci("mai-vista-2"))
+        self.assertEqual(2, self.sis.recensioni.riepilogo("casa-rp")["conteggio"])
+
+    def test_un_diritto_monco_si_respinge_senza_chiedere_agli_archivi(self):
+        """Un diritto senza prenotazione o senza casa non e' buono, e non serve un archivio per
+        saperlo: con l'archivio fermo la risposta resta «corrotto», non «riprova»."""
+        def fermo(*_a, **_k):
+            raise sqlite3.OperationalError("database is locked")
+
+        for monco in ("", 7, None):
+            with self.subTest(prenotazione=monco), \
+                    mock.patch.object(self.sis.pagamenti_pendenti, "info", fermo):
+                self.assertEqual((400, "diritto_corrotto"), self._recensisci(monco))
+            with self.subTest(casa=monco), \
+                    mock.patch.object(self.sis.inventario, "elenco_prenotazioni", fermo):
+                self.assertEqual((400, "diritto_corrotto"), self._recensisci("mai-vista", monco))
+        # l'altra direzione: con un diritto intero l'archivio fermo conta, e si riprova
+        with mock.patch.object(self.sis.inventario, "elenco_prenotazioni", fermo), \
+                self.assertLogs("core_auto.server", level="ERROR"):
+            self.assertEqual((503, "service_unavailable"), self._recensisci("mai-vista"))
 
     def test_pannello_host_marca_rimborsata(self):
         self._book_paga_cancella()

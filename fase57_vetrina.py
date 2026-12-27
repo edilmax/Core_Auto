@@ -64,6 +64,10 @@ MAX_CENTS = 1_000_000_00          # 1.000.000 unita' valuta: tetto anti-abuso
 PAGINA_MAX = 100                  # tetto risultati per pagina (anti-DoS)
 PAGINA_DEFAULT = 24
 STATI_VALIDI = ("bozza", "pubblicato", "sospeso")
+# La forma del CIN (decreto del Ministero del Turismo 16726 del 6/6/2024): IT, provincia e comune
+# ISTAT, classificazione, coda «di max 8 caratteri». Dice che e' SCRITTO come un CIN, non che
+# esiste: quello lo sa solo la banca dati del Ministero. La stessa forma sta in `deploy/host.html`.
+FORMA_CIN = re.compile(r"IT[0-9]{6}[A-Z][0-9][A-Z0-9]{1,8}")
 
 # Registro servizi -> bit (bitmask intera). Aggiungere in coda (mai riusare un bit).
 SERVIZI: Dict[str, int] = {
@@ -255,13 +259,13 @@ def valida_scheda(data: Any) -> Tuple[bool, str, Optional[SchedaAlloggio]]:
     if not isinstance(paese, str) or len(paese) > LIMITE_CAMPO:
         return False, "paese_non_valido", None
     # CIN (Codice Identificativo Nazionale, obbligo IT dal 20/05/2026 — Reg. UE 2024/1028):
-    # qui SOLO il formato (opzionale, alfanumerico maiuscolo); l'OBBLIGO per gli annunci
+    # qui SOLO la forma (opzionale, `FORMA_CIN`); l'OBBLIGO per gli annunci
     # italiani è policy del marketplace (fase83), il motore resta neutro per giurisdizione.
     cin = data.get("cin", "")
     if not isinstance(cin, str):
         return False, "cin_non_valido", None
     cin = cin.strip().upper()
-    if cin and not (6 <= len(cin) <= 30 and cin.isalnum()):
+    if cin and not FORMA_CIN.fullmatch(cin):
         return False, "cin_non_valido", None
     indirizzo = data.get("indirizzo", "")
     if not isinstance(indirizzo, str) or len(indirizzo) > LIMITE_CAMPO:

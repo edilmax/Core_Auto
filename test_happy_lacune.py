@@ -246,7 +246,9 @@ class TestRecensioni(_BaseLacune):
                          {"conteggio": 1, "media_centesimi": 500})
         self.assertEqual(len(out["recensioni"]), 1)
         voce = out["recensioni"][0]
-        self.assertEqual(voce["prenotazione_id"], rif)
+        # 27/12: la vetrina e' pubblica, il codice della prenotazione e' dell'ospite
+        self.assertNotIn(rif, json.dumps(out))
+        self.assertEqual({"voto", "testo", "ts", "categorie"}, set(voce))
         self.assertEqual(voce["voto"], 4)
         self.assertEqual(voce["testo"], {"text": "Ottima posizione, tornero'.", "lang": "it"})
         self.assertEqual(voce["categorie"], {"posizione": 5})

@@ -13,8 +13,10 @@ per annuncio senza codice). Guardie:
 import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess  # nosec B404 - lancia solo node con una riga della pagina
 import tempfile
 import threading
 import unittest
@@ -46,6 +48,31 @@ class TestMotoreCin(unittest.TestCase):
             ok, cod, _ = valida_scheda(self._base(cin=cattivo))
             self.assertFalse(ok, cattivo)
             self.assertEqual(cod, "cin_non_valido", cattivo)
+
+    def test_un_codice_che_non_ha_la_forma_del_cin_e_rifiutato(self):
+        """27/12: passava qualunque scritta di sole lettere e cifre («CIAOCIAO»). La forma e' quella
+        del decreto del Ministero del Turismo 16726 del 6/6/2024: IT, provincia ISTAT (3 cifre),
+        comune ISTAT (3 cifre), classificazione (2 caratteri: una lettera e una cifra), coda
+        alfanumerica «di max 8 caratteri»."""
+        for finto in ("CIAOCIAO", "ABC123", "123456789012345678",
+                      "FR012034B4ABC1DEFG",      # non e' italiano
+                      "012034B4ABC1DEFG",        # manca IT
+                      "IT01203XB4ABC1DEF",       # il comune non e' un numero
+                      "IT012034B4",              # manca la coda
+                      "IT012034B4ABC1DEFGH",     # coda troppo lunga
+                      "IT01203444ABC1DEFG",      # classificazione senza lettera
+                      "IT012034BBABC1DEFG",      # classificazione senza cifra
+                      "IT٠١٢٠٣٤B4ABC1DEFG",      # cifre di un altro alfabeto
+                      "IT012034B4ÀBC1DEFG",
+                      "IT012034B4ABC1\nDEF"):
+            with self.subTest(finto=finto):
+                ok, cod, _ = valida_scheda(self._base(cin=finto))
+                self.assertEqual((False, "cin_non_valido"), (ok, cod))
+        # l'altra direzione: la coda e' «di max 8», quindi una piu' corta e' un codice vero
+        for vero in (CIN_OK, " IT058091C2X5V0ABCD ", "IT012034B4A", "IT001001A100000000"):
+            with self.subTest(vero=vero):
+                ok, cod, s = valida_scheda(self._base(cin=vero))
+                self.assertEqual((True, vero.strip()), (ok, s.cin if s else cod))
 
     def test_migrazione_idempotente_e_roundtrip(self):
         from fase57_vetrina import crea_catalogo
@@ -260,9 +287,58 @@ class TestPolicyItalia(unittest.TestCase):
         return self.sis.catalogo.dettaglio_owner(slug)
 
     def test_cin_storpio_422(self):
-        s, o = self._pub(paese="IT", cin="cattivo!")
-        self.assertEqual(s, 422, o)
-        self.assertEqual(o.get("dettaglio"), "cin_non_valido")
+        for finto in ("cattivo!", "CIAOCIAO"):
+            s, o = self._pub(paese="IT", cin=finto, slug="casa-storpia")
+            self.assertEqual((422, "cin_non_valido"), (s, o.get("dettaglio")), o)
+            self.assertIsNone(self.sis.catalogo.dettaglio_owner("casa-storpia"))
+
+    def test_un_cin_inventato_salvato_prima_non_torna_online_col_pulsante(self):
+        """27/12: gli annunci di prova col CIN inventato sono gia' nell'archivio. «Pubblica» dalla
+        lista (host e admin) non ripassa dalla scheda: guardava solo che il campo fosse pieno."""
+        for rotta, h in (("/api/host/stato", self.tk),
+                         ("/api/admin/alloggio_stato", {"X-Admin-Key": "ak"})):
+            with self.subTest(rotta=rotta):
+                s, o, stato = self._bozza_poi_stato(rotta, h, "IT", CIN_OK)
+                self.assertEqual((200, "pubblicato"), (s, stato), "PREMESSA: %r" % (o,))
+                slug = self._slug_st(rotta, "IT", CIN_OK)
+                self.assertEqual(200, self.g("POST", rotta, {"slug": slug, "stato": "sospeso"}, h)[0])
+                con = sqlite3.connect(f"{self.dir}/c.db")
+                try:
+                    with con:
+                        n = con.execute("UPDATE alloggi SET cin='CIAOCIAO' WHERE slug=?",
+                                        (slug,)).rowcount
+                finally:
+                    con.close()
+                self.assertEqual(1, n, "PREMESSA")
+                s, o = self.g("POST", rotta, {"slug": slug, "stato": "pubblicato"}, h)
+                self.assertEqual((422, "cin_non_valido", "sospeso"),
+                                 (s, o.get("errore"),
+                                  self.sis.catalogo.dettaglio_owner(slug)["stato"]), o)
+
+    def test_il_pannello_usa_la_stessa_forma_del_server(self):
+        """Il pannello ferma il codice prima di spedirlo, e con la stessa regola del server: due
+        regole diverse rifiuterebbero un CIN vero da una parte sola."""
+        from fase57_vetrina import FORMA_CIN
+        qui = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(qui, "deploy", "host.html"), encoding="utf-8") as f:
+            pagina = f.read()
+        righe = [r for r in pagina.split("\n") if "cin" in r and ".test(" in r and "fraseErrore" in r]
+        self.assertEqual(1, len(righe), "il pannello non controlla la forma del CIN")
+        # 27/12, trovato rileggendo: con una casa all'estero il campo e' nascosto, ma un CIN rimasto
+        # scritto li' fermava il salvataggio con un errore su un campo che l'host non vede.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: la riga della pagina non si puo' eseguire qui")
+        riga = re.search(r"(?m)^ *const cin *=.*$", pagina)
+        self.assertIsNotNone(riga, "il CIN da spedire non si decide in un punto solo")
+        self.assertRegex(pagina, r"(?m)^ +cin,$")
+        prova = """const c = {}; const document = {getElementById: i => ({value: c[i]})};
+console.log(JSON.stringify([['IT', ' it1 '], ['', 'x'], ['FR', 'x']].map(([p, v]) => {
+  c.p_paese = p; c.p_cin = v; %s return cin; })));""" % riga.group(0)
+        e = subprocess.run([node, "-e", prova], capture_output=True, text=True, timeout=60)  # nosec B603  # noqa: S603
+        self.assertEqual(["IT1", "X", ""], json.loads(e.stdout or "null"), e.stderr[-400:])
+        self.assertIn("/^" + FORMA_CIN.pattern + "$/.test(", righe[0])
+        self.assertIn("fraseErrore('cin_non_valido')", righe[0])
 
 
 if __name__ == "__main__":

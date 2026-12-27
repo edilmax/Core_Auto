@@ -1424,8 +1424,12 @@ def _manca_per_pubblicare(paese: Any, cin: Any) -> Optional[str]:
     p = paese.strip().upper() if isinstance(paese, str) else ""
     if p in ("", "XX"):
         return "paese_obbligatorio"
-    if p in PAESI_ITALIA and not (isinstance(cin, str) and cin.strip()):
-        return "cin_obbligatorio_italia"
+    if p in PAESI_ITALIA:
+        if not (isinstance(cin, str) and cin.strip()):
+            return "cin_obbligatorio_italia"
+        from fase57_vetrina import FORMA_CIN
+        if not FORMA_CIN.fullmatch(cin.strip().upper()):    # salvato prima del 27/12
+            return "cin_non_valido"
     return None
 
 
@@ -1779,6 +1783,7 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
                     _txt = _jsv.dumps({"gen": _ui("rec_generale", lng),
                                        "grazie": _ui("rec_grazie", lng),
                                        "err": _ui("errore", lng),
+                                       "rip": _ui("v_js_riprova", lng),
                                        "tok": _diritto, "lng": lng}, ensure_ascii=True)
                     blocco_pass = blocco_pass + (
                         "<div id='recBox' style='margin-top:1rem;padding-top:1rem;"
@@ -1820,8 +1825,8 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
                         "{token:TXT.tok,voto:voti.gen,testo:document.getElementById('recTxt').value.trim(),"
                         "lingua:TXT.lng,categorie:cats})});"
                         "if(r.status===201||r.status===409){grazie();}"
-                        "else{m.style.color='#b00020';m.textContent=TXT.err;this.disabled=false;}"
-                        "}catch(_){m.style.color='#b00020';m.textContent=TXT.err;this.disabled=false;}};"
+                        "else{m.style.color='#b00020';m.textContent=r.status===503?TXT.rip:TXT.err;this.disabled=false;}"
+                        "}catch(_){m.style.color='#b00020';m.textContent=TXT.rip;this.disabled=false;}};"
                         "})();</script>")
     except Exception:
         logger.warning("blocco recensione voucher fallito (ISOLATO)", exc_info=True)
@@ -2090,7 +2095,8 @@ def pagina_recensione_html(sistema: Any, token: Any, lingua: Any = None) -> Opti
                            ("pulizia", "comfort", "posizione", "servizi", "host",
                             "qualita_prezzo")], ensure_ascii=True)
         txt = _jsv.dumps({"gen": _ui("rec_generale", lng), "grazie": _ui("rec_grazie", lng),
-                          "err": _ui("errore", lng), "tok": diritto, "lng": lng},
+                          "err": _ui("errore", lng), "rip": _ui("v_js_riprova", lng),
+                          "tok": diritto, "lng": lng},
                          ensure_ascii=True)
         corpo = (
             "<div id='recBox'><div id='recRows'></div>"
@@ -2127,8 +2133,8 @@ def pagina_recensione_html(sistema: Any, token: Any, lingua: Any = None) -> Opti
             "{token:TXT.tok,voto:voti.gen,testo:document.getElementById('recTxt').value.trim(),"
             "lingua:TXT.lng,categorie:cats})});"
             "if(r.status===201||r.status===409){grazie();}"
-            "else{m.style.color='#b00020';m.textContent=TXT.err;this.disabled=false;}"
-            "}catch(_){m.style.color='#b00020';m.textContent=TXT.err;this.disabled=false;}};"
+            "else{m.style.color='#b00020';m.textContent=r.status===503?TXT.rip:TXT.err;this.disabled=false;}"
+            "}catch(_){m.style.color='#b00020';m.textContent=TXT.rip;this.disabled=false;}};"
             "})();</script>")
     dom = _ui("rec_domanda", lng)
     nota = _ui("rec_solo_veri", lng)
@@ -7588,6 +7594,8 @@ class RouterHTTP:
         except Exception:
             logger.error("recensioni: eccezione ISOLATA", exc_info=True)
             return 503, {"errore": "service_unavailable"}
+        for voce in elenco:             # pubblica: il codice della prenotazione resta all'ospite
+            voce.pop("prenotazione_id", None)
         return 200, {"riepilogo": rie, "recensioni": elenco}
 
     def _invia_recensione(self, body):
@@ -7601,7 +7609,14 @@ class RouterHTTP:
         # verificate finte a costo zero, per gonfiare la propria vetrina o bombardare un rivale,
         # e manipolare il ranking 'consigliati'). Una recensione "verificata" richiede una
         # prenotazione PAGATA.
-        if not self._recensione_ammessa(dati.get("token")):
+        try:
+            ammessa = self._recensione_ammessa(dati.get("token"))
+        except Exception:
+            # 27/12: «non lo so» faceva entrare la recensione come verificata. L'ospite riprova.
+            logger.error("RECENSIONE RIMANDATA | codice: pagamento_illeggibile | messaggio: non so "
+                         "se la prenotazione e' stata pagata: niente scritto", exc_info=True)
+            return 503, {"errore": "service_unavailable"}
+        if not ammessa:
             return 402, {"ok": False, "motivo": "prenotazione_non_pagata", "verificata": False}
         e = self._sys.recensioni.invia(dati.get("token"), dati.get("voto"),
                                        dati.get("testo", ""), dati.get("lingua", "en"),
@@ -7613,43 +7628,43 @@ class RouterHTTP:
         """True se la prenotazione del diritto e' stata PAGATA (o non c'era pagamento atteso).
         Il diritto e' firmato al book (pre-pagamento): qui si blocca la recensione se l'hold non
         e' mai stato pagato. Se esiste un pendente per il riferimento, dev'essere 'pagato';
-        nessun pendente = conferma immediata senza pagamento -> consentita."""
+        nessun pendente = conferma immediata senza pagamento -> consentita. Un archivio che non
+        si legge SOLLEVA (27/12): decide chi chiama, e nel dubbio non si scrive."""
         pp = getattr(self._sys, "pagamenti_pendenti", None)
         firma = getattr(self._sys, "firma", None)
         if pp is None or firma is None:
             return True                     # nessun pagamento atteso (deploy senza pagamenti)
-        try:
-            d = firma.decodifica(token)
-            rif = d.get("prenotazione_id") if isinstance(d, dict) else None
-            if not (isinstance(rif, str) and rif):
-                return True                 # diritto illeggibile qui: lo respinge invia() a valle
-            rec = pp.info(rif)
-            if rec is not None:
-                return rec.get("stato") == "pagato"
-            # RECORD ASSENTE: o non c'era pagamento atteso (conferma immediata) o
-            # l'housekeeping l'ha PURGATO (26h). BUG PROVATO: dopo la purga la guardia
-            # falliva-aperta e una prenotazione CANCELLATA tornava recensibile
-            # "verificata" (stessa classe del bug credito #95). Segnale DUREVOLE che
-            # sopravvive alla purga: il flag `rilasciato` dei movimenti INVENTARIO —
-            # blocco rilasciato = cancellata/rimborsata/scaduta -> niente recensione.
-            inv = getattr(self._sys, "inventario", None)
-            allog = d.get("alloggio_id") if isinstance(d, dict) else None
-            if inv is None or not (isinstance(allog, str) and allog):
-                return True
-            trovato, attivo = False, False
-            for p in inv.elenco_prenotazioni(alloggio_id=allog, limit=500):
+        d = firma.decodifica(token)
+        rif = d.get("prenotazione_id") if isinstance(d, dict) else None
+        if not (isinstance(rif, str) and rif):
+            return True                     # diritto illeggibile qui: lo respinge invia() a valle
+        rec = pp.info(rif)
+        if rec is not None:
+            return rec.get("stato") == "pagato"
+        # RECORD ASSENTE: o non c'era pagamento atteso (conferma immediata) o
+        # l'housekeeping l'ha PURGATO (26h). BUG PROVATO: dopo la purga la guardia
+        # falliva-aperta e una prenotazione CANCELLATA tornava recensibile
+        # "verificata" (stessa classe del bug credito #95). Segnale DUREVOLE che
+        # sopravvive alla purga: il flag `rilasciato` dei movimenti INVENTARIO —
+        # blocco rilasciato = cancellata/rimborsata/scaduta -> niente recensione.
+        inv = getattr(self._sys, "inventario", None)
+        allog = d.get("alloggio_id")
+        if inv is None or not (isinstance(allog, str) and allog):
+            return True
+        trovato, attivo, da = False, False, 0
+        while True:                         # tutte le pagine: oltre la prima non la si trovava
+            righe = inv.elenco_prenotazioni(alloggio_id=allog, limit=500, offset=da)
+            for p in righe:
                 idem = str(p.get("idem_key") or "")
                 pref = idem[len("reblock:"):] if idem.startswith("reblock:") else idem[:24]
                 if pref == rif:
                     trovato = True
                     if not p.get("rimborsato"):
                         attivo = True       # basta UN blocco ancora vivo (es. re-block)
-            if trovato:
-                return attivo
-            return True                     # nessuna traccia: conferma senza pagamento
-        except Exception:
-            logger.warning("verifica pagamento recensione fallita (ISOLATA)", exc_info=True)
-            return True                     # errore di lookup: non bloccare (il token resta valido)
+            if len(righe) < 500:
+                break
+            da += 500
+        return attivo or not trovato        # nessuna traccia: conferma senza pagamento
 
     def _transazioni_bloccate(self):
         """True se il KILL-SWITCH GLOBALE d'emergenza e' attivo (fase191): congela i movimenti

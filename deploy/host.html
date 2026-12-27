@@ -1123,6 +1123,10 @@ document.getElementById('btnPubblica').onclick = async ()=>{
   const m = document.getElementById('msgPub');
   if(!document.getElementById('p_titolo').value.trim()){ m.className='msg err'; m.textContent=T('dev_titolo'); return; }
   if(document.getElementById('p_paese').value==='IT' && !document.getElementById('p_cin').value.trim()){ m.className='msg err'; m.textContent=T('dev_cin'); return; }
+  // la forma del CIN: la stessa di FORMA_CIN sul server (fase57), le tiene uguali test_cin_italia
+  // casa all'estero: il campo e' nascosto e il CIN non parte (esiste solo in Italia)
+  const cin = ['','IT'].includes(document.getElementById('p_paese').value) ? document.getElementById('p_cin').value.trim().toUpperCase() : '';
+  if(cin && !/^IT[0-9]{6}[A-Z][0-9][A-Z0-9]{1,8}$/.test(cin)){ m.className='msg err'; m.textContent=fraseErrore('cin_non_valido'); return; }
   // casella del prezzo VUOTA: toCents() la trasforma in zero e l'annuncio partirebbe in
   // regalo, senza che nessuno lo dica. Si rifiuta qui (misurato il 2026-09-15).
   if(!document.getElementById('p_prezzo').value.trim()){ m.className='msg err'; m.textContent=T('dev_prezzo'); return; }
@@ -1143,7 +1147,7 @@ document.getElementById('btnPubblica').onclick = async ()=>{
     chiave_invio: editing ? undefined : CHIAVE_INVIO,
     titolo:document.getElementById('p_titolo').value, citta:document.getElementById('p_citta').value,
     paese:document.getElementById('p_paese').value,
-    cin:document.getElementById('p_cin').value.trim().toUpperCase(),
+    cin,
     descrizione:document.getElementById('p_descr').value.trim(),
     indirizzo:document.getElementById('p_indirizzo').value.trim(),
     lat_micro:parseInt(document.getElementById('p_lat').value)||undefined,
