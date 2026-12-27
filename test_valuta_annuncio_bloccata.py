@@ -24,10 +24,12 @@ COSA SI PRETENDE
 
 import json
 import shutil
+import sqlite3
 import tempfile
 import unittest
 
 import fase85_pagamenti_stripe as _stripe
+from fase57_vetrina import SLUG_MAX
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
@@ -100,12 +102,12 @@ class TestValutaAnnuncioBloccata(unittest.TestCase):
         d = self.sys.catalogo.dettaglio("zen")
         return d.get("valuta") if isinstance(d, dict) else None
 
-    def _prenota(self):
+    def _prenota(self, slug="zen"):
         self.g("POST", "/api/host/disponibilita_range",
-               {"alloggio_id": "zen", "da": "2026-08-01", "a": "2026-12-31",
+               {"alloggio_id": slug, "da": "2026-08-01", "a": "2026-12-31",
                 "unita_totali": 1, "prezzo_netto_cents": 18000}, {"X-Host-Token": self.tok})
         st, q = self.g("POST", "/api/concierge/quote",
-                       {"alloggio_id": "zen", "check_in": "2026-09-05",
+                       {"alloggio_id": slug, "check_in": "2026-09-05",
                         "check_out": "2026-09-08", "party": 2})
         self.assertEqual(st, 200, q)
         st, b = self.g("POST", "/api/concierge/book",
@@ -147,6 +149,100 @@ class TestValutaAnnuncioBloccata(unittest.TestCase):
         st, c = self._pubblica(valuta="JPY", prezzo_notte_cents=20000)
         self.assertIn(st, (200, 201),
                       "ripubblicare con la stessa valuta viene rifiutato: %s" % c)
+
+    # ── 391 e 392 (27/12, «autorizzato»): l'annuncio che il pubblico non vede ─────────
+    def _metti(self, stato, slug="zen"):
+        st, c = self.g("POST", "/api/host/stato", {"slug": slug, "stato": stato},
+                       {"X-Host-Token": self.tok})
+        self.assertEqual((200, {"stato": stato}), (st, c))
+
+    def _riga(self, slug="zen"):
+        """Moneta, stato e prezzo scritti nel catalogo: `dettaglio` un sospeso non lo vede."""
+        d = self.sys.catalogo.dettaglio_owner(slug)
+        return d and (d["valuta"], d["stato"], d["prezzo_base_cents"])
+
+    def test_391_sospeso_o_in_bozza_con_prenotazioni_la_valuta_e_BLOCCATA(self):
+        self._pubblica(valuta="JPY")
+        self._prenota()
+        for stato in ("sospeso", "bozza"):
+            with self.subTest(stato=stato):
+                self._metti(stato)
+                st, c = self._pubblica(valuta="USD", prezzo_notte_cents=19000)
+                self.assertEqual((409, "valuta_bloccata", ("JPY", stato, 18000)),
+                                 (st, c.get("errore"), self._riga()))
+
+    def test_391_392_l_indirizzo_scritto_sporco_e_lo_STESSO_annuncio(self):
+        """`valida_scheda` ripulisce l'indirizzo («zen'» diventa «zen»): le protezioni devono
+        guardare l'annuncio che verra' salvato, non quello che non esiste. Misurato il 27/12:
+        da sospeso e con una prenotazione in yen passava in dollari e tornava ONLINE."""
+        self._pubblica(valuta="JPY")
+        self._prenota()
+        self._metti("sospeso")
+        for sporco in ("zen ", " zen", "zen'"):
+            with self.subTest(indirizzo=sporco):
+                st, c = self._pubblica(slug=sporco, valuta="USD", prezzo_notte_cents=19000)
+                self.assertEqual((409, "valuta_bloccata", ("JPY", "sospeso", 18000)),
+                                 (st, c.get("errore"), self._riga()))
+        st, c = self._pubblica(slug="zen'", prezzo_notte_cents=19000)
+        self.assertEqual((201, "zen", ("JPY", "sospeso", 19000)),
+                         (st, c.get("slug"), self._riga()), c)
+        st, c = self._pubblica(slug="'!'")
+        self.assertEqual((422, {"errore": "scheda_non_valida", "dettaglio": "slug_non_valido"}),
+                         (st, c))
+
+    def test_391_392_l_indirizzo_TAGLIATO_sul_trattino_e_lo_STESSO_annuncio(self):
+        """Il server pulisce l'indirizzo per i controlli e `valida_scheda` lo ripulisce per
+        salvare: tagliato alla lunghezza massima proprio su un trattino, la seconda pulizia dava
+        un altro indirizzo. Misurato il 27/12: controllato un annuncio che non c'e', cambiato
+        moneta e rimesso ONLINE quello vero, sospeso e con una prenotazione."""
+        casa = "a" * (SLUG_MAX - 1)
+        self._pubblica(slug=casa, valuta="JPY")
+        self._prenota(casa)
+        self._metti("sospeso", casa)
+        st, c = self._pubblica(slug=casa + "-bbb", valuta="USD", prezzo_notte_cents=19000)
+        self.assertEqual((409, "valuta_bloccata", ("JPY", "sospeso", 18000)),
+                         (st, c.get("errore"), self._riga(casa)))
+        st, c = self._pubblica(slug=casa + "-bbb", prezzo_notte_cents=19000)
+        self.assertEqual((201, casa, ("JPY", "sospeso", 19000)),
+                         (st, c.get("slug"), self._riga(casa)), c)
+
+    def test_391_sospeso_senza_mandare_la_valuta_tiene_la_sua(self):
+        self._pubblica(valuta="JPY")
+        self._metti("sospeso")
+        st, c = self._pubblica(prezzo_notte_cents=19000)
+        self.assertEqual((201, ("JPY", "sospeso", 19000)), (st, self._riga()), c)
+
+    def test_391_sospeso_SENZA_prenotazioni_la_valuta_si_cambia(self):
+        self._pubblica(valuta="JPY")
+        self._metti("sospeso")
+        st, c = self._pubblica(valuta="USD")
+        self.assertEqual((201, ("USD", "sospeso", 18000)), (st, self._riga()), c)
+
+    def test_391_392_se_l_annuncio_non_si_legge_si_riprova_e_non_si_salva_niente(self):
+        """Cade UNA lettura sola, poi il catalogo torna sano. Prima il salvataggio andava avanti:
+        moneta di serie (euro) e stato di serie (pubblicato) su un annuncio in yen e sospeso."""
+        self._pubblica(valuta="JPY")
+        self._metti("sospeso")
+        vera = self.sys.catalogo.dettaglio_owner
+        for slug, quale, altro in (("zen", 1, {}), ("zen", 1, {"valuta": "JPY"}),
+                                   ("zen", 2, {}), ("zen", 2, {"valuta": "JPY"}),
+                                   ("casa-nuova", 1, {}), ("casa-nuova", 2, {})):
+            with self.subTest(slug=slug, cade_la_lettura=quale, altro=altro):
+                prima, letture = self._riga(slug), []
+
+                def cade_una_volta(s, quale=quale, letture=letture):
+                    letture.append(s)
+                    if len(letture) == quale:
+                        raise sqlite3.OperationalError("database is locked")
+                    return vera(s)
+                with self.assertLogs("core_auto", "ERROR") as registro:
+                    with mock.patch.object(self.sys.catalogo, "dettaglio_owner", cade_una_volta):
+                        st, c = self._pubblica(slug=slug, prezzo_notte_cents=19000, **altro)
+                    self.assertEqual((503, {"errore": "service_unavailable"}, prima),
+                                     (st, c, self._riga(slug)))
+                self.assertIn("codice: annuncio_illeggibile", "\n".join(registro.output))
+        st, c = self._pubblica(prezzo_notte_cents=19000)
+        self.assertEqual((201, ("JPY", "sospeso", 19000)), (st, self._riga()), c)
 
 
 if __name__ == "__main__":

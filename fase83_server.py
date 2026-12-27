@@ -15104,20 +15104,27 @@ class RouterHTTP:
             logger.warning("controllo prenotazioni alloggio fallito (ISOLATO)", exc_info=True)
             return True
 
-    def _blinda_valuta(self, dati):
+    def _annuncio_salvato(self, slug):
+        """L'annuncio com'e' ADESSO nel catalogo, in qualsiasi stato (`dettaglio` un sospeso o una
+        bozza non li vede: voce 391), o None se e' nuovo. Se il catalogo non risponde non si salva
+        niente e si dice «riprova»: preso per nuovo, il salvataggio rimetteva moneta e stato di
+        serie, e un annuncio sospeso tornava online (voce 392)."""
+        try:
+            return self._sys.catalogo.dettaglio_owner(slug)
+        except Exception as errore:
+            logger.error("PUBBLICA | codice: annuncio_illeggibile | slug: %s | messaggio: catalogo "
+                         "muto, non salvo niente, rispondo 503, l'host riprova",
+                         str(slug).replace("\r", " ").replace("\n", " "), exc_info=True)
+            raise _ProprietarioNonVerificabile(
+                (503, {"errore": "service_unavailable"})) from errore
+
+    def _blinda_valuta(self, dati, esistente):
         """Protegge la valuta di un annuncio ESISTENTE. Ritorna (errore|None, dati).
 
         · campo valuta OMESSO su un annuncio che esiste -> si tiene la SUA valuta (mai il
           reset silenzioso a EUR);
         · cambio di valuta chiesto quando esistono gia' prenotazioni -> 409 rifiutato.
         Su un annuncio nuovo non fa nulla (la valuta nuova e' libera)."""
-        slug = dati.get("slug")
-        if not (isinstance(slug, str) and slug):
-            return None, dati
-        try:
-            esistente = self._sys.catalogo.dettaglio(slug)
-        except Exception:
-            esistente = None
         if not (isinstance(esistente, dict) and esistente.get("valuta")):
             return None, dati                      # annuncio nuovo: valuta libera
         attuale = str(esistente["valuta"]).strip().upper()
@@ -15126,14 +15133,14 @@ class RouterHTTP:
             dati = dict(dati)
             dati["valuta"] = attuale               # OMESSA -> tieni la sua, non EUR
             return None, dati
-        if chiesta.strip().upper() != attuale and self._alloggio_ha_prenotazioni(slug):
+        if chiesta.strip().upper() != attuale and self._alloggio_ha_prenotazioni(dati["slug"]):
             return (409, {"errore": "valuta_bloccata", "attuale": attuale,
                           "messaggio": "La valuta non si puo' cambiare: esistono gia' "
                                        "prenotazioni in %s, e i loro voucher e contratti "
                                        "sono in quella moneta." % attuale}), dati
         return None, dati
 
-    def _blinda_stato(self, dati):
+    def _blinda_stato(self, dati, esistente):
         """Protegge lo STATO (bozza/sospeso/pubblicato) di un annuncio ESISTENTE quando il
         corpo NON lo dichiara: si tiene il SUO, mai il default "pubblicato".
 
@@ -15146,18 +15153,9 @@ class RouterHTTP:
         vetrina. Stessa classe (e stessa forma) del reset silenzioso della valuta.
         Cambiare stato resta possibile, ma solo DICHIARANDOLO (/api/host/stato, oppure
         `stato` esplicito nel corpo). Su un annuncio nuovo non fa nulla."""
-        slug = dati.get("slug")
-        if not (isinstance(slug, str) and slug):
-            return dati
         chiesto = dati.get("stato")
         if isinstance(chiesto, str) and chiesto.strip():
             return dati                            # stato dichiarato: comanda il chiamante
-        try:
-            # dettaglio_owner (non `dettaglio`): vede l'annuncio in QUALSIASI stato — un
-            # sospeso/bozza dal dettaglio pubblico non si vedrebbe affatto.
-            esistente = self._sys.catalogo.dettaglio_owner(slug)
-        except Exception:
-            esistente = None
         attuale = esistente.get("stato") if isinstance(esistente, dict) else None
         if isinstance(attuale, str) and attuale.strip():
             dati = dict(dati)
@@ -15210,7 +15208,12 @@ class RouterHTTP:
         # SICUREZZA: la pubblicazione è un UPSERT per slug che RIASSEGNA host_id. In modalità
         # self-service (token) impedisci di pubblicare su uno slug ALTRUI (furto di annuncio).
         # slug nuovo/auto -> proprietario None -> consentito; slug proprio -> aggiorna.
-        if not self._verifica_proprieta(headers, dati.get("slug")):
+        from fase57_vetrina import Immagine, SchedaAlloggio, _norm_slug, valida_scheda
+        # L'INDIRIZZO COME SI SALVA (27/12, voci 391 e 392): `valida_scheda` lo ripulisce, ma i
+        # controlli qui sotto guardavano quello grezzo -- con uno spazio in fondo l'annuncio
+        # sembrava nuovo, e cambiava moneta e tornava online.
+        dati = dict(dati, slug=_norm_slug(dati.get("slug")))
+        if not self._verifica_proprieta(headers, dati["slug"]):
             return 403, {"errore": "non_tuo"}
         dati = self._geocodifica_se_serve(dati)   # coordinate dalla città (per la mappa)
         # VALUTA: su un annuncio GIA' ESISTENTE non si azzera e non si cambia alla leggera.
@@ -15220,14 +15223,14 @@ class RouterHTTP:
         #   2) cambiare la valuta quando esistono gia' delle prenotazioni renderebbe
         #      l'annuncio (JPY) diverso dal voucher/contratto/registro di quelle
         #      prenotazioni (EUR): lo stesso soggiorno raccontato in due monete.
-        errore_valuta, dati = self._blinda_valuta(dati)
+        esistente = self._annuncio_salvato(dati["slug"])
+        errore_valuta, dati = self._blinda_valuta(dati, esistente)
         if errore_valuta is not None:
             return errore_valuta
         # STATO: campo OMESSO su un annuncio ESISTENTE -> si tiene il SUO (mai il default
         # "pubblicato"): un salvataggio di routine non ri-mette MAI in vetrina cio' che
         # l'host aveva sospeso. Vedi _blinda_stato.
-        dati = self._blinda_stato(dati)
-        from fase57_vetrina import Immagine, SchedaAlloggio, valida_scheda
+        dati = self._blinda_stato(dati, esistente)
         ok, codice, scheda = valida_scheda(dati)
         if not ok:
             return 422, {"errore": "scheda_non_valida", "dettaglio": codice}
@@ -15266,7 +15269,7 @@ class RouterHTTP:
             # indirizzo, e questo salvataggio glielo prendeva (code-review 19/11)
             if not self._verifica_proprieta(headers, scheda.slug):
                 return 403, {"errore": "non_tuo"}
-            prima = self._sys.catalogo.dettaglio_owner(scheda.slug)
+            prima = self._annuncio_salvato(scheda.slug)
             # punto (2) del 20/11: un annuncio NUOVO oltre il tetto dell'host non nasce; un
             # annuncio gia' suo si aggiorna sempre. Sotto la stessa serratura del salvataggio:
             # due invii insieme non passano il tetto in due
@@ -15823,7 +15826,9 @@ class RouterHTTP:
         import re as _re, unicodedata as _ud, secrets as _s
         base = str(titolo or citta or "casa")
         base = _ud.normalize("NFKD", base).encode("ascii", "ignore").decode()
-        base = _re.sub(r"[^a-zA-Z0-9]+", "-", base).strip("-").lower()[:40] or "casa"
+        # il trattino si toglie anche DOPO il taglio, come `_norm_slug` quando salva: se no si
+        # cercava libero un indirizzo e si salvava sopra un altro, con la sua casa (voce 399)
+        base = _re.sub(r"[^a-zA-Z0-9]+", "-", base).strip("-").lower()[:40].rstrip("-") or "casa"
         cat = getattr(self._sys, "catalogo", None)
         candidati = [base] + ["%s-%d" % (base, i) for i in range(2, 80)]
         # punto (4) del 20/11: gli indirizzi liberi si cercano FUORI dalla serratura comune degli

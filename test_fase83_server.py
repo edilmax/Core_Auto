@@ -15931,6 +15931,48 @@ class TestUnSalvataggioLentoNonFaDoppioni(unittest.TestCase):
         self.assertEqual(("casa-importata", "casa-importata"), (primo, secondo))
         self.assertEqual({}, fase83_server._SLUG_PRENOTATI)
 
+    # --- voce 399 (27/12, «autorizzato»): il titolo tagliato proprio su uno spazio ----------
+
+    def test_399_due_case_col_titolo_che_comincia_uguale_restano_due(self):
+        """L'indirizzo tagliato finiva col trattino: «libero» quello, si salvava senza, sopra la
+        casa che c'era gia'. Misurato il 27/12: 201 tutte e due le volte e una casa sola, la
+        seconda, con la prenotazione della prima; un altro host prendeva 403 a ogni tentativo."""
+        altro = self._registra("altro@doppioni.it")
+        for uguali in (38, 39, 40):
+            with self.subTest(lettere_uguali=uguali):
+                nate = []
+                for n, (fine, tk) in enumerate(((" primo", self.tk), (" secondo", self.tk),
+                                                (" terzo", altro))):
+                    titolo = "a" * uguali + fine
+                    s, c = self._nuovo(None, titolo=titolo, prezzo=10000 + n, tk=tk)
+                    self.assertEqual(201, s, c)
+                    nate.append((c["slug"], titolo, 10000 + n))
+                    # a ogni nascita si riguardano TUTTE: la nuova non deve toccare le altre
+                    viste = [self.sis.catalogo.dettaglio_owner(slug) for slug, _, _ in nate]
+                    self.assertEqual(nate, [(d["slug"], d["titolo"], d["prezzo_base_cents"])
+                                            for d in viste])
+
+    def test_399_la_casa_importata_e_completata_resta_una(self):
+        titolo = "a" * 39 + " importata"
+        s, c = self.g("POST", "/api/host/importa",
+                      {"sorgente": "booking", "dati": {
+                          "property_name": titolo, "city": "Livigno", "base_rate": "120.00",
+                          "currency": "EUR", "max_occupancy": 4}}, self.tk)
+        self.assertEqual((200, 1), (s, c.get("importati")), c)
+        nata = c["risultati"][0]["slug"]
+        s, c = self._nuovo(None, titolo=titolo, slug=nata, prezzo=15000)
+        self.assertEqual((201, nata, [nata]), (s, c.get("slug"), self._annunci()), c)
+
+    def test_399_l_indirizzo_scelto_e_quello_che_si_salva(self):
+        # chi sceglie l'indirizzo e chi lo salva puliscono ognuno per conto suo: a qualunque
+        # lunghezza del titolo, e con qualunque segno sul taglio, devono dire lo stesso
+        from fase57_vetrina import _norm_slug
+        for lettere in range(0, 46):
+            for segno in (" ", " - ", "\u00e8", "'", "\u4e2d"):
+                with self.subTest(lettere=lettere, segno=segno):
+                    slug = self.r._slug_unico("b" * lettere + segno + "c" * 45, "Livigno")
+                    self.assertEqual(slug, _norm_slug(slug))
+
     # --- revisioni 20/11: il secondo salvataggio veloce dello STESSO host -------------------
 
     def _motore_trattenuto(self):

@@ -205,7 +205,9 @@ def _norm_slug(v: Any) -> Optional[str]:
     if s is None:
         return None
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
-    s = re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-")[:SLUG_MAX]
+    # il trattino si toglie anche DOPO il taglio: se no, ripulito, l'indirizzo cambiava ancora, e
+    # chi controlla e chi salva guardavano due annunci diversi (voci 391 e 392, 27/12)
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-")[:SLUG_MAX].rstrip("-")
     return s or None
 
 
