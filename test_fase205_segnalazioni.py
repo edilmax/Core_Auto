@@ -410,6 +410,17 @@ class TestRotte(unittest.TestCase):
         self.assertEqual(("aperta", "pubblicato", []),
                          (self.sis.segnalazioni.una(ident)["stato"], self.stato(), self.posta))
 
+    def test_nel_registro_la_decisione_resta_una_riga_sola(self):
+        """CodeQL 246 (27/12). Oggi un esito fuori da ESITI si ferma prima; qui l'elenco si allarga a
+        mano (D19): la riga che il Guardiano legge non dipende da quel controllo."""
+        falso = "respinta\nADMIN_ACTION | OGGETTO: finta"
+        muta = self.segnala(tipo="minori", nome="", email="")[1]["id"]
+        with mock.patch.object(f205, "ESITI", f205.ESITI + (falso,)), \
+                self.assertLogs("core_auto.server", "WARNING") as reg:
+            self.assertEqual(200, self.decidi(muta, falso)[0])
+        riga, = [m for m in reg.output if "Segnalazione->" in m]
+        self.assertNotIn("\n", riga)
+
     def test_ci_entra_solo_chi_puo_sospendere(self):
         ident = self.segnala()[1]["id"]
         for h, atteso in (({"X-Admin-Key": "no"}, 401), (self.host, 401)):

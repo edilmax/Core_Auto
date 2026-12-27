@@ -11683,7 +11683,7 @@ class RouterHTTP:
         except Exception:
             return self._segnalazioni_ko("decisione")
         logger.warning("ADMIN_ACTION | OGGETTO: %s | AZIONE: Segnalazione->%s%s | IP: %s",
-                       _rif_per_registro(ident), esito,
+                       _rif_per_registro(ident), _rif_per_registro(esito),
                        " e sospeso " + _rif_per_registro(slug) if slug else "",
                        self._client_ip(headers))
         prov = getattr(self._sys, "email_provider", None)
