@@ -1155,12 +1155,10 @@ class ChannelManager:
         un crash fra il blocco-inventario e la registrazione della prenotazione: la notte resta
         occupata per sempre, perche' non c'e' NESSUN pendente da far scadere -> lo sweeper degli
         hold scaduti non la vede. `idem_validi`: gli idem_key che HANNO un pendente (legittimi).
-        La grazia evita di toccare un blocco la cui prenotazione si sta registrando in questo istante."""
+        La grazia evita di toccare un blocco la cui prenotazione si sta registrando in questo istante.
+        Un elenco che non si scorre solleva (voce 345): vuoto vorrebbe dire «sono tutte orfane»."""
         import time as _t
-        try:
-            validi = set(idem_validi or ())
-        except Exception:
-            validi = set()
+        validi = set(idem_validi)
         base = ora_ts if isinstance(ora_ts, int) and not isinstance(ora_ts, bool) else int(_t.time())
         soglia = datetime.datetime.fromtimestamp(
             base - max(0, int(grazia_sec))).isoformat(timespec="seconds")

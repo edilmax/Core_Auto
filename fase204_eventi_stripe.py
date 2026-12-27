@@ -245,6 +245,25 @@ class ArchivioEventiStripe:
         finally:
             con.close()
 
+    def contestazioni_da_gestire(self) -> List[str]:
+        """I corpi GREZZI degli avvisi `charge.dispute.created` ricevuti e NON ancora gestiti,
+        tutti. Voce 351 (26/12): se l'archivio dei bonifici non si legge mentre la banca
+        contesta, il webhook risponde 503 e Stripe ritenta; ma fra i due il giro orario paga
+        l'host coi soldi che la banca ci ha tolto. Chi paga guarda qui prima.
+        Non conta un avviso il cui fatto e' gia' stato gestito da un altro avviso (stesso
+        oggetto): resterebbe «da gestire» finche' non lo riconsegnano, e fermerebbe per niente.
+        ⛔ Un guasto dell'archivio SOLLEVA: chi chiama non muove soldi."""
+        con = self._apri()
+        try:
+            righe = con.execute(
+                "SELECT corpo_json FROM eventi_stripe a WHERE a.tipo='charge.dispute.created' "
+                "AND a.stato<>'elaborato' AND NOT EXISTS (SELECT 1 FROM eventi_stripe b "
+                "WHERE b.tipo=a.tipo AND b.oggetto_id=a.oggetto_id AND a.oggetto_id<>'' "
+                "AND b.stato='elaborato') ORDER BY a.ricevuto_ts, a.evt_id").fetchall()
+            return [str(r[0] or "") for r in righe]
+        finally:
+            con.close()
+
     def corpo(self, evt_id: Any) -> str:
         """Il corpo GREZZO salvato all'ingresso (o "": riga assente). E' un corpo GIA'
         VERIFICATO (la firma lo giudica prima del salvataggio): lo sweeper lo ridelivera'

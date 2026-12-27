@@ -241,6 +241,9 @@ class Messaggistica:
             con.close()
 
     def thread(self, prenotazione_id: str, richiedente: str) -> List[Dict[str, Any]]:
+        """La chat di una prenotazione; [] SOLO se e' vuota o chi chiede e' un estraneo.
+        Voce 351 (26/12): una chat che non si legge SOLLEVA. Dava [], cioe' «nessuno ha
+        scritto»: l'host veniva pagato mentre litigavano, e l'arbitro decideva senza prove."""
         if not (prenotazione_id and richiedente):
             return []
         con = self._apri()
@@ -256,8 +259,8 @@ class Messaggistica:
                 out.append({"mittente": m, "testo": t, "ts": ts})
             return out
         except Exception:
-            logger.warning("thread fallita (ISOLATA)", exc_info=True)
-            return []
+            logger.warning("thread: chat illeggibile (lo decide chi chiama)", exc_info=True)
+            raise
         finally:
             con.close()
 

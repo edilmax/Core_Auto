@@ -1466,8 +1466,10 @@ class TestLaCancellazioneDellOspiteAiMargini(_ConLeSpie):
         self.assertEqual(self.stato(rif), "pagato", "PREMESSA: pagata")
         return rif, vt, tot
 
-    def test_se_l_archivio_non_risponde_il_rimborso_dovuto_si_scrive_lo_stesso(self):
-        """«In dubbio vale il voucher» (pagato_davvero resta vero): il rimborso dovuto nasce."""
+    def test_se_l_archivio_non_risponde_non_si_tocca_niente_e_il_clic_dopo_rende_i_soldi(self):
+        """Voci 346 e 351 (26/12). Prima «in dubbio valeva il voucher»: si cancellava come pagata
+        saltando i freni, e chi non aveva pagato riceveva un rimborso. Ora 503, date e soldi come
+        prima, e il clic dopo cancella: il rimborso dovuto nasce lo stesso."""
         rif, vt, tot = self._pagata_col_voucher("2027-04-10", "2027-04-12", "cs_arch", "pi_arch")
         pp, vera, prima = self.sis.pagamenti_pendenti, self.sis.pagamenti_pendenti.info, []
 
@@ -1476,9 +1478,14 @@ class TestLaCancellazioneDellOspiteAiMargini(_ConLeSpie):
                 prima.append(r)
                 raise RuntimeError("archivio non risponde")
             return vera(r)
+        chiave = vera(rif)["idem_key"]
         pp.info = info
-        self.cancella(vt)
+        s, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": vt})
         self.assertEqual(prima, [rif], "PREMESSA: la prima lettura e' fallita")
+        self.assertEqual((503, "pagato", "occupato", []),
+                         (s, self.stato(rif), self.sis.inventario.stato_blocco(chiave),
+                          self.movimenti(rif, "rimborso")), "%r" % (c,))
+        self.cancella(vt)
         self.assertEqual([m["importo_cents"] for m in self.movimenti(rif, "rimborso")], [tot],
                          "RIMBORSO DOVUTO SPARITO: soldi incassati, cancellazione nelle 48 ore, e "
                          "nessuna riga che dica che vanno restituiti")

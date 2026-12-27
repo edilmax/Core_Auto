@@ -55,6 +55,22 @@ class TestModulo(unittest.TestCase):
         self.assertEqual(self.p.scaduti(), [])                  # pagato -> non piu' scaduto
         self.assertTrue(self.p.rimuovi("R1"))
 
+    def test_stati_di_legge_tutti_i_record_degli_alloggi_chiesti_e_salta_i_nomi_rotti(self):
+        """Voci 344 e 348: da qui il guadagno dell'host sa quali prenotazioni sono pagate. Un nome
+        che non e' una stringa piena si salta: passato al database, ferma tutto il conto."""
+        for rif, casa in (("R1", "casa"), ("R2", "casa"), ("R3", "mare"), ("R4", "altra")):
+            self.assertTrue(self.p.registra(rif, alloggio_id=casa, check_in="2027-01-10",
+                                            check_out="2027-01-12", idem_key="k" + rif,
+                                            scadenza_ts=2000))
+        self.assertIsNotNone(self.p.conferma("R2"))
+        atteso = {"R1": {"stato": "in_attesa", "idem_key": "kR1"},
+                  "R2": {"stato": "pagato", "idem_key": "kR2"},
+                  "R3": {"stato": "in_attesa", "idem_key": "kR3"}}
+        self.assertEqual(atteso, self.p.stati_di(["casa", "mare"]))
+        self.assertEqual(atteso, self.p.stati_di([["altra"], "casa", {"a": 1}, "", None, "mare"]))
+        for niente in (None, [], [""]):
+            self.assertEqual({}, self.p.stati_di(niente))
+
 
 class TestUnaConfermaContesaNonSembraRiuscita(unittest.TestCase):
     """19/11 sera, sharp-edges (Trail of Bits) M1: se la scrittura «pagato» perdeva la gara 8
@@ -124,6 +140,27 @@ class TestUnTitoloNonNascondeUnBloccoDaIncassare(unittest.TestCase):
         self.p.segna_blocco("R-t3", blocco_pi="pi_3")
         self.p.segna_blocco("R-t3", blocco_incassato_ts=1500)
         self.assertEqual([], self.p.blocchi_aperti())
+
+    def test_351_da_finire_solo_le_pagate_con_la_decisione_scritta(self):
+        """Voce 351 (26/12): il giro orario finisce le cancellazioni rimaste a meta'. Le trova dalla
+        decisione scritta; un titolo con quella parola non e' una decisione. Le piu' vecchie prima."""
+        ora = [1000]
+        p = crea_pagamenti_pendenti(":memory:", orologio=lambda: ora[0])
+        p.inizializza_schema()
+        for rif, titolo in (("R-b", "Casa"), ("R-a", "Casa"), ("R-chiusa", "Casa"),
+                            ("R-attesa", "Casa"), ("R-titolo", '"cancellazione_decisa": 1')):
+            ora[0] += 10
+            p.registra(rif, alloggio_id="casa", check_in="2027-01-10", check_out="2027-01-12",
+                       idem_key="k-" + rif, scadenza_ts=9000,
+                       corpo_json=json.dumps({"titolo": titolo}))
+            if rif != "R-attesa":
+                self.assertTrue(p.conferma(rif), "PREMESSA: pagata")
+            if rif != "R-titolo":
+                self.assertTrue(p.segna_blocco(
+                    rif, cancellazione_decisa={"giorni": 0, "ripensamento": False}), "PREMESSA")
+        self.assertTrue(p.marca_da_rimborsare("R-chiusa"), "PREMESSA: gia' finita")
+        self.assertEqual(["R-b", "R-a"], [r["riferimento"] for r in p.cancellazioni_da_finire()])
+        self.assertEqual(["R-b"], [r["riferimento"] for r in p.cancellazioni_da_finire(limit=1)])
 
 
 class TestUnBloccoNuovoNonEreditaIlVecchio(unittest.TestCase):

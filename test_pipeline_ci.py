@@ -20169,12 +20169,19 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
                          "i pezzi devono essere '0'..'N-1', fra apici")
         passi = giudice.get("steps") or []
         comandi = "\n".join(str(p.get("run", "")) for p in passi)
-        m = re.search(r"python collaudi/mutazione_prodotto\.py --diff HEAD\^1 --tetto \d+ "
+        self.assertEqual(1, comandi.count("mutazione_prodotto.py"),
+                         "due comandi del Giudice nello stesso job: qui sotto se ne guarda uno")
+        m = re.search(r"python collaudi/mutazione_prodotto\.py --diff HEAD\^1 --tetto (\d+) "
                       r"--pezzo \$\{\{ *matrix\.pezzo *\}\} --di (\d+)", comandi)
         self.assertTrue(m, "il Giudice non riceve il suo pezzo: %s" % comandi)
-        self.assertEqual(len(numeri), int(m.group(1)),
+        self.assertEqual(len(numeri), int(m.group(2)),
                          "la matrice ha %d pezzi ma il comando ne dichiara %s: una parte dei "
-                         "guasti non la proverebbe nessuno" % (len(numeri), m.group(1)))
+                         "guasti non la proverebbe nessuno" % (len(numeri), m.group(2)))
+        # 7 o 8 punti a pezzo: fino a 43 minuti (PR #444). Alzare il tetto senza aggiungere pezzi
+        # riporta al giro annullato per tempo, senza un verdetto.
+        self.assertLessEqual(-(-int(m.group(1)) // len(numeri)), 9,
+                             "tetto %s su %d pezzi: troppi guasti per macchina"
+                             % (m.group(1), len(numeri)))
         for p in passi:
             if "mutazione_prodotto.py" in str(p.get("run", "")):
                 self.assertFalse({"if", "continue-on-error"} & set(p),
@@ -20254,6 +20261,32 @@ class TestLaMisuraSegueIlCodice(unittest.TestCase):
                          "coi pezzi il tetto conta un'altra cosa: %s"
                          % [r["oltre_il_tetto"] for _, r in fuori])
         self.assertEqual(tetto, sum(len(e) for e, _ in fuori))
+
+    def test_UN_TETTO_ALZATO_VALE_SOLO_PER_LA_PR_CHE_NE_HA_BISOGNO(self):
+        """26/12/2026: le riparazioni delle letture fallite fanno 163 punti e il tetto della CI e'
+        salito. Un tetto alzato che nessuno riabbassa lascia passare la prossima PR enorme senza
+        che nessuno si chieda se dividerla; una voce scritta non scade, e una data farebbe una
+        prova che diventa rossa da sola. Lo decide il diff: alla PR dopo, che ha meno punti, il
+        tetto alzato e' ROSSO finche' non torna quello di serie."""
+        import importlib
+        giudice = importlib.import_module("collaudi.mutazione_prodotto")
+        self.assertEqual(80, giudice.TETTO_DI_SERIE)
+        for tetto, punti in ((40, 3), (80, 0), (80, 80), (80, 163), (170, 161), (170, 163),
+                             (170, 170), (170, 200)):
+            with self.subTest(tetto=tetto, punti=punti):
+                self.assertIsNone(giudice.tetto_di_troppo(tetto, punti))
+        for tetto, punti in ((81, 80), (170, 0), (170, 12), (170, 80), (170, 160), (500, 163)):
+            with self.subTest(tetto=tetto, punti=punti):
+                self.assertIn(str(tetto), giudice.tetto_di_troppo(tetto, punti) or "")
+        # collegato: ogni pezzo conta i punti della PR intera, e il verdetto diventa rosso
+        punti = len(self._giro_a_pezzi_finto(giudice, 10 ** 6)[0])
+        for pezzo in ((0, 1), (0, 7), (6, 7)):
+            for tetto, troppo in ((max(punti, 80), False), (max(punti, 80) + 50, True)):
+                with self.subTest(pezzo=pezzo, tetto=tetto):
+                    _, rinunce = self._giro_a_pezzi_finto(giudice, tetto, pezzo)
+                    ucciso = {"file": "fase_x.py", "riga": 1, "verdetto": "ucciso", "danno": "x"}
+                    uscita, motivi = giudice.verdetto_modulo([ucciso], rinunce)
+                    self.assertEqual((1, 1) if troppo else (0, 0), (uscita, len(motivi)), motivi)
 
     def test_UN_PEZZO_NON_DICE_CHE_TUTTA_LA_PR_E_SORVEGLIATA(self):
         """Il registro di un pezzo verde finiva con «Ogni riga cambiata e' sorvegliata», avendone

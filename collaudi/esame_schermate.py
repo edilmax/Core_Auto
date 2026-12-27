@@ -127,8 +127,11 @@ def giro(falsifica="", aggiorna=False):
         os.remove(percorso)
     # il contenitore ha un nome: allo scadere del tetto si ferma lui, non solo il client di docker
     nome = "esame-schermate-%s-%d" % (falsifica or "giro", os.getpid())
+    # la scheda dell'admin chiede a Stripe: con la rete vera l'esame usciva verde o rosso secondo la
+    # linea (26/12). Qui quel nome porta al contenitore stesso: rifiuto immediato, uguale a ogni giro
     cmd = docker_cmd() + ["run", "--rm", "--name", nome, "--ipc=host",
-                          "-v", "%s:/w" % cartella_per_docker(RADICE), "-w", "/w",
+                          "--add-host", "api.stripe.com:127.0.0.1",
+                          "-v","%s:/w" % cartella_per_docker(RADICE), "-w", "/w",
                           "-e", "FALSIFICA=%s" % falsifica, "-e", "ESITO_JSON=/w/%s" % esito,
                           immagine(), "bash", "-c", dentro]
     try:

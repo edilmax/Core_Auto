@@ -265,8 +265,9 @@ class PayoutDashboard:
             con.close()
 
     def stato_di(self, prenotazione_id: Any) -> str:
-        """Stato del payout di UNA prenotazione ('' se assente). Per la guardia anti-doppio
-        del bonifico automatico Connect."""
+        """Stato del payout di UNA prenotazione ('' SOLO se la riga non c'e'). Per le guardie
+        del bonifico. Voce 351 (26/12): un registro che non si legge SOLLEVA, come `tutti`.
+        Dava '', cioe' «nessun bonifico»: e partiva quello che la banca aveva fatto fermare."""
         if not (isinstance(prenotazione_id, str) and prenotazione_id):
             return ""
         con = self._apri()
@@ -275,11 +276,8 @@ class PayoutDashboard:
                             (prenotazione_id,)).fetchone()
             return r[0] if r else ""
         except Exception:
-            # "" per errore e' fail-safe SOLO grazie all'Idempotency-Key del transfer
-            # Stripe (un eventuale doppio viene deduplicato la'): la voce nel log serve
-            # a non scoprirlo mai in silenzio.
-            logger.warning("stato_di: errore DB (ISOLATO)", exc_info=True)
-            return ""
+            logger.warning("stato_di: errore DB (lo decide chi chiama)", exc_info=True)
+            raise
         finally:
             con.close()
 

@@ -1,7 +1,9 @@
 """Test ESCROW DI GARANZIA (fase160): i soldi all'host solo se l'ospite conferma o passa la
 finestra; contestazione blocca; risoluzione a conservazione esatta. + E2E book->garanzia->conferma."""
 import json
+import logging
 import shutil
+import sqlite3
 import tempfile
 import unittest
 
@@ -665,6 +667,12 @@ class TestSeNonSiMettonoDAccordoSubentriamoNoi(unittest.TestCase):
         self.assertEqual([], self.g.auto_rilascia(ora_ts=self.dopo, dettagli=True))
         self.assertEqual("contestato", self.g.stato("R1")["stato"])
 
+    def test_UN_MESSAGGIO_NEL_SECONDO_ESATTO_DELL_ARRIVO_conta_uno_prima_no(self):
+        for prima, atteso in ((1, []), (0, ["R1"])):
+            self._scrive("ospite", self.CHECKIN - prima, "la porta non si apre")
+            self._scrive("demo", self.CHECKIN - prima, "arrivo")
+            self.assertEqual(atteso, self._subentro(), "%d secondi prima dell'arrivo" % prima)
+
     def test_SOLO_L_OSPITE_SCRIVE_il_rilascio_automatico_va_come_sempre(self):
         self._scrive("ospite", self.CHECKIN + 3600, "che ore fa colazione?")
         self.assertEqual([], self._subentro())
@@ -721,6 +729,67 @@ class TestSeNonSiMettonoDAccordoSubentriamoNoi(unittest.TestCase):
         self.sis.messaggistica = None
         self.assertEqual([], S._subentro_per_disaccordo(self.sis, ora_ts=self.dopo))
         self.assertEqual(1, len(self.g.auto_rilascia(ora_ts=self.dopo, dettagli=True)))
+
+    # -- la chat che NON SI LEGGE (variante della voce 345, 26/12) -------------------------------
+    # `thread` su un errore del database risponde [] come se nessuno avesse scritto, e il rilascio
+    # gira subito dopo: basta UNA lettura fallita e l'host e' pagato mentre stanno litigando.
+    # «Non lo so» non e' «nessuno ha scritto»: quel giro non si rilascia, si riprova al prossimo.
+    GUASTI = (("la chat si apre ma non si legge", lambda: sqlite3.connect(":memory:")),
+              ("la chat non si apre", None))
+
+    def _giro(self, router, ora):
+        """I due passi del giro orario, nell'ordine vero; ritorna i bonifici che partirebbero."""
+        import fase83_server as S
+        partiti = []
+        with mock.patch.object(router, "_trasferisci_all_host",
+                               side_effect=lambda rif, cents: partiti.append((rif, cents))):
+            S._subentro_per_disaccordo(self.sis, ora_ts=ora)
+            router._sblocca_garanzie_scadute(ora_ts=ora)
+        return partiti
+
+    @staticmethod
+    def _non_si_apre():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    def test_CHAT_ILLEGGIBILE_MENTRE_LITIGANO_i_soldi_NON_vanno_all_host(self):
+        for nome, guasto in self.GUASTI:
+            with self.subTest(nome):
+                self.setUp()
+                router = crea_router(self.sis)
+                self._scrive("ospite", self.CHECKIN + 3600, "la doccia non funziona")
+                self._scrive("demo", self.CHECKIN + 7200, "non e' vero")
+                buona = self.msg._cf
+                self.msg._cf = guasto or self._non_si_apre
+                with self.assertLogs("core_auto.server", level="ERROR") as log:
+                    logging.getLogger("core_auto.server").error("riga di prova")
+                    partiti = self._giro(router, self.dopo)
+                self.assertEqual([], partiti, "chat illeggibile: l'host e' stato pagato")
+                self.assertEqual("in_garanzia", self.g.stato("R1")["stato"])
+                self.assertTrue(any("R1" in r.getMessage() for r in log.records),
+                                "nessun ERROR dice quale garanzia aspetta: %s" % log.output)
+                # la chat torna leggibile: al giro dopo decide l'arbitro, non il silenzio
+                self.msg._cf = buona
+                self.assertEqual([], self._giro(router, self.dopo + 3600))
+                self.assertEqual("contestato", self.g.stato("R1")["stato"])
+
+    def test_CHAT_ILLEGGIBILE_MA_NESSUNO_LITIGA_l_host_e_pagato_al_giro_dopo(self):
+        """Il verso opposto: la lettura fallita fa aspettare un giro, non toglie i soldi all'host."""
+        for nome, guasto in self.GUASTI:
+            with self.subTest(nome):
+                self.setUp()
+                router = crea_router(self.sis)
+                buona = self.msg._cf
+                self.msg._cf = guasto or self._non_si_apre
+                self.assertEqual([], self._giro(router, self.dopo))
+                self.msg._cf = buona
+                self.assertEqual([("R1", 17000)], self._giro(router, self.dopo + 3600))
+                self.assertEqual("rilasciato", self.g.stato("R1")["stato"])
+
+    def test_A_CHAT_SANA_E_SILENZIOSA_l_host_e_pagato_subito(self):
+        """Controllo della prova: a macchina sana il giro paga, quindi un [] sopra vuol dire
+        «fermato», non «il giro non paga mai»."""
+        self.assertEqual([("R1", 17000)], self._giro(crea_router(self.sis), self.dopo))
+        self.assertEqual("rilasciato", self.g.stato("R1")["stato"])
 
     def test_IL_TICK_DELLA_GARANZIA_CHIAMA_IL_SUBENTRO_PRIMA_DEL_RILASCIO(self):
         import ast

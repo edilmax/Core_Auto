@@ -232,10 +232,17 @@ class EscrowGaranzia:
                           motivo=str(motivo or ""))
 
     def auto_rilascia(self, *, ora_ts: Any = None, dettagli: bool = False,
-                      salta_se: Any = None) -> Any:
+                      salta_se: Any = None, aspetta_se: Any = None) -> Any:
         """Rilascia all'host tutte le garanzie 'in_garanzia' con finestra scaduta e nessuna
         contestazione. Ritorna quante ne ha rilasciate; con dettagli=True la LISTA
         [{prenotazione_id, host_riceve_cents}] (per i bonifici automatici Connect).
+
+        `aspetta_se` (voce 351, 26/12): callable(prenotazione_id, sblocco_auto_ts) -> bool. Se
+        ritorna True questa garanzia per ORA non si tocca: resta 'in_garanzia' e si riguarda al
+        giro dopo. Serve quando non si sa se host e ospite stanno litigando, e per una
+        cancellazione dell'ospite rimasta a meta' (chiusa qui, l'host perderebbe la sua parte
+        della penale): un giro di ritardo si recupera, un bonifico partito no. Se SOLLEVA il giro si ferma intero e niente si
+        muove: il dubbio lo gestisce (e lo scrive) chi passa il controllo.
 
         `salta_se`: callable(prenotazione_id) -> bool. Se ritorna True (es. prenotazione
         RIMBORSATA/cancellata_host), quell'escrow NON viene versato all'host ma CHIUSO come
@@ -248,7 +255,7 @@ class EscrowGaranzia:
         con = self._apri()
         try:
             righe = con.execute(
-                "SELECT prenotazione_id, importo_host_cents FROM garanzia "
+                "SELECT prenotazione_id, importo_host_cents, sblocco_auto_ts FROM garanzia "
                 "WHERE stato='in_garanzia' AND sblocco_auto_ts<=?", (ora,)).fetchall()
             # CAS per riga: si rilascia SOLO chi e' ANCORA 'in_garanzia'. La SELECT sopra
             # gira in autocommit (fuori transazione): senza la guardia di stato nell'UPDATE,
@@ -271,6 +278,8 @@ class EscrowGaranzia:
                             "UPDATE garanzia SET stato='annullato', host_riceve_cents=0, "
                             "aggiornato_ts=? WHERE prenotazione_id=? AND stato='in_garanzia'",
                             (ora, rif))
+                        continue
+                    if aspetta_se is not None and aspetta_se(rif, int(r["sblocco_auto_ts"])):
                         continue
                     cur = con.execute(
                         "UPDATE garanzia SET stato='rilasciato', host_riceve_cents=?, "

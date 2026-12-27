@@ -63,6 +63,19 @@ class TestChatControversia(unittest.TestCase):
         # senza chiave admin: 401; voucher finto: 400
         s,_=self.g("GET","/api/admin/messaggi",q={"riferimento":self.rif}); self.assertEqual(s,401)
         s,_=self.g("POST","/api/voucher/messaggio",{"voucher_token":"falso","testo":"x"}); self.assertEqual(s,400)
+    def test_chat_ILLEGGIBILE_l_arbitro_non_legge_NESSUN_MESSAGGIO(self):
+        """Variante della voce 345 (26/12): `thread` su un errore del database da' [], e il pannello
+        dell'arbitro scriveva «cliente e host non hanno ancora scritto»: decideva sui soldi senza
+        sapere che le prove c'erano."""
+        import sqlite3
+        s, _ = self.g("POST", "/api/voucher/messaggio",
+                      {"voucher_token": self.v, "testo": "La terrazza era chiusa"})
+        self.assertEqual(s, 201)
+        with mock.patch.object(self.sys.messaggistica, "_apri",
+                               side_effect=lambda: sqlite3.connect(":memory:")):
+            s, a = self.g("GET", "/api/admin/messaggi", h={"X-Admin-Key": "ak"},
+                          q={"riferimento": self.rif})
+        self.assertEqual((503, True), (s, a.get("riprova")), "chat illeggibile mostrata come chat vuota: %r" % (a,))
     def test_prova_invalida(self):
         s,_=self.g("POST","/api/voucher/prova",{"voucher_token":self.v,"image_base64":"non-base64!!"})
         self.assertEqual(s,422)

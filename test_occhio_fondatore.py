@@ -241,10 +241,23 @@ class TestIlPannelloHostNonMostraChiaviGrezze(unittest.TestCase):
     def test_le_etichette_nuove_ci_sono_in_otto_lingue(self):
         testo = self._host()
         self.assertIn("st==='in_attesa_pagamento'", testo)
+        with open(os.path.join(occhio.PAGINE, "admin.html"), encoding="utf-8") as f:
+            admin = f.read()
         for lang in ("it", "en", "es", "fr", "de", "pt", "ja", "zh"):
-            for chiave in ("st_attpag", "pren_st_attpag"):
+            for chiave in ("st_attpag", "pren_st_attpag", "pren_st_verif"):
                 self.assertRegex(testo, r"\n\s*%s:\{[^\n]*\b%s:\"" % (lang, chiave),
                                  "host.html: manca '%s' in '%s'" % (chiave, lang))
+            self.assertRegex(admin, r"\n\s*%s:\{[^\n]*\bst_da_verificare:\"" % lang,
+                             "admin.html: manca 'st_da_verificare' in '%s'" % lang)
+
+    def test_ogni_stato_mandato_dal_server_ha_il_suo_ramo_e_non_diventa_confermata(self):
+        """Voce 344 (26/12): uno stato che la pagina non conosce cade nell'ultima riga, «confermata»."""
+        import re
+        corpo = re.search(r"function prenBadge\(st\)\{(.*?)\n\}", self._host(), re.S)
+        self.assertIsNotNone(corpo, "misura non valida: prenBadge non c'e' piu'")
+        for stato in ("rimborsata", "cancellata", "scaduta", "attiva", "futura", "in_attesa_pagamento",
+                      "da_verificare"):
+            self.assertIn("st==='%s'" % stato, corpo.group(1), "«%s» uscirebbe come confermata" % stato)
 
 
 class TestChiNonRiceveLEmailHaUnaStrada(unittest.TestCase):

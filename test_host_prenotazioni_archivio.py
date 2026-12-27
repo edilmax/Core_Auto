@@ -14,7 +14,9 @@ Invarianti difesi qui (la paginazione fine e' in test_prenotazioni_paginazione):
 import hashlib
 import hmac
 import json
+import os
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -162,6 +164,197 @@ class TestArchivioPrenotazioni(unittest.TestCase):
         self.assertEqual(len(d["prenotazioni"]), 1)
         self.assertFalse(d["prenotazioni"][0]["archiviata"])
         self.assertEqual(d["vista"], "attive")
+
+    # ── Voce 344 (26/12): la stanza si blocca PRIMA di chiamare Stripe, il record del pagamento nasce DOPO.
+    #    Finche' Stripe tace il record non c'e', e «nessun record» valeva «pagata» in quattro posti.
+
+    def _cosa_si_vede(self):
+        """I quattro posti che parlano di quella prenotazione, letti dalle rotte vere."""
+        host = self._vista("attive")["prenotazioni"]
+        s1, adm = self.g("GET", "/api/admin/prenotazioni", None, AK, {"alloggio": "hotel"})
+        s2, met = self.g("GET", "/api/host/metriche", None, HK, {"alloggio": "hotel"})
+        s3, exp = self.g("GET", "/api/host/export", None, HK, {"alloggio": "hotel"})
+        self.assertEqual((s1, s2, s3), (200, 200, 200))
+        self.assertEqual((len(host), len(adm["prenotazioni"]), exp["righe"]), (1, 1, 1), "premessa: una sola riga")
+        return {"pin": host[0]["pin"], "stato_host": host[0]["stato"], "stato_admin": adm["prenotazioni"][0]["stato"],
+                "rimborsabile": adm["prenotazioni"][0]["rimborsabile"], "guadagno": met["revenue_cents"],
+                "csv": exp["csv"].splitlines()[1].split(",")[6]}
+
+    def _prenota_guardando_mentre_stripe_tace(self):
+        visto = {}
+
+        def stripe_lento(dati):
+            visto.update(self._cosa_si_vede())
+            return "https://pay/" + str(dati.get("riferimento", ""))
+        self.sis.concierge._link = stripe_lento
+        self._prenota_paga()
+        self.assertTrue(visto, "premessa: il pannello e' stato letto mentre Stripe taceva")
+        return visto
+
+    def test_mentre_stripe_tace_l_host_non_vede_ne_PIN_ne_in_arrivo(self):
+        v = self._prenota_guardando_mentre_stripe_tace()
+        self.assertEqual((v["pin"], v["stato_host"]), ("", "in_attesa_pagamento"))
+
+    def test_mentre_stripe_tace_l_admin_non_offre_il_rimborso_di_soldi_mai_presi(self):
+        v = self._prenota_guardando_mentre_stripe_tace()
+        self.assertEqual((v["stato_admin"], v["rimborsabile"]), ("in_attesa", False))
+
+    def test_mentre_stripe_tace_il_guadagno_dell_host_resta_zero(self):
+        self.assertEqual(self._prenota_guardando_mentre_stripe_tace()["guadagno"], 0)
+
+    def test_mentre_stripe_tace_il_file_dell_host_dice_zero(self):
+        self.assertEqual(float(self._prenota_guardando_mentre_stripe_tace()["csv"]), 0.0)
+
+    def test_quando_il_pagamento_arriva_i_quattro_posti_dicono_pagata(self):
+        """L'altra direzione: la cura non toglie PIN e guadagno a chi ha pagato."""
+        rif = self._prenota_paga()
+        v = self._cosa_si_vede()
+        self.assertEqual((v["pin"], v["stato_host"], v["stato_admin"], v["rimborsabile"]),
+                         (self.sis.firma.pin_checkin(rif), "futura", "pagata", True))
+        self.assertEqual((v["guadagno"], float(v["csv"])), (20000, 200.0), "due notti da 100 euro")
+
+    def test_senza_stripe_configurato_la_conferma_immediata_resta_com_era(self):
+        self.sis.concierge._link = None
+        _, q = self.g("POST", "/api/concierge/quote", {"alloggio_id": "hotel",
+                      "check_in": CI, "check_out": CO, "party": 2})
+        s, b = self.g("POST", "/api/concierge/book", {"quote_token": q["quote_token"], "email": "o@collaudo.invalid"})
+        self.assertEqual((s, b["stato"]), (201, "confermata"), b)
+        v = self._cosa_si_vede()
+        self.assertEqual((v["pin"], v["stato_host"]), (self.sis.firma.pin_checkin(b["riferimento"]), "futura"))
+        self.assertEqual((v["guadagno"], float(v["csv"])), (20000, 200.0))
+
+    def test_se_il_pagamento_non_si_legge_niente_PIN_e_il_registro_grida(self):
+        self._prenota_paga()
+        self.sis.pagamenti_pendenti.info = lambda rif: (_ for _ in ()).throw(OSError("archivio giu'"))
+        with self.assertLogs("core_auto.server", level="ERROR") as reg:
+            v = self._cosa_si_vede()
+        self.assertEqual(v["pin"], "", "PIN mostrato senza sapere se e' stato pagato")
+        self.assertNotIn(v["stato_host"], self.VIVE, "«in arrivo» senza sapere se e' stata pagata")
+        self.assertNotIn(v["stato_admin"], ("attiva", "pagata"))
+        self.assertFalse(v["rimborsabile"], "rimborso offerto senza sapere se i soldi ci sono")
+        self.assertTrue([r for r in reg.output if "archivio giu'" in r], reg.output)
+        # e la parola mandata dal server la pagina la conosce: una sconosciuta usciva «confermata»
+        for pagina, pezzo in (("host.html", "if(st==='%s')" % v["stato_host"]),
+                              ("admin.html", "st_%s:" % v["stato_admin"])):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy", pagina),
+                      encoding="utf-8") as f:
+                self.assertIn(pezzo, f.read(), pagina)
+
+    def test_se_l_archivio_dei_pagamenti_e_giu_il_guadagno_di_chi_ha_pagato_non_sparisce(self):
+        """Nel dubbio il numero non si toglie (scelta scritta in `_hold_non_pagato`): pannello e file dell'host."""
+        self._prenota_paga()
+        pp = self.sis.pagamenti_pendenti
+        pp.info = pp.stati_di = lambda *a: (_ for _ in ()).throw(OSError("archivio giu'"))
+        v = self._cosa_si_vede()
+        self.assertEqual((v["guadagno"], float(v["csv"])), (20000, 200.0))
+
+    VIVE =("futura", "attiva", "confermata")        # le parole che dicono all'host «l'ospite arriva»
+
+    def _prenota_senza_pagare(self, ci=CI, co=CO):
+        _, q = self.g("POST", "/api/concierge/quote", {"alloggio_id": "hotel", "check_in": ci,
+                                                       "check_out": co, "party": 2})
+        _, b = self.g("POST", "/api/concierge/book", {"quote_token": q["quote_token"], "email": "n@collaudo.invalid"})
+        return b["riferimento"]
+
+    def _scrivi_nel_record(self, rif, colonna, valore):
+        comando = {"stato": "UPDATE pendenti SET stato=? WHERE riferimento=?",
+                   "scadenza_ts": "UPDATE pendenti SET scadenza_ts=? WHERE riferimento=?"}[colonna]
+        con = sqlite3.connect(self.dir + "/p.db")
+        try:
+            with con:
+                toccate = con.execute(comando, (valore, rif)).rowcount
+        finally:
+            con.close()
+        self.assertEqual(toccate, 1, "premessa: il record c'e'")
+
+    def test_un_blocco_esterno_senza_record_resta_com_era_anche_con_stripe_acceso(self):
+        """Contro la cura sbagliata «nessun record = in attesa» per qualunque origine."""
+        self.assertTrue(self.sis.inventario.registra_evento_esterno("hotel", CI, CO, idem_key="x1", fonte="altra").ok)
+        v = self._cosa_si_vede()
+        self.assertEqual((v["stato_host"], v["stato_admin"], v["guadagno"], float(v["csv"])),
+                         ("futura", "attiva", 20000, 200.0))
+        self.assertTrue(v["pin"])
+
+    def test_una_muta_non_azzera_il_guadagno_di_quella_pagata(self):
+        """Contro la cura sbagliata che azzera tutto appena una prenotazione e' muta."""
+        self._prenota_paga()
+        visto = []
+
+        def stripe_lento(dati):
+            visto.append(self.g("GET", "/api/host/metriche", None, HK, {"alloggio": "hotel"})[1]["revenue_cents"])
+            return "https://pay/x"
+        self.sis.concierge._link = stripe_lento
+        self._prenota_senza_pagare(_fra(10), _fra(13))
+        self.assertEqual(visto[:1], [20000], "il guadagno e' esattamente quello della pagata")
+
+    def test_stesse_notti_una_pagata_e_una_no_il_file_da_i_soldi_solo_alla_pagata(self):
+        """In un hotel due camere hanno le stesse date: i soldi si legano alla prenotazione, non alle date."""
+        self._prenota_paga()
+        self._prenota_senza_pagare()
+        _, exp = self.g("GET", "/api/host/export", None, HK, {"alloggio": "hotel"})
+        self.assertEqual(sorted(float(r.split(",")[6]) for r in exp["csv"].splitlines()[1:]), [0.0, 200.0])
+
+    def test_scaduta_ma_non_ancora_spazzata_non_e_un_guadagno(self):
+        rif = self._prenota_senza_pagare()
+        self._scrivi_nel_record(rif, "scadenza_ts", int(time.time()) - 5)
+        v = self._cosa_si_vede()
+        self.assertEqual((v["pin"], v["guadagno"], float(v["csv"])), ("", 0, 0.0))
+
+    def test_chiusa_con_la_stanza_non_ancora_rilasciata_non_e_in_arrivo_e_non_e_un_guadagno(self):
+        for stato in ("scaduto", "rimborsato", "cancellata_host"):
+            with self.subTest(stato=stato):
+                self.setUp()
+                self._scrivi_nel_record(self._prenota_senza_pagare(), "stato", stato)
+                v = self._cosa_si_vede()
+                self.assertNotIn(v["stato_host"], self.VIVE)
+                self.assertEqual((v["pin"], v["guadagno"], float(v["csv"])), ("", 0, 0.0))
+
+    def test_una_ribloccata_pagata_ha_PIN_e_guadagno_giusti(self):
+        rif = self._prenota_paga()
+        pp, inv = self.sis.pagamenti_pendenti, self.sis.inventario
+        inv.rilascia("hotel", CI, CO, idem_key=pp.info(rif)["idem_key"])
+        self.assertTrue(inv.blocca("hotel", CI, CO, idem_key="reblock:" + rif, origine="pagamento_tardivo").ok)
+        self.assertTrue(pp.aggiorna_idem(rif, "reblock:" + rif))
+        righe = self._vista("attive")["prenotazioni"]
+        self.assertEqual([(r["pin"], r["stato"]) for r in righe], [(self.sis.firma.pin_checkin(rif), "futura")])
+        _, met = self.g("GET", "/api/host/metriche", None, HK, {"alloggio": "hotel"})
+        self.assertEqual(met["revenue_cents"], 20000)
+
+    def test_una_ribloccata_con_la_chiave_vecchia_sul_record_dice_lo_stato_del_record(self):
+        """`aggiorna_idem` fallito: il calendario ha `reblock:<rif>`, il record la chiave di prima. Il riferimento
+        e' certo lo stesso, quindi una cancellata non ha PIN ne' guadagno, e una pagata li ha."""
+        for stato in ("cancellata_host", "rimborsato", "pagato"):
+            with self.subTest(stato=stato):
+                self.setUp()
+                rif = self._prenota_paga()
+                pp, inv = self.sis.pagamenti_pendenti, self.sis.inventario
+                inv.rilascia("hotel", CI, CO, idem_key=pp.info(rif)["idem_key"])
+                self.assertTrue(inv.blocca("hotel", CI, CO, idem_key="reblock:" + rif, origine="pagamento_tardivo").ok)
+                self._scrivi_nel_record(rif, "stato", stato)
+                riga, = self._vista("attive")["prenotazioni"]
+                _, adm = self.g("GET", "/api/admin/prenotazioni", None, AK, {"alloggio": "hotel"})
+                riga_adm, = [p for p in adm["prenotazioni"] if p["idem_key"] == "reblock:" + rif]
+                _, met = self.g("GET", "/api/host/metriche", None, HK, {"alloggio": "hotel"})
+                _, exp = self.g("GET", "/api/host/export", None, HK, {"alloggio": "hotel"})
+                soldi = sum(float(r.split(",")[6]) for r in exp["csv"].splitlines()[1:])
+                if stato == "pagato":
+                    self.assertEqual((riga["pin"], riga["stato"], riga_adm["stato"]),
+                                     (self.sis.firma.pin_checkin(rif), "futura", "pagata"))
+                    self.assertEqual((met["revenue_cents"], soldi), (20000, 200.0))
+                else:
+                    self.assertNotIn(riga["stato"], self.VIVE)
+                    self.assertEqual((riga["pin"], riga_adm["rimborsabile"], met["revenue_cents"], soldi),
+                                     ("", False, 0, 0.0))
+
+    def test_in_archivio_il_PIN_non_c_e_mai(self):
+        """Una cancellata e una scaduta non aprono nessuna porta."""
+        canc, mai = self._prenota_paga(), self._prenota_senza_pagare()
+        s, _ = self.g("POST", "/api/host/cancella", {"riferimento": canc, "host_id": "demo"}, HK)
+        self.assertEqual(s, 200)
+        self.sis.inventario.rilascia("hotel", CI, CO, idem_key=self.sis.pagamenti_pendenti.info(mai)["idem_key"])
+        self._scrivi_nel_record(mai, "stato", "scaduto")
+        arch = self._vista("archivio")["prenotazioni"]
+        self.assertEqual(sorted((r["stato"], r["pin"]) for r in arch), [("cancellata", ""), ("scaduta", "")])
 
 
 if __name__ == "__main__":

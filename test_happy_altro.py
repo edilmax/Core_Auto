@@ -747,6 +747,19 @@ class TestHappyAltroHTTP(unittest.TestCase):
         with open(os.environ["OUTREACH_OPTOUT_FILE"], encoding="utf-8") as f:
             self.assertIn("via@collaudo.it", json.load(f)["optout"])
 
+    def test_stop_che_NON_SALVA_non_dice_disiscritto(self):
+        """Variante della voce 345 (26/12): disco pieno, l'indirizzo non finisce nella lista e la
+        pagina diceva lo stesso «Disiscritto». Chi l'ha letto non ci riprova, e noi gli riscriviamo."""
+        from unittest import mock
+        with mock.patch("fase95_outreach_email.os.replace", side_effect=OSError(28, "disco pieno")):
+            s, _hd, b = self.req("GET", "/stop?e=" + quote("nonsalvato@collaudo.it"))
+        percorso = os.environ["OUTREACH_OPTOUT_FILE"]
+        if os.path.exists(percorso):
+            with open(percorso, encoding="utf-8") as f:
+                self.assertNotIn("nonsalvato@collaudo.it", f.read(), "PREMESSA: non salvato")
+        self.assertNotIn("Disiscritto", b, "indirizzo NON salvato e la pagina dice «Disiscritto»")
+        self.assertNotIn("mancante o non valido", b, "l'indirizzo era giusto: il guasto e' nostro")
+
     # ── O) /alloggio/<slug> — la scheda pubblica crawlabile ───────────────────
     def test_pagina_alloggio(self):
         s, hd, b = self.req("GET", "/alloggio/casa-http")

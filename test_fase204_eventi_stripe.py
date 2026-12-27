@@ -61,5 +61,46 @@ class TestICorpiDelFatto(unittest.TestCase):
             a.corpi_del_fatto(tipo="charge.dispute.closed", oggetto_id="dp_1")
 
 
+class TestLeContestazioniDaGestire(unittest.TestCase):
+    """Voce 351 (26/12): gli avvisi di contestazione ricevuti e non ancora gestiti fermano il
+    bonifico all'host (`fase83._contestazione_in_arrivo`)."""
+
+    def setUp(self):
+        self.ora = {"t": 100}
+        self.a = crea_archivio_eventi(":memory:", orologio=lambda: self.ora["t"])
+        self.a.inizializza_schema()
+
+    def _salva(self, evt, tipo, oggetto, corpo, t):
+        self.ora["t"] = t
+        self.assertTrue(self.a.salva(evt, tipo=tipo, corpo_json=corpo, oggetto_id=oggetto))
+
+    def test_solo_le_contestazioni_aperte_e_non_gestite_dalla_piu_vecchia(self):
+        self._salva("evt_b", "charge.dispute.created", "dp_2", "seconda", 200)
+        self._salva("evt_a", "charge.dispute.created", "dp_1", "prima", 100)
+        self._salva("evt_c", "charge.dispute.closed", "dp_3", "altro tipo", 50)
+        self._salva("evt_d", "charge.dispute.created", "dp_4", "gestita", 60)
+        self.assertTrue(self.a.segna_elaborato("evt_d"))
+        self.assertEqual(["prima", "seconda"], self.a.contestazioni_da_gestire())
+
+    def test_gestita_da_un_altro_avviso_non_ferma_piu(self):
+        self._salva("evt_1", "charge.dispute.created", "dp_1", "primo", 100)
+        self._salva("evt_2", "charge.dispute.created", "dp_1", "gemello", 200)
+        self.assertEqual(["primo", "gemello"], self.a.contestazioni_da_gestire())
+        self.assertTrue(self.a.segna_elaborato("evt_2"))
+        self.assertEqual([], self.a.contestazioni_da_gestire())
+
+    def test_senza_oggetto_due_avvisi_non_sono_gemelli(self):
+        self._salva("evt_1", "charge.dispute.created", "", "uno", 100)
+        self._salva("evt_2", "charge.dispute.created", "", "due", 200)
+        self.assertTrue(self.a.segna_elaborato("evt_2"))
+        self.assertEqual(["uno"], self.a.contestazioni_da_gestire())
+
+    def test_un_guasto_dell_archivio_SOLLEVA(self):
+        def rotto():
+            raise sqlite3.OperationalError("database is locked")
+        with self.assertRaises(sqlite3.OperationalError):
+            ArchivioEventiStripe(rotto).contestazioni_da_gestire()
+
+
 if __name__ == "__main__":
     unittest.main()

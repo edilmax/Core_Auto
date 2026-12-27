@@ -35,10 +35,12 @@ import re
 import secrets
 import shutil
 import socket
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from urllib.parse import quote
 
 import fase83_server
@@ -301,6 +303,59 @@ class TestLeProveFotoSonoPrivate(unittest.TestCase):
         s, _hd, corpo = self._http("GET", "/uploads/" + self.prova_vecchia)
         self.assertEqual(403, s)
         self.assertNotEqual(PNG, corpo)
+
+    def test_351_UNA_CHAT_CHE_NON_SI_LEGGE_NON_LASCIA_PUBBLICHE_LE_FOTO_DELLE_ALTRE(self):
+        """Dalla voce 351 una chat illeggibile solleva: all'avvio fermava la ripresa di TUTTE le
+        prove vecchie, che restavano aperte a chiunque fino al riavvio dopo."""
+        foto = {}
+        for rif, hid in ((self.rif_a, self.hid_a), (self.rif_b, self.hid_b)):
+            foto[rif] = secrets.token_hex(16) + ".png"
+            _deve(self.sis.messaggistica.invia(rif, hid, "ospite", "ospite",
+                                               PREFISSO + " /uploads/" + foto[rif]))
+        chat, di_chi = self.sis.messaggistica, self.sis.catalogo.proprietario_upload
+        vera = chat.thread
+        # si rompe quella che si legge per PRIMA: l'altra viene dopo
+        rotta = chat.prenotazioni_con_ultimo_messaggio(limit=5000)[0]["prenotazione_id"]
+        sana, = set(foto) - {rotta}
+
+        def thread(rif, chi):
+            if rif == rotta:
+                raise sqlite3.OperationalError("database is locked")
+            return vera(rif, chi)
+        with mock.patch.object(chat, "thread", thread), \
+                self.assertLogs("core_auto.server", "ERROR") as reg:
+            fatte = self.r._registra_prove_storiche()
+        self.assertEqual((1, "prova:" + sana, None), (fatte, di_chi(foto[sana]), di_chi(foto[rotta])))
+        # chi legge il registro sa quale chat, e perche'
+        self.assertEqual(1, len(reg.records), reg.output)
+        self.assertIn(fase83_server._rif_per_registro(rotta), reg.output[0])
+        self.assertIsInstance(reg.records[0].exc_info[1], sqlite3.OperationalError)
+        # al riavvio dopo, con la chat che si legge, si registra anche l'altra
+        self.assertEqual((1, "prova:" + rotta),
+                         (self.r._registra_prove_storiche(), di_chi(foto[rotta])))
+
+    def test_369_UNA_FOTO_CHE_NON_SI_REGISTRA_NON_LASCIA_PUBBLICHE_LE_ALTRE(self):
+        foto = sorted(secrets.token_hex(16) + ".png" for _ in range(2))
+        for nome in foto:
+            _deve(self.sis.messaggistica.invia(self.rif_a, self.hid_a, "ospite", "ospite",
+                                               PREFISSO + " /uploads/" + nome))
+        cat = self.sis.catalogo
+        vera = cat.registra_upload
+
+        def registra(nome, di_chi):
+            if nome == foto[0]:
+                raise sqlite3.OperationalError("database is locked")
+            return vera(nome, di_chi)
+        with mock.patch.object(cat, "registra_upload", registra), \
+                self.assertLogs("core_auto.server", "ERROR") as reg:
+            fatte = self.r._registra_prove_storiche()
+        self.assertEqual((1, None, "prova:" + self.rif_a),
+                         (fatte, *map(cat.proprietario_upload, foto)))
+        self.assertEqual(1, len(reg.records), reg.output)
+        self.assertIn(foto[0], reg.output[0])
+        self.assertIsInstance(reg.records[0].exc_info[1], sqlite3.OperationalError)
+        self.assertEqual((1, "prova:" + self.rif_a),
+                         (self.r._registra_prove_storiche(), cat.proprietario_upload(foto[0])))
 
     # ── 2. i tre lettori della chat la aprono dal link firmato ──
     def test_L_OSPITE_LA_APRE_DALLA_SUA_CHAT(self):

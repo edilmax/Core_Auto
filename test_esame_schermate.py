@@ -152,6 +152,17 @@ class TestLEsameDelleSchermateNonPuoBarare(unittest.TestCase):
         self.assertEqual(len(nome), 1, chiamate)
         self.assertTrue(any(c[-3:] == ["rm", "-f", nome[0]] for c in chiamate), chiamate)
 
+    def test_il_banco_non_chiama_lo_Stripe_vero(self):
+        """26/12: la scheda dell'admin chiede a Stripe, e l'esame usciva verde o rosso secondo la
+        rete del PC. Nel contenitore quel nome porta a casa: rifiuto immediato, uguale a ogni giro."""
+        run, chiamate = self._giro_finto(3)
+        with mock.patch.object(E.subprocess, "run", run):
+            E.giro(falsifica="cifra")
+        lanci = [c for c in chiamate if "--name" in c]
+        self.assertEqual(len(lanci), 1, chiamate)
+        opzioni = lanci[0][:lanci[0].index(E.immagine())]   # dopo l'immagine docker non le legge
+        self.assertIn(("--add-host", "api.stripe.com:127.0.0.1"), list(zip(opzioni, opzioni[1:])))
+
     def test_l_autoprova_vuole_l_uscita_DEI_TEST_FALLITI(self):
         """Un giro caduto prima dei test (npm, banco muto, docker) non prova niente."""
         rapporto = _rapporto({t: ("failed", "TESTO di %s FOTO di %s" % (z, z)) for t, z in E.TITOLI.items()})

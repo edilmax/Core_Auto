@@ -100,15 +100,16 @@ class TestI4PuntiSopravvissutiDellaNotteDel7Settembre(unittest.TestCase):
         self.assertTrue(os.path.exists(percorso))
         self.assertEqual([], [f for f in os.listdir(self.d) if f.endswith(".tmp")])
 
-    # ── riga 58: una scrittura fallita grida WARNING con la traccia ────────────────
-    def test_riga58_una_scrittura_fallita_grida_WARNING_con_la_traccia(self):
+    # ── riga 58: una scrittura fallita grida ERROR con la traccia (WARNING fino al 26/12: voce
+    # 351, il Guardiano manda per email solo gli ERROR e qui spariscono crediti di un host) ──
+    def test_riga58_una_scrittura_fallita_grida_ERROR_con_la_traccia(self):
         percorso = os.path.join(self.d, "cartella_che_non_esiste", "referral.json")
         r = crea_referral_host(SEG, percorso)
         with self.assertLogs("core_auto.referral_host", level="WARNING") as cm:
             r.registra_referral(r.genera_codice("hostA"), "hostB")
         self.assertEqual(1, len(cm.records))
         rec = cm.records[0]
-        self.assertEqual(logging.WARNING, rec.levelno)
+        self.assertEqual(logging.ERROR, rec.levelno)
         self.assertIsInstance(rec.exc_info, tuple, "la scrittura fallita non lascia la traccia")
         self.assertTrue(issubclass(rec.exc_info[0], OSError), repr(rec.exc_info[0]))
 
@@ -126,6 +127,60 @@ class TestI4PuntiSopravvissutiDellaNotteDel7Settembre(unittest.TestCase):
                          "il primo referee di A ha preso lo scaglione di B")
         self.assertEqual(1000, r.crediti("hostA"))
         self.assertEqual(3000, r.crediti("hostB"))
+
+    # ── variante della voce 345 (26/12): illeggibile non vuol dire vuoto ──
+    def _con_un_credito(self):
+        """Archivio vero con l'invito di A gia' qualificato: 1000 centesimi maturati."""
+        percorso = os.path.join(self.d, "referral.json")
+        r = crea_referral_host(SEG, percorso)
+        self.assertTrue(r.registra_referral(r.genera_codice("hostA"), "hostB"))
+        self.assertEqual(1000, r.conferma_qualifica("hostB"))
+        return r, percorso
+
+    def test_archivio_ILLEGGIBILE_un_invito_nuovo_non_cancella_i_crediti_di_tutti(self):
+        r, percorso = self._con_un_credito()
+        vero, scatti = open, []
+
+        def legge_male(p, *a, **k):
+            if p == percorso and not (a and "w" in a[0]):
+                scatti.append(p)
+                raise PermissionError(13, "file occupato", p)
+            return vero(p, *a, **k)
+        with mock.patch("builtins.open", side_effect=legge_male):
+            try:
+                r.registra_referral(r.genera_codice("hostC"), "hostD")
+            except OSError:
+                pass                                         # dirlo a chi chiama va bene
+        self.assertTrue(scatti, "il guasto finto non e' scattato: prova vuota")
+        self.assertEqual(1000, r.crediti("hostA"),
+                         "un file occupato un istante e i crediti di tutti gli host sono spariti")
+
+    def test_invito_NON_SALVATO_non_si_dice_registrato(self):
+        r, percorso = self._con_un_credito()
+        with mock.patch("fase109_referral_host.os.replace", side_effect=OSError(28, "disco pieno")):
+            try:
+                fatto = r.registra_referral(r.genera_codice("hostC"), "hostD")
+            except OSError:
+                fatto = False                                # dirlo a chi chiama va bene
+        with open(percorso, encoding="utf-8") as f:
+            self.assertNotIn("hostD", f.read(), "PREMESSA: non salvato")
+        self.assertIs(False, fatto, "invito NON salvato e la risposta e' «registrato»")
+
+    def test_archivio_ROTTO_non_si_riscrive_da_capo(self):
+        r, percorso = self._con_un_credito()
+        with open(percorso, encoding="utf-8") as f:
+            meta = f.read()[:-5]                             # tagliato: contiene ancora i crediti
+        with open(percorso, "w", encoding="utf-8") as f:
+            f.write(meta)
+        try:
+            r.registra_referral(r.genera_codice("hostC"), "hostD")
+        except (OSError, ValueError):
+            pass
+        rimasti = ""
+        for nome in os.listdir(self.d):                      # al suo posto o messo da parte
+            with open(os.path.join(self.d, nome), encoding="utf-8") as f:
+                rimasti += f.read()
+        self.assertIn(meta, rimasti, "il file rotto e' stato sovrascritto: niente da recuperare")
 
     # ── riga 110: un credito di ZERO non scrive su disco ───────────────────────────
     def test_riga110_usare_un_credito_che_non_c_e_non_scrive_su_disco(self):

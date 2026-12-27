@@ -159,7 +159,6 @@ class TestIBuchiDelGiudice(unittest.TestCase):
             ("aggiorna_stato", ("p1", "in_transito"), False),          # 164
             ("riepilogo", ("h1",), {}),                                # 181
             ("conta_pagati", ("h1",), 0),                              # 195
-            ("stato_di", ("p1",), ""),                                 # 214
             ("aumenta_payout", ("p1", 5), False),                      # 232
             ("info", ("p1",), None),                                   # 251
             ("elenca", ("h1",), []),                                   # 281
@@ -174,12 +173,16 @@ class TestIBuchiDelGiudice(unittest.TestCase):
                 self.assertIsInstance(rec.exc_info, tuple,
                                       "%s: exc_info=%r (False non e' un traceback)" % (nome, rec.exc_info))
                 self.assertIsInstance(rec.exc_info[1], sqlite3.OperationalError, nome)
-        # `tutti` (V1 del B1c, 11/12) non torna piu' []: SOLLEVA, e lascia lo stesso il traceback
-        with self.assertLogs("core_auto.payout_dashboard", level="WARNING") as cm:
-            with self.assertRaises(sqlite3.OperationalError):
-                p.tutti()
-        self.assertIsInstance(cm.records[-1].exc_info, tuple, "tutti: exc_info senza traceback")
-        self.assertIsInstance(cm.records[-1].exc_info[1], sqlite3.OperationalError)
+        # `tutti` (V1 del B1c, 11/12) non torna piu' [] e `stato_di` (voce 351, 26/12) non torna
+        # piu' '': SOLLEVANO, e lasciano lo stesso il traceback
+        for nome, args in (("tutti", ()), ("stato_di", ("p1",))):
+            with self.subTest(metodo=nome):
+                with self.assertLogs("core_auto.payout_dashboard", level="WARNING") as cm:
+                    with self.assertRaises(sqlite3.OperationalError):
+                        getattr(p, nome)(*args)
+                self.assertIsInstance(cm.records[-1].exc_info, tuple,
+                                      "%s: exc_info senza traceback" % nome)
+                self.assertIsInstance(cm.records[-1].exc_info[1], sqlite3.OperationalError)
 
     def test_riga203_240_261_318_un_id_che_non_e_una_stringa_non_trova_niente_nemmeno_se_il_numero_coincide(self):
         # SQLite confronta '123' (TEXT) con 123 (INTEGER) applicando l'affinita' TEXT: senza la

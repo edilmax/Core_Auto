@@ -2399,6 +2399,23 @@ class TestLaListaDeiRimborsiDovuti(unittest.TestCase):
         self.assertIs(False, riga.get("passi_sicurezza_ok"), riga)
         self.assertFalse(riga.get("bottone"), riga)
 
+    def test_registro_dei_bonifici_ILLEGGIBILE_il_pulsante_resta_spento(self):
+        """Variante della voce 345 (26/12): il registro c'e' ma non si legge. Il commento del freno
+        crede che la lettura sollevi; invece dava "", cioe' «l'host non e' stato pagato»."""
+        from test_stanza_fantasma import _LetturaRotta
+        rif, _ = self._cancella_da_ospite("2026-09-21", "2026-09-23", "pi_345_il")
+        pagato = int(self._riga(self._lista(), rif)["pagato_cents"])
+        vera, scatti = self.sys.payout._apri, []
+        with self._con_la_garanzia_rilasciata(rif, pagato), \
+                mock.patch.object(self.sys.payout, "_apri", side_effect=lambda: _LetturaRotta(
+                    vera(), "SELECT stato FROM payout", scatti)):
+            riga = self._riga(self._lista(), rif)
+        self.assertTrue(scatti, "il guasto finto non e' scattato: prova vuota")
+        self.assertIn("stato_payout_sconosciuto", riga.get("manca") or [],
+                      "registro illeggibile e il freno 3 da' via libera: %r" % (riga,))
+        self.assertIs(False, riga.get("passi_sicurezza_ok"), riga)
+        self.assertFalse(riga.get("bottone"), riga)
+
     # ── (f3) 13/12: dopo uno storno il freno 3 conta i soldi RIMASTI all'host ──
     # Il libro scrive il ritorno del bonifico (`bonifico_tornato`, da `_bonifico_tornato`): un
     # bonifico tornato indietro TUTTO non e' piu' dall'host e non toglie il rimborso all'ospite;

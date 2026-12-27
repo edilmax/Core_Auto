@@ -100,9 +100,11 @@ _AMMESSI = _sorgenti_ammesse()
 # pagamento diverso dall'anticipo (`stripe_pi`): a lui si lega il bonifico all'host, e da lui si
 # ritrova la prenotazione se la banca lo contesta.
 # `anticipo_confermato` (voce 323): confermata col libro fermo (503, Stripe ritentera').
+# `cancellazione_decisa` (voce 351, 26/12): {"giorni", "ripensamento"} del primo clic dell'ospite,
+# scritti PRIMA di liberare le date: chi riprende una cancellazione a meta' decide come allora.
 CAMPI_BLOCCO = ("blocco_pi", "blocco_incassa_dal_ts", "blocco_incassato_ts",
                 "blocco_annullato_ts", "blocco_rimborso_dovuto_cents", "pagamento_tardivo",
-                "sconto_host_ts", "penale_pi", "anticipo_confermato")
+                "sconto_host_ts", "penale_pi", "anticipo_confermato", "cancellazione_decisa")
 
 
 def blocco_della_carta(corpo: Any, riferimento: Any = "-") -> Dict[str, Any]:
@@ -532,6 +534,21 @@ class PagamentiPendenti:
                 aperti.append(self._riga(r))
         return aperti
 
+    def cancellazioni_da_finire(self, *, limit: int = 500) -> List[Dict[str, Any]]:
+        """Voce 351 (26/12): le 'pagato' su cui l'ospite ha gia' premuto «cancella» (la decisione
+        e' scritta), le piu' vecchie prima. Finita, una cancellazione e' 'rimborsato' e non torna
+        qui. Se le date sono davvero libere lo guarda chi chiama (fase83). La CHIAVE del JSON, non
+        la parola: vedi `blocchi_aperti`."""
+        con = self._apri()
+        try:
+            righe = con.execute(
+                "SELECT * FROM pendenti WHERE stato='pagato' "
+                "AND corpo_json LIKE '%\"cancellazione_decisa\":%' "
+                "ORDER BY creato_ts LIMIT ?", (limit,)).fetchall()
+            return [self._riga(r) for r in righe]
+        finally:
+            con.close()
+
     def cerca_prenotazioni(self, termine: Any, *, limit: int = 10, offset: int = 0
                            ) -> Dict[str, Any]:
         """RICERCA OPERATIVA (Field, Incremento 7): prenotazioni per RIFERIMENTO (prefisso,
@@ -695,12 +712,12 @@ class PagamentiPendenti:
     def idem_keys(self) -> set:
         """Insieme di tutti gli idem_key che HANNO un pendente (qualsiasi stato). Serve alla
         caccia delle STANZE FANTASMA (fase58.libera_orfani): un blocco inventario il cui idem_key
-        NON e' qui e' orfano (la prenotazione non e' mai stata registrata / e' stata purgata)."""
+        NON e' qui e' orfano (la prenotazione non e' mai stata registrata / e' stata purgata).
+        Un archivio che non si legge SOLLEVA (voce 345): col vuoto al suo posto ogni stanza,
+        pagate comprese, risultava fantasma e tornava in vendita."""
         con = self._apri()
         try:
             righe = con.execute("SELECT idem_key FROM pendenti WHERE idem_key<>''").fetchall()
-        except Exception:
-            return set()
         finally:
             con.close()
         return {r["idem_key"] for r in righe}
@@ -922,6 +939,20 @@ class PagamentiPendenti:
             d = self._riga(r)
             out.setdefault(d.get("alloggio_id"), []).append(d)
         return out
+
+    def stati_di(self, slugs: Any) -> Dict[str, Dict[str, Any]]:
+        """{riferimento: {stato, idem_key}} di TUTTI i record di questi alloggi, in una query sola
+        (voci 344 e 348: il guadagno dell'host chiede «e' stata pagata?» per ogni prenotazione).
+        Un archivio che non si legge SOLLEVA."""
+        lista = [s for s in (slugs or []) if isinstance(s, str) and s]
+        con = self._apri()
+        try:
+            # si interpolano solo segnaposto `?`: gli alloggi viaggiano a parte, in `lista`
+            righe = con.execute("SELECT riferimento, stato, idem_key FROM pendenti WHERE alloggio_id "  # nosec B608  # noqa: S608
+                                "IN (%s)" % ",".join("?" * len(lista)), lista).fetchall()
+        finally:
+            con.close()
+        return {r["riferimento"]: {"stato": r["stato"], "idem_key": r["idem_key"]} for r in righe}
 
     def pulisci_vecchi(self, *, eta_sec: int = 93600, ora_ts: Optional[int] = None) -> int:
         """Elimina i record 'scaduto' più vecchi di eta_sec (default 26h: una sessione Stripe

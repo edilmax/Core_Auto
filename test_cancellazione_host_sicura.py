@@ -178,6 +178,34 @@ class TestObblighiPendenti(_Base):
             self.assertIn("payout", self._obblighi().get("_incerti", []))
 
 
+    def _con_l_archivio_rotto(self, archivio):
+        """Un ospite che ha pagato e deve arrivare, poi un archivio che non si legge."""
+        import sqlite3
+        from unittest import mock
+        self._prenota_e_paga(self._fra(20), self._fra(23))
+        self.assertIn("prenotazioni_attive", self._obblighi(), "PREMESSA")
+        self.assertNotIn("_incerti", self._obblighi(), "PREMESSA: a macchina sana nessun dubbio")
+        return mock.patch.object(archivio, "_apri", side_effect=lambda: sqlite3.connect(":memory:"))
+
+    def test_se_NON_SI_LEGGONO_le_sue_case_resta_il_dubbio(self):
+        """Variante della voce 345 (26/12): catalogo illeggibile = «zero case» = nessun ospite in
+        arrivo e nessuna garanzia, senza dirlo fra i dubbi."""
+        with self._con_l_archivio_rotto(self.sys.catalogo):
+            o = self._obblighi()
+        self.assertNotIn("prenotazioni_attive", o, "PREMESSA: il guasto finto non e' scattato")
+        self.assertTrue(o.get("_incerti"), "case illeggibili e nessun dubbio dichiarato: %r" % (o,))
+
+    def test_se_NON_SI_LEGGONO_i_bonifici_resta_il_dubbio(self):
+        """Verde gia' prima della cura (26/12): `riepilogo` su un errore del database da' {} e non
+        solleva, ma il dubbio lo dichiara la lettura dopo, `tutti`. Se un giorno sparisse, qui si vede."""
+        self.assertTrue(self.sys.payout.registra_maturato("P9", self.hid, 9475, "EUR"))
+        self.assertIn("payout_dovuto", self._obblighi(), "PREMESSA")
+        with self._con_l_archivio_rotto(self.sys.payout):
+            o = self._obblighi()
+        self.assertNotIn("payout_dovuto", o, "PREMESSA: il guasto finto non e' scattato")
+        self.assertIn("payout", o.get("_incerti", []), "%r" % (o,))
+
+
 class TestNonSiCancellaConSoldiInBallo(_Base):
 
     def test_host_con_prenotazione_NON_si_cancella(self):

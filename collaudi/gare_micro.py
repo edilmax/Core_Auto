@@ -272,7 +272,7 @@ def g2_controversia_vs_rilascio(d, sis, r, g, tk, oggi):
         print("  [ROSSO] iniettato: auto_rilascia senza guardia di stato (no CAS)")
         import fase160_escrow_garanzia as F160
 
-        def _bacata(self, *, ora_ts=None, dettagli=False, salta_se=None):
+        def _bacata(self, *, ora_ts=None, dettagli=False, salta_se=None, aspetta_se=None):
             ora = ora_ts if isinstance(ora_ts, int) else self._now()
             con = self._apri()
             try:
