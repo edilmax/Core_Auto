@@ -515,6 +515,7 @@ function cardHtml(a){
     ${a.cancellazione_gratuita ? `<div style="margin:.15rem 0"><span class="badge green">✔ ${t('badge_cancellazione')}</span></div>` : (a.politica_cancellazione==='non_rimborsabile' ? `<div style="margin:.15rem 0"><span class="badge" style="background:var(--giallo-bg);color:var(--oro)">🔒 ${t('non_rimb')}</span></div>` : '')}
     ${a.finestra_ci?`<div style="margin:.15rem 0"><span class="badge green">📅 ${a.finestra_ci} → ${a.finestra_co}</span></div>`:''}
     <div class="meta">📍 ${esc(a.citta)}${a.paese?', '+esc(a.paese):''}${a.distanza_m!=null?' · <b>'+fmtDist(a.distanza_m)+'</b>':(a.centro_distanza_m!=null?' · 📍 '+fmtCentro(a.centro_distanza_m):'')}</div>
+    ${a.cin?`<div class="meta">CIN: ${esc(a.cin)}</div>`:''}
     <button data-slug="${esc(a.slug)}">${t('dettaglio')}</button></div>`;
 }
 

@@ -148,8 +148,49 @@ class TestPolicyItalia(unittest.TestCase):
         from fase83_server import pagina_alloggio_html
         self.assertEqual(201, self._pub(paese="IT", cin=CIN_OK, slug="casa-it")[0])
         self.assertEqual(201, self._pub(paese="ES", slug="casa-es")[0])
-        self.assertIn("<p>CIN: %s</p>" % CIN_OK, pagina_alloggio_html(self.sis, "casa-it"))
+        # senza i commenti: una riga chiusa in <!-- --> c'e' nel sorgente e l'ospite non la legge
+        visibile = re.sub(r"(?s)<!--.*?-->", "", pagina_alloggio_html(self.sis, "casa-it"))
+        self.assertIn("<p>CIN: %s</p>" % CIN_OK, visibile)
         self.assertNotIn("CIN", pagina_alloggio_html(self.sis, "casa-es"))
+
+    def test_il_cin_si_legge_anche_nei_cartellini_e_nel_feed(self):
+        """Voce 427, seconda parte (trovata dalla seconda chat sulla PR 460): la legge lo vuole in
+        OGNI annuncio. I cartellini della ricerca e il feed, che altri siti ripubblicano, sono
+        annunci col prezzo e non lo scrivevano. All'estero la riga non c'e'."""
+        from fase83_server import feed_rss_xml
+        self.assertEqual(201, self._pub(paese="IT", cin=CIN_OK, slug="casa-it")[0])
+        self.assertEqual(201, self._pub(paese="ES", slug="casa-es")[0])
+        s, o = self.g("GET", "/api/catalogo")
+        carte = {c["slug"]: c for c in o["risultati"]}
+        self.assertEqual({"casa-it": CIN_OK, "casa-es": ""},
+                         {k: c.get("cin") for k, c in carte.items()}, "il server non lo manda")
+        voci = re.findall(r"<item>.*?</item>", re.sub(r"(?s)<!--.*?-->", "", feed_rss_xml(self.sis)))
+        self.assertEqual(2, len(voci), "PREMESSA")
+        for voce in voci:
+            testo = re.search(r"<description>(.*?)</description>", voce).group(1)
+            self.assertEqual("casa-it" in voce, "CIN: " + CIN_OK in testo, voce)
+            self.assertEqual("casa-it" in voce, "CIN" in testo, voce)
+        # la pagina vera: `cardHtml` eseguita sulle carte vere del server
+        qui = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(qui, "deploy", "index.html"), encoding="utf-8") as f:
+            funzione = re.search(r"(?ms)^function cardHtml\(a\)\{.*?^\}", f.read())
+        self.assertIsNotNone(funzione, "PREMESSA: il cartellino non si trova nella pagina")
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: il cartellino non si puo' disegnare qui")
+        # un CIN salvato prima che la forma si guardasse non deve diventare un pezzo di pagina
+        storto = dict(carte["casa-it"], cin="<img src=x>")
+        prova = """const favSet = () => new Set(), t = k => k, money = c => '' + c, stelle = () => '';
+const esc = s => String(s).replace(/</g, '&lt;');
+%s
+console.log(JSON.stringify(%s.map(cardHtml)));""" % (
+            funzione.group(0), json.dumps([carte["casa-it"], carte["casa-es"], storto]))
+        e = subprocess.run([node, "-e", prova], capture_output=True, text=True, timeout=60)  # nosec B603  # noqa: S603
+        disegni = [re.sub(r"(?s)<!--.*?-->", "", h) for h in json.loads(e.stdout or "[]")]
+        self.assertEqual(3, len(disegni), e.stderr[-400:])
+        self.assertIn(">CIN: %s<" % CIN_OK, disegni[0], "il cartellino non lo scrive")
+        self.assertNotIn("CIN", disegni[1])
+        self.assertIn("CIN: &lt;img src=x>", disegni[2])
 
     def test_bozza_italia_senza_cin_ammessa(self):
         s, o = self._pub(paese="IT", stato="bozza", slug="casa-bozza")
@@ -182,6 +223,9 @@ class TestPolicyItalia(unittest.TestCase):
                                    (" it ", "", "cin_obbligatorio_italia"),
                                    ("Italia", "   ", "cin_obbligatorio_italia"),
                                    ("IT", None, "cin_obbligatorio_italia"),
+                                   # comincia bene e finisce male: la forma si guarda tutta
+                                   ("IT", CIN_OK[:10] + "ABCDEFGH-X", "cin_non_valido"),
+                                   ("IT", "X" + CIN_OK, "cin_non_valido"),
                                    (" it ", CIN_OK, None), ("ES", "", None), ("JP", None, None)):
             with self.subTest(regola=(paese, cin)):
                 self.assertEqual(atteso, regola(paese, cin))

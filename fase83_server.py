@@ -1181,11 +1181,12 @@ def feed_rss_xml(sistema: Any, base_url: str = "") -> str:
                 link = _x("%s/alloggio/%s" % (base, slug))
                 img = _x(_og_image_url(r))
                 prezzo = _x(_importo(r.get("prezzo_notte_cents", 0), r.get("valuta", "EUR")))
+                cin = " · CIN: " + _x(r["cin"]) if r.get("cin") else ""     # voce 427
                 items.append(
                     "<item><title>%s — %s</title><link>%s</link><guid isPermaLink=\"true\">%s</guid>"
-                    "<description>%s (da %s a notte)</description>"
+                    "<description>%s (da %s a notte)%s</description>"
                     "<enclosure url=\"%s\" type=\"image/jpeg\"/></item>"
-                    % (titolo, citta, link, link, desc, prezzo, img))
+                    % (titolo, citta, link, link, desc, prezzo, cin, img))
             except Exception:
                 continue
     except Exception:

@@ -17441,6 +17441,10 @@ class TestLEsameDelCinNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "pannello-a-maniche-larghe": ("il pannello ferma gli stessi codici che ferma il server",),
         "pagina-senza-cin": ("l'ospite lo legge nella finestra della home e nella pagina",),
         "catalogo-senza-cin": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "cin-in-un-commento": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "cartellino-senza-cin": ("...e nei cartellini della ricerca",),
+        "feed-senza-cin": ("...e nel feed che altri siti ripubblicano",),
+        "coda-qualunque": PULSANTI,
     }
 
     def _esame(self):

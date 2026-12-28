@@ -66,6 +66,7 @@ NON_SEMBRA_ITALIA = ("Italien", "Italie", "Itália", "IT.", "I T", "ＩＴ", "Re
 
 GUASTI = {
     "basta-che-ci-sia": "il server guarda solo che il CIN ci sia, non com'e' scritto",
+    "coda-qualunque": "per i pulsanti basta che il CIN cominci bene",
     "senza-cin-si-puo": "una casa in Italia senza CIN va online",
     "paese-a-parole": "un paese che non si riconosce vale come estero (voce 426)",
     "pulsanti-liberi": "«Pubblica» dalla lista non riguarda paese e CIN",
@@ -74,7 +75,14 @@ GUASTI = {
     "pannello-a-maniche-larghe": "il pannello lascia passare un codice piu' corto della forma",
     "pagina-senza-cin": "la pagina dell'annuncio non scrive il CIN (voce 427)",
     "catalogo-senza-cin": "la home non riceve il CIN da mostrare",
+    "cin-in-un-commento": "la pagina dell'annuncio lo ha nel sorgente e l'ospite non lo legge",
+    "cartellino-senza-cin": "i cartellini della ricerca non scrivono il CIN (voce 427)",
+    "feed-senza-cin": "il feed che altri siti ripubblicano non scrive il CIN (voce 427)",
 }
+
+CARTELLINO = "CIN: ${esc(a.cin)}"
+PAGINE_ROTTE = {"pannello-a-maniche-larghe": ("[A-Z0-9]{1,8}$/", "[A-Z0-9]{0,8}$/"),
+                "cartellino-senza-cin": (CARTELLINO, "")}
 
 NON_GUARDA = (
     "se il codice ESISTE nella banca dati dello Stato: qui si giudica come e' scritto",
@@ -84,6 +92,7 @@ NON_GUARDA = (
     "gli annunci gia' online in produzione: si guardano sul server vero prima della messa online",
     "due richieste nello stesso istante (`test_la_gara_pubblica_contro_salvataggio_senza_cin`)",
     "se il pulsante si preme davvero: non si apre un browser, si legge la regola della pagina",
+    "il cartellino disegnato: qui si legge che la pagina lo scrive, lo disegna `test_cin_italia`",
 )
 
 
@@ -105,6 +114,9 @@ def _applica(guasto, cartella):
     regola, router = fase83_server._manca_per_pubblicare, fase83_server.RouterHTTP
     if guasto == "basta-che-ci-sia":
         dove, nome, rotto = fase57_vetrina, "FORMA_CIN", re.compile(r"[^!]+")
+    elif guasto == "coda-qualunque":
+        dove, nome = fase83_server, "_manca_per_pubblicare"
+        rotto = lambda p, c: regola(p, c[:len(VERO)] if isinstance(c, str) else c)  # noqa: E731
     elif guasto == "senza-cin-si-puo":
         dove, nome = fase83_server, "_manca_per_pubblicare"
         rotto = lambda p, c: regola(p, c) if c else regola(p, VERO)  # noqa: E731
@@ -128,20 +140,25 @@ def _applica(guasto, cartella):
     elif guasto == "estero-chiuso":
         dove, nome = fase83_server, "_manca_per_pubblicare"
         rotto = lambda _p, c: regola("IT", c)  # noqa: E731
-    elif guasto == "pannello-a-maniche-larghe":
+    elif guasto in PAGINE_ROTTE:
         dove, nome, rotto = esame_contatti, "REPO", cartella
         os.mkdir(os.path.join(cartella, "deploy"))
-        with open(os.path.join(REPO, "deploy", "host.html"), encoding="utf-8") as f:
-            pagina = f.read()
-        with open(os.path.join(cartella, "deploy", "host.html"), "w", encoding="utf-8") as f:
-            f.write(pagina.replace("[A-Z0-9]{1,8}$/", "[A-Z0-9]{0,8}$/"))
-    elif guasto == "pagina-senza-cin":
+        for file in ("host.html", "index.html"):
+            with open(os.path.join(REPO, "deploy", file), encoding="utf-8") as f:
+                pagina = f.read()
+            with open(os.path.join(cartella, "deploy", file), "w", encoding="utf-8") as f:
+                f.write(pagina.replace(*PAGINE_ROTTE[guasto]))
+    elif guasto in ("pagina-senza-cin", "cin-in-un-commento"):
         dove, nome, pagina_alloggio = fase83_server, "pagina_alloggio_html", \
             fase83_server.pagina_alloggio_html
+        al_suo_posto = "" if guasto == "pagina-senza-cin" else r"<!--\g<0>-->"
 
         def rotto(*a, **k):
             pagina = pagina_alloggio(*a, **k)
-            return pagina and re.sub(r"<p>CIN: \w+</p>", "", pagina)
+            return pagina and re.sub(r"<p>CIN: \w+</p>", al_suo_posto, pagina)
+    elif guasto == "feed-senza-cin":
+        dove, nome, feed = fase83_server, "feed_rss_xml", fase83_server.feed_rss_xml
+        rotto = lambda *a, **k: re.sub(r"CIN: \w+", "", feed(*a, **k))  # noqa: E731
     elif guasto == "catalogo-senza-cin":
         dove, nome, dettaglio = router, "_dettaglio", router._dettaglio
 
@@ -189,16 +206,18 @@ def _le_porte(host, archivio, anello):
         codice, slug = host.salva(paese, cin, stato="bozza")
         _pretendi(codice == 201, "la bozza non si salva: %s" % codice)
         vietate.append(slug)
-    codice, slug = host.salva("IT", VERO, stato="bozza")
-    _pretendi(codice == 201, "la bozza col CIN non si salva: %s" % codice)
-    con = sqlite3.connect(archivio)     # il CIN inventato salvato prima che la forma si guardasse
-    try:
-        with con:
-            scritte = con.execute("UPDATE alloggi SET cin='CIAOCIAO' WHERE slug=?", (slug,)).rowcount
-    finally:
-        con.close()
-    _pretendi(scritte == 1, "il CIN vecchio non si scrive nell'archivio")
-    vietate.append(slug)
+    for vecchio in ("CIAOCIAO", VERO + "-XYZ"):     # salvati prima che la forma si guardasse
+        codice, slug = host.salva("IT", VERO, stato="bozza")
+        _pretendi(codice == 201, "la bozza col CIN non si salva: %s" % codice)
+        con = sqlite3.connect(archivio)
+        try:
+            with con:
+                scritte = con.execute("UPDATE alloggi SET cin=? WHERE slug=?",
+                                      (vecchio, slug)).rowcount
+        finally:
+            con.close()
+        _pretendi(scritte == 1, "il CIN vecchio non si scrive nell'archivio")
+        vietate.append(slug)
     for chi_preme, rotta, chiave in (("dell'host", "/api/host/stato", host.chi),
                                      ("dell'amministratore", "/api/admin/alloggio_stato", ADMIN)):
         codici = [host.sito.json(rotta, {"slug": s, "stato": "pubblicato"}, chiave)[0]
@@ -230,6 +249,11 @@ def _il_pannello(sito, anello):
             or bool(prova.search(c)) != (c in IN_REGOLA)], [])
 
 
+def _si_legge(pagina):
+    """La pagina senza i commenti: quello che c'e' nel sorgente e l'ospite non vede non conta."""
+    return re.sub(r"(?ms)<!--.*?-->|^\s*//[^\n]*", "", pagina)
+
+
 def misura(cartella):
     """[(anello, tiene, dettaglio)]. Solleva `PremessaMancante` se il banco non regge."""
     sito = Sito(_sistema(cartella))
@@ -250,8 +274,17 @@ def misura(cartella):
     slug = buoni[0][1]
     anello("l'ospite lo legge nella finestra della home e nella pagina che trova Google",
            (sito.json("/api/catalogo/" + slug)[1].get("cin"),
-            "'CIN: ' + a.cin" in sito.testo("/")[1],
-            "CIN: " + VERO in sito.testo("/alloggio/" + slug)[1]), (VERO, True, True))
+            "'CIN: ' + a.cin" in _si_legge(sito.testo("/")[1]),
+            "CIN: " + VERO in _si_legge(sito.testo("/alloggio/" + slug)[1])), (VERO, True, True))
+    carte = sito.json("/api/catalogo?citta=Roma&limit=50")[1].get("risultati") or []
+    disegno = re.search(r"(?ms)^function cardHtml\(a\)\{.*?^\}", _si_legge(sito.testo("/")[1]))
+    anello("...e nei cartellini della ricerca",
+           ([c.get("cin") for c in carte if c["slug"] == slug],
+            bool(disegno and CARTELLINO in disegno.group(0))), ([VERO], True))
+    anello("...e nel feed che altri siti ripubblicano",
+           [r for r in ("/feed.xml", "/rss", "/rss.xml") if not re.search(
+               r"<item>(?:(?!</item>).)*/alloggio/%s<(?:(?!</item>).)*<description>[^<]*CIN: %s<"
+               % (slug, VERO), _si_legge(sito.testo(r)[1]))], [])
     codici = [host.salva("IT", c, slug)[0] for c in ("", "CIAOCIAO")]
     anello("a un annuncio online il CIN non si toglie e non si storpia",
            (codici, sito.json("/api/catalogo/" + slug)[1].get("cin")), ([422, 422], VERO))
