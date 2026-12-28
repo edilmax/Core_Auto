@@ -17275,8 +17275,8 @@ class TestLEsameDeiTestiCongelatiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
 
 class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_recensioni.py` (Blocco 6: «una recensione la scrive solo
-    chi ha soggiornato davvero»). L'esame si ESEGUE, sano e con ogni guasto dentro: i giri partono
-    insieme, ognuno col suo server e i suoi archivi. Con un guasto non basta che gridi: deve
+    chi ha soggiornato davvero»). L'esame si ESEGUE, sano e con ogni guasto dentro, pochi giri alla
+    volta, ognuno col suo server e i suoi archivi. Con un guasto non basta che gridi: deve
     nominare l'anello che quel guasto rompe, o griderebbe per un motivo qualunque."""
 
     ANELLI_ROTTI = {
@@ -17285,6 +17285,12 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "prima-del-soggiorno": ("chi ha pagato non recensisce PRIMA della partenza",),
         "pagina-muta": ("la pagina dell'annuncio mostra la media e dice come le verifichiamo",
                         "la finestra dell'annuncio lo dice in ogni lingua del sito"),
+        "dal-giorno-di-arrivo": ("...ne' DURANTE il soggiorno",),
+        "firma-non-controllata": ("un diritto ritoccato non vale",),
+        "riga-nascosta": ("la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
+        "voti-di-altre-case": (
+            "la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
+        "archivio-guasto": ("se l'archivio dei pagamenti non si legge nessuno recensisce",),
     }
 
     def _esame(self):
@@ -17293,13 +17299,18 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     def test_VERDE_A_MACCHINA_SANA_E_ROSSO_CON_OGNI_GUASTO(self):
         self.assertEqual(set(self._esame().GUASTI), set(self.ANELLI_ROTTI),
                          "un guasto senza la sua prova non dimostra niente")
+        from concurrent.futures import ThreadPoolExecutor
         comando = [sys.executable, os.path.join("collaudi", "esame_recensioni.py")]
-        giri = {g: subprocess.Popen(  # nosec B603 - il nostro esame, guasti scritti qui  # noqa: S603
-                    comando + (["--guasto", g] if g else []), cwd=self.RADICE,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                for g in [""] + sorted(self.ANELLI_ROTTI)}
-        uscite = {g: (p.communicate()[0].decode("utf-8", "replace"), p.returncode)
-                  for g, p in giri.items()}
+
+        def gira(g):
+            p = subprocess.run(  # nosec B603 - il nostro esame, guasti scritti qui  # noqa: S603
+                comando + (["--guasto", g] if g else []), cwd=self.RADICE,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            return p.stdout.decode("utf-8", "replace"), p.returncode
+
+        giri = [""] + sorted(self.ANELLI_ROTTI)
+        with ThreadPoolExecutor(3) as insieme:      # tre server alla volta: il PC ne regge pochi
+            uscite = dict(zip(giri, insieme.map(gira, giri)))
         testo, codice = uscite.pop("")
         self.assertEqual(codice, 0, testo[-3000:])
         self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")

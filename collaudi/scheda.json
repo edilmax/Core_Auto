@@ -2,9 +2,9 @@
  "060057a71575": {
   "blocco": 6,
   "comando": "python collaudi/esame_recensioni.py --scrivi",
-  "commit": "1b2d783",
+  "commit": "698ba5b",
   "condizione": "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
-  "denominatore": 13,
+  "denominatore": 15,
   "esito": true,
   "impronta": "6ddae251a81d",
   "impronte_moduli": {
@@ -25,7 +25,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-28T18:01:16"
+  "quando": "2026-12-28T19:15:49"
  },
  "0d33183e3804": {
   "blocco": 3,

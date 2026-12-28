@@ -24,6 +24,7 @@ COME SI USA
 Uscita 0 = tutti gli anelli tengono.  Uscita 1 = fermo, e c'e' scritto dove.
 """
 import argparse
+import base64
 import datetime
 import html
 import json
@@ -36,8 +37,10 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
+from unittest import mock
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -56,15 +59,22 @@ from piano import BLOCCHI  # noqa: E402
 BLOCCO = 6
 MARCA = "una recensione la scrive solo chi ha soggiornato davvero"
 COMANDO = "python collaudi/esame_recensioni.py --scrivi"
-SLUG = "casa-recensioni"
+SLUG, ALTRA = "casa-recensioni", "casa-accanto"
 SEGRETO_WEBHOOK = "whsec_banco"
-VOTO = 4
+NOTTI = 2
+VOTO, VOTO_ALTRA = 4, 1
 TESTO = "Casa pulita, torneremo volentieri"
 
 GUASTI = {
     "non-pagata": "la rotta non chiede piu' se la prenotazione e' stata pagata",
     "prima-del-soggiorno": "il diritto di recensire non aspetta piu' la partenza",
     "pagina-muta": "le pagine non dicono piu' come verifichiamo le recensioni",
+    # i cinque che la chat che non l'ha scritto ha fatto passare sotto il primo esame (28/12)
+    "dal-giorno-di-arrivo": "si recensisce dal giorno dell'arrivo e non da quello della partenza",
+    "firma-non-controllata": "un diritto con la firma sbagliata vale lo stesso",
+    "riga-nascosta": "la media c'e' nella pagina ma il browser non la mostra",
+    "voti-di-altre-case": "la media di un annuncio conta anche i voti dati a un'altra casa",
+    "archivio-guasto": "se non si sa se la prenotazione e' pagata, la recensione entra",
 }
 
 NON_GUARDA = (
@@ -74,6 +84,10 @@ NON_GUARDA = (
     "se il testo di una recensione e' vero, offensivo o comprato: si verifica CHI scrive",
     "il disegno della finestra dell'annuncio nella home: si controlla che la riga ci sia e che "
     "la frase arrivi tradotta, non si apre un browser",
+    "una riga nascosta da un foglio di stile: si riconoscono solo `hidden` e `display:none` "
+    "scritti sulla riga",
+    "da quando la casella scade: `fase83_server` sta in un altro blocco, e se cambia lui lo vede "
+    "solo la guardia nella suite, che rifa' questo esame a ogni richiesta di unione",
     "il sito in produzione: il server di questo esame gira sul computer che lo lancia",
 )
 
@@ -160,6 +174,7 @@ class Sito:
 
 
 def _pubblica(sito):
+    """Un host con due case: la seconda serve a vedere se i voti si mescolano."""
     from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
     stato, c = sito.json("/api/host/registrazione", {
         "email": "host@banco-recensioni.it", "password": "passwordlunga1",
@@ -167,23 +182,24 @@ def _pubblica(sito):
         "doc_sha256": doc_sha256(), "versione": CONTRATTO_HOST_VERSIONE})
     _pretendi(stato == 201, "l'host non si registra: %s %s" % (stato, c))
     chi = {"X-Host-Token": c["token"]}
-    stato, c = sito.json("/api/host/pubblica", {
-        "slug": SLUG, "titolo": "Casa delle recensioni", "citta": "Roma", "paese": "IT",
-        "cin": "IT012034B4ABC1DEFG", "prezzo_notte_cents": 10000, "capacita": 2}, chi)
-    _pretendi(stato in (200, 201), "l'annuncio non va online: %s %s" % (stato, c))
     oggi = datetime.date.today()
-    stato, c = sito.json("/api/host/disponibilita_range", {
-        "alloggio_id": SLUG, "da": oggi.isoformat(),
-        "a": (oggi + datetime.timedelta(days=60)).isoformat(),
-        "unita_totali": 1, "prezzo_netto_cents": 10000}, chi)
-    _pretendi(stato == 200, "le notti non si aprono: %s %s" % (stato, c))
+    for slug, cin in ((SLUG, "IT012034B4ABC1DEFG"), (ALTRA, "IT012034B4ABC2DEFG")):
+        stato, c = sito.json("/api/host/pubblica", {
+            "slug": slug, "titolo": "Casa delle recensioni", "citta": "Roma", "paese": "IT",
+            "cin": cin, "prezzo_notte_cents": 10000, "capacita": 2}, chi)
+        _pretendi(stato in (200, 201), "l'annuncio non va online: %s %s" % (stato, c))
+        stato, c = sito.json("/api/host/disponibilita_range", {
+            "alloggio_id": slug, "da": oggi.isoformat(),
+            "a": (oggi + datetime.timedelta(days=60)).isoformat(),
+            "unita_totali": 1, "prezzo_netto_cents": 10000}, chi)
+        _pretendi(stato == 200, "le notti non si aprono: %s %s" % (stato, c))
 
 
-def _prenota(sito, fra_giorni, nome):
+def _prenota(sito, fra_giorni, nome, slug=SLUG):
     arrivo = datetime.date.today() + datetime.timedelta(days=fra_giorni)
     stato, p = sito.json("/api/concierge/quote", {
-        "alloggio_id": SLUG, "check_in": arrivo.isoformat(),
-        "check_out": (arrivo + datetime.timedelta(days=2)).isoformat(), "party": 2})
+        "alloggio_id": slug, "check_in": arrivo.isoformat(),
+        "check_out": (arrivo + datetime.timedelta(days=NOTTI)).isoformat(), "party": 2})
     _pretendi(p.get("quote_token"), "%s: niente preventivo: %s %s" % (nome, stato, p))
     stato, b = sito.json("/api/concierge/book", {
         "quote_token": p["quote_token"], "email": "%s@banco-recensioni.it" % nome})
@@ -203,20 +219,32 @@ def _paga(sito, sistema, b):
               "la prenotazione non risulta pagata")
 
 
-def _recensisci(sito, diritto):
-    stato, r = sito.json("/api/recensioni", {"token": diritto, "voto": VOTO, "testo": TESTO,
+def _recensisci(sito, diritto, voto=VOTO):
+    stato, r = sito.json("/api/recensioni", {"token": diritto, "voto": voto, "testo": TESTO,
                                              "lingua": "it"})
     return stato, r.get("motivo", r.get("errore")), bool(r.get("verificata"))
 
 
+def _con_la_data_ritoccata(diritto):
+    """Lo stesso diritto, leggibile e valido in tutto, con «da quando» cambiato e la firma VECCHIA.
+    Cambiare una lettera a caso non basta: il testo non si legge piu' e il rifiuto arriva da li',
+    anche con la firma non controllata."""
+    corpo, firma = diritto.split(".")
+    dati = {**json.loads(base64.urlsafe_b64decode(corpo)), "nbf": 1}
+    return base64.urlsafe_b64encode(json.dumps(dati).encode("utf-8")).decode("ascii") + "." + firma
+
+
 def _si_legge(pagina):
-    """Quello che una persona legge: senza testata, senza script, senza etichette HTML."""
+    """Quello che una persona legge: senza testata, script, pezzi nascosti ed etichette HTML."""
     corpo = re.sub(r"<script.*?</script>", " ", pagina.split("<body>", 1)[-1], flags=re.S)
+    corpo = re.sub(r"<(\w+)[^>]*(?:\shidden\b|display:\s*none)[^>]*>.*?</\1>", " ", corpo,
+                   flags=re.S)
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", corpo)).split())
 
 
 def _applica(guasto):
     """Rompe UN pezzo in memoria e torna la funzione che lo rimette com'era."""
+    import fase59_concierge
     import fase63_recensioni
     import fase83_server
     if guasto == "non-pagata":
@@ -229,6 +257,34 @@ def _applica(guasto):
     elif guasto == "pagina-muta":
         dove, nome, testi = fase83_server, "_ui", fase83_server._ui
         rotto = lambda k, l: "" if k == "recensioni_verifica" else testi(k, l)  # noqa: E731
+    elif guasto == "dal-giorno-di-arrivo":
+        dove, nome, sera = fase83_server, "_mezzanotte_checkout", fase83_server._mezzanotte_checkout
+        rotto = lambda giorno, fuso="": sera(giorno, fuso) - NOTTI * 86400  # noqa: E731
+    elif guasto == "firma-non-controllata":
+        dove, nome = fase59_concierge, "hmac"
+        rotto = types.SimpleNamespace(new=dove.hmac.new, compare_digest=lambda _a, _b: True)
+    elif guasto == "riga-nascosta":
+        dove, nome, vista = fase83_server, "pagina_alloggio_html", fase83_server.pagina_alloggio_html
+        rotto = lambda *a: vista(*a).replace("<p>Recensioni:", "<p hidden>Recensioni:")  # noqa: E731
+    elif guasto == "voti-di-altre-case":
+        dove, nome = fase63_recensioni.RegistroRecensioni, "riepilogo"
+        una = dove.riepilogo
+
+        def rotto(s, slug):
+            conti = [una(s, casa) for casa in {slug, SLUG, ALTRA}]
+            voti = sum(c["conteggio"] for c in conti)
+            somma = sum(c["media_centesimi"] * c["conteggio"] for c in conti)
+            return {**una(s, slug), "conteggio": voti,
+                    "media_centesimi": somma // voti if voti else 0}
+    elif guasto == "archivio-guasto":
+        dove, nome = fase83_server.RouterHTTP, "_recensione_ammessa"
+        chiede = dove._recensione_ammessa
+
+        def rotto(s, token):
+            try:
+                return chiede(s, token)
+            except Exception:
+                return True
     else:
         return lambda: None
     originale = getattr(dove, nome)
@@ -245,8 +301,9 @@ def misura(cartella):
     non_paga = _prenota(sito, 10, "nonpaga")
     cancella = _prenota(sito, 20, "cancella")
     soggiorna = _prenota(sito, 30, "soggiorna")
-    _paga(sito, sistema, cancella)
-    _paga(sito, sistema, soggiorna)
+    accanto = _prenota(sito, 30, "accanto", ALTRA)
+    for pagante in (cancella, soggiorna, accanto):
+        _paga(sito, sistema, pagante)
     stato, c = sito.json("/api/concierge/cancella", {"voucher_token": cancella["voucher_token"]})
     _pretendi(stato == 200, "la cancellazione non riesce: %s %s" % (stato, c))
 
@@ -257,6 +314,11 @@ def misura(cartella):
 
     diritto = soggiorna["diritto_recensione"]
     anello("chi ha pagato non recensisce PRIMA della partenza", _recensisci(sito, diritto),
+           (400, "troppo_presto", False))
+    dentro = datetime.datetime.combine(             # mezzogiorno fra la prima e la seconda notte
+        datetime.date.today() + datetime.timedelta(days=31), datetime.time(12))
+    sistema.recensioni._now = lambda: int(dentro.timestamp())
+    anello("...ne' DURANTE il soggiorno", _recensisci(sito, diritto),
            (400, "troppo_presto", False))
 
     dopo = int(time.time()) + 40 * 86400            # partiti tutti, diritti non ancora scaduti
@@ -270,9 +332,12 @@ def misura(cartella):
               "la riga del pagamento cancellato non si toglie")
     anello("...nemmeno quando la riga del suo pagamento non c'e' piu'",
            _recensisci(sito, cancella["diritto_recensione"]), rifiuto)
-    ritoccato = ("B" if diritto[0] != "B" else "C") + diritto[1:]
-    anello("un diritto ritoccato non vale", _recensisci(sito, ritoccato),
+    anello("un diritto ritoccato non vale", _recensisci(sito, _con_la_data_ritoccata(diritto)),
            (400, "diritto_non_valido", False))
+    with mock.patch.object(sistema.pagamenti_pendenti, "info", side_effect=OSError("disco")):
+        anello("se l'archivio dei pagamenti non si legge nessuno recensisce",
+               _recensisci(sito, non_paga["diritto_recensione"]),
+               (503, "service_unavailable", False))
     pubblica = "/api/recensioni/" + SLUG
     stato, r = sito.json(pubblica)
     anello("dopo tutti i rifiuti non e' stato scritto niente",
@@ -281,6 +346,8 @@ def misura(cartella):
     anello("chi ha pagato e soggiornato recensisce", _recensisci(sito, diritto), (201, "", True))
     anello("una sola recensione per prenotazione", _recensisci(sito, diritto),
            (409, "gia_recensita", False))
+    altra = _recensisci(sito, accanto["diritto_recensione"], VOTO_ALTRA)
+    _pretendi(altra[0] == 201, "la casa accanto non riceve il suo voto: %s" % (altra,))
     _, r = sito.json(pubblica)
     voci = r.get("recensioni") or []
     anello("si legge dall'annuncio, senza il codice della prenotazione",
@@ -327,20 +394,22 @@ def principale(argomenti=None):
         print("⛔ FERMO: `--guasto` non scrive: quel rosso e' costruito apposta.")
         return 1
     logging.disable(logging.CRITICAL)
-    import fase85_pagamenti_stripe
-    vero = fase85_pagamenti_stripe.ProviderStripe._fetch_reale
-    fase85_pagamenti_stripe.ProviderStripe._fetch_reale = staticmethod(_stripe_finto)
+    import fase182_riconciliazione
+    from fase85_pagamenti_stripe import ProviderStripe
     cartella = tempfile.mkdtemp(prefix="esame_recensioni_")
     rimetti = _applica(args.guasto)
-    try:
-        anelli = misura(cartella)
+    try:                     # niente esce dal computer: ne' Stripe, ne' chi mette le marche temporali
+        with mock.patch.object(ProviderStripe, "_fetch_reale", staticmethod(_stripe_finto)), \
+                mock.patch.object(fase182_riconciliazione, "_fetch_reale",
+                                  lambda *_a: {"data": [], "has_more": False}), \
+                mock.patch.dict(os.environ, {"MARCA_TEMPORALE": "0"}):
+            anelli = misura(cartella)
     except PremessaMancante as e:
         print("⛔ PREMESSA MANCANTE: %s" % e)
         print("   Senza il banco non si misura niente: NON ESEGUITO, mai verde.")
         return 1
     finally:
         rimetti()
-        fase85_pagamenti_stripe.ProviderStripe._fetch_reale = staticmethod(vero)
         shutil.rmtree(cartella, ignore_errors=True)
         logging.disable(logging.NOTSET)
 
