@@ -137,6 +137,26 @@ def db(nome):
     return None
 
 
+def conferma_imprese(host_ids):
+    """SIMULAZIONE DICHIARATA (voce 316): segna come impresa con partita IVA confermata dal VIES
+    gli host che il banco ha appena creato, e solo quelli. Online incassa solo un'impresa
+    confermata, e il VIES vero non confermerebbe mai un numero inventato. Si scrive nel registro
+    del server di prova; torna quanti ne ha confermati (0 = registro non trovato)."""
+    for cartella in (os.environ.get("BANCO_DATI", ""), "/data", "/app/data"):
+        percorso = os.path.join(cartella, "registro_host.db")
+        if cartella and os.path.exists(percorso):
+            c = sqlite3.connect(percorso, timeout=15)
+            try:
+                with c:
+                    return sum(c.execute(
+                        "UPDATE host SET tipo_soggetto='societa', partita_iva='IT00000000000', "
+                        "piva_vies_esito='valida' WHERE host_id=?", (h,)).rowcount
+                        for h in host_ids)
+            finally:
+                c.close()
+    return 0
+
+
 def db_fuori_posto(cartella):
     """I `.db` nati in una cartella dove non dovrebbero esserci — oppure `None` se quella
     cartella non esiste, cioe' se la domanda non si e' potuta nemmeno porre.
@@ -354,6 +374,29 @@ if len(host) >= 2:
     passo("ma vede BENISSIMO il proprio", s == 200, 200, s)
 else:
     saltato("isolamento fra host", "servono almeno 2 host e non sono stati creati")
+
+# ---------------------------------------------------------------------------
+# [1b] UN HOST SENZA PARTITA IVA CONFERMATA NON INCASSA ONLINE (voce 316)
+# ---------------------------------------------------------------------------
+print("\n-- [1b] ONLINE INCASSA SOLO UN'IMPRESA CONFERMATA --")
+if host:
+    s, q = chiama("POST", "/api/concierge/quote",
+                  {"alloggio_id": host[0][2], "party": 2,
+                   "check_in": (oggi + datetime.timedelta(days=170)).isoformat(),
+                   "check_out": (oggi + datetime.timedelta(days=170 + NOTTI)).isoformat()})
+    if s == 200 and isinstance(q, dict) and q.get("solo_in_struttura") is False:
+        saltato("la regola degli host privati (voce 316)",
+                "su questo server e' spenta: di serie la accende solo `main_casavip.py`")
+    else:
+        # gli annunci del banco non accettano «paga in struttura»: non si prenotano in nessun modo
+        passo("la casa di un host senza partita IVA confermata NON si prenota online",
+              s == 409 and isinstance(q, dict) and q.get("errore") == "casa_non_prenotabile",
+              "409 casa_non_prenotabile", "%s %s" % (s, q))
+        quanti = conferma_imprese([h[0] for h in host])
+        passo("simulata la conferma del VIES per i soli host del banco", quanti == len(host),
+              len(host), quanti)
+else:
+    saltato("la regola degli host privati (voce 316)", "nessun host creato")
 
 # ---------------------------------------------------------------------------
 # [2] LE 15 PRENOTAZIONI

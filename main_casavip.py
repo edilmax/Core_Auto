@@ -176,6 +176,11 @@ def config_da_ambiente() -> ConfigCasaVIP:
         # D23: la partita IVA degli host si chiede al VIES col NOSTRO numero come richiedente
         # (il numero di consultazione che torna e' la prova). VIES_RICHIEDENTE vuota lo spegne.
         vies_richiedente=os.environ.get("VIES_RICHIEDENTE", "IT" + GESTORE["piva"]),
+        # voce 316 (decisione del fondatore, 24/12): l'host senza partita IVA valida nel VIES
+        # incassa solo in struttura. Niente variabile per spegnerlo: online su di lui la ritenuta
+        # sulle locazioni brevi la dovremmo allo Stato noi. Si riapre da solo quando si accende
+        # l'interruttore `ritenuta` (fase81), che la trattiene.
+        privati_solo_struttura=True,
         con_mcp=True,
         con_sentinel=os.environ.get("SENTINEL", "").lower() in ("1", "true", "yes"),
         cartella_sentinel=os.environ.get("SENTINEL_DIR") or ".",

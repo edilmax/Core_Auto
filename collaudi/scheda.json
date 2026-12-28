@@ -246,11 +246,11 @@
  "24faa37bd025": {
   "blocco": 7,
   "comando": "python collaudi/esame_host_da_solo.py --scrivi",
-  "commit": "3cd12f9",
+  "commit": "e25f35b",
   "condizione": "un host si iscrive, carica un annuncio e incassa SENZA che nessuno lo aiuti",
   "denominatore": 23,
   "esito": true,
-  "impronta": "73564f99357c",
+  "impronta": "c915b1dbcd4d",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -259,10 +259,10 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "f3a2b0bbef35"
+   "fase88_registro_host": "3b8fb4fb0e79"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:46"
+  "quando": "2026-12-28T01:32:50"
  },
  "3226d2908ddf": {
   "blocco": 1,
@@ -517,11 +517,11 @@
  "555972b586e3": {
   "blocco": 2,
   "comando": "python collaudi/esame_feed_due_versi.py --scrivi",
-  "commit": "0826072",
+  "commit": "e25f35b",
   "condizione": "il feed esterno vale nei due versi: una notte chiusa da un feed si riapre quando sparisce da QUEL feed (e da nessun altro), con lo stato di prima, e solo se l'host non l'ha toccata nel frattempo; i blocchi esterni sono oggetti con origine, non sovrascritture dell'inventario; l'eco del nostro calendario riesportato dall'OTA non chiude le nostre notti; un feed che passa da N eventi a zero non riapre niente e diventa un'anomalia",
   "denominatore": 14,
   "esito": true,
-  "impronta": "38db0ffe98dd",
+  "impronta": "55a925bc333d",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -531,23 +531,23 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "3cd1ba4258dd",
-   "fase59_concierge": "f6510d2c2869",
+   "fase59_concierge": "e6c8142c898a",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-27T14:47:36"
+  "quando": "2026-12-28T01:32:10"
  },
  "5c447a0ee514": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella spunte --scrivi",
-  "commit": "894d045",
+  "commit": "e25f35b",
   "condizione": "le 3 spunte obbligatorie sono bloccate lato browser E rifiutate 422 lato server",
   "denominatore": 36,
   "esito": true,
-  "impronta": "d9931ea251e1",
+  "impronta": "27ee5c0a8a31",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -555,14 +555,14 @@
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
    "fase156_erasure": "066747d5b16a",
-   "fase163_accettazioni": "1d5e40ffdade",
+   "fase163_accettazioni": "2a19f989461c",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-27T21:26:22"
+  "quando": "2026-12-28T01:32:36"
  },
  "60dbdb18df4f": {
   "blocco": 1,
@@ -703,11 +703,11 @@
  "7d0c5b891c14": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella lingue --scrivi",
-  "commit": "894d045",
+  "commit": "e25f35b",
   "condizione": "termini e privacy sono leggibili in tutte le lingue dichiarate",
   "denominatore": 43,
   "esito": true,
-  "impronta": "d9931ea251e1",
+  "impronta": "27ee5c0a8a31",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -715,14 +715,14 @@
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
    "fase156_erasure": "066747d5b16a",
-   "fase163_accettazioni": "1d5e40ffdade",
+   "fase163_accettazioni": "2a19f989461c",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-27T21:26:21"
+  "quando": "2026-12-28T01:32:38"
  },
  "7d18024afbe0": {
   "blocco": 1,
@@ -960,11 +960,11 @@
  "a5c77ac6c76a": {
   "blocco": 5,
   "comando": "python collaudi/esame_oblio.py --scrivi",
-  "commit": "894d045",
+  "commit": "e25f35b",
   "condizione": "il giro del CANCELLAMI e' percorso intero: ogni archivio che conteneva il dato e' pulito oppure DICHIARATO trattenuto per legge col suo perche', e il dato non si rilegge dai byte di quelli da pulire",
   "denominatore": 7,
   "esito": true,
-  "impronta": "d9931ea251e1",
+  "impronta": "27ee5c0a8a31",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -972,14 +972,14 @@
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
    "fase156_erasure": "066747d5b16a",
-   "fase163_accettazioni": "1d5e40ffdade",
+   "fase163_accettazioni": "2a19f989461c",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-27T21:26:23"
+  "quando": "2026-12-28T01:32:33"
  },
  "a6c9694a48f1": {
   "blocco": 2,
@@ -1110,11 +1110,11 @@
  "bf93b1c1b0ce": {
   "blocco": 7,
   "comando": "python collaudi/esame_pannello_soldi.py --scrivi",
-  "commit": "3cd12f9",
+  "commit": "e25f35b",
   "condizione": "il pannello dice sempre la verita' sui suoi soldi (nessun saldo stimato)",
   "denominatore": 20,
   "esito": true,
-  "impronta": "73564f99357c",
+  "impronta": "c915b1dbcd4d",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -1123,10 +1123,10 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "f3a2b0bbef35"
+   "fase88_registro_host": "3b8fb4fb0e79"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:47"
+  "quando": "2026-12-28T01:32:46"
  },
  "c3cf3da4543f": {
   "blocco": 1,
@@ -1495,11 +1495,11 @@
  "ec84faaea398": {
   "blocco": 2,
   "comando": "python collaudi/esame_prenotazioni.py --scrivi",
-  "commit": "0826072",
+  "commit": "e25f35b",
   "condizione": "la macchina a stati copre cancellazioni, modifiche, no-show e sovra-affitto",
   "denominatore": 34,
   "esito": true,
-  "impronta": "38db0ffe98dd",
+  "impronta": "55a925bc333d",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1509,14 +1509,14 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "3cd1ba4258dd",
-   "fase59_concierge": "f6510d2c2869",
+   "fase59_concierge": "e6c8142c898a",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-27T14:47:23"
+  "quando": "2026-12-28T01:32:30"
  },
  "eec63adbaf5b": {
   "blocco": 3,
@@ -1543,11 +1543,11 @@
  "f10f35b6a7b3": {
   "blocco": 2,
   "comando": "python collaudi/esame_ical.py --scrivi",
-  "commit": "0826072",
+  "commit": "e25f35b",
   "condizione": "iCal ha una difesa dal RITARDO 15 min-2 ore (oggi: zero, e' la finestra delle prenotazioni fantasma)",
   "denominatore": 24,
   "esito": true,
-  "impronta": "38db0ffe98dd",
+  "impronta": "55a925bc333d",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1557,14 +1557,14 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "3cd1ba4258dd",
-   "fase59_concierge": "f6510d2c2869",
+   "fase59_concierge": "e6c8142c898a",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-27T14:47:36"
+  "quando": "2026-12-28T01:31:40"
  },
  "f132bc4f619c": {
   "blocco": 10,
@@ -1580,11 +1580,11 @@
  "f5d22a937896": {
   "blocco": 2,
   "comando": "python collaudi/esame_gare.py --scrivi",
-  "commit": "0826072",
+  "commit": "e25f35b",
   "condizione": "il blocco atomico regge sotto gara (misurato: 10 giri x 24 agenti, 1 conferma)",
   "denominatore": 51,
   "esito": true,
-  "impronta": "38db0ffe98dd",
+  "impronta": "55a925bc333d",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
@@ -1594,14 +1594,14 @@
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
    "fase58_channel_manager": "3cd1ba4258dd",
-   "fase59_concierge": "f6510d2c2869",
+   "fase59_concierge": "e6c8142c898a",
    "fase62_predictive_noshow": "c24b0e7953a2",
    "fase67_coda_intelligente": "3fa3954e9d4e",
    "fase71_commitment": "5377fc684e79",
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-27T14:47:34"
+  "quando": "2026-12-28T01:32:09"
  },
  "fb42414c3b6b": {
   "blocco": 3,

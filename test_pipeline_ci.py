@@ -13225,6 +13225,24 @@ class TestIlBancoSIPUOGIUDICAREANCHEFUORIDALCONTENITORE(unittest.TestCase):
                             "il file di %s non si chiama %s: `db(nome)` cerca `nome + .db`, "
                             "e con un altro nome non lo trova mai" % (chi, atteso))
 
+    def test_il_banco_CONFERMA_SOLO_I_SUOI_HOST_e_il_server_li_riconosce(self):
+        """Voce 316: online incassa solo un'impresa confermata, e il VIES vero non conferma i
+        numeri del banco. La sua simulazione deve bastare alla regola vera (`_piva_confermata`)
+        e non toccare gli host che il banco non ha creato."""
+        from fase83_server import _piva_confermata
+        from fase88_registro_host import crea_registro_host
+        conferma = self._funzione_del_banco("conferma_imprese")
+        cartella = tempfile.mkdtemp(prefix="banco_imprese_")
+        self.assertEqual(self._con_cartella_dichiarata(cartella, lambda: conferma(["x"])), 0,
+                         "senza registro degli host nessuno e' confermato")
+        registro = crea_registro_host(os.path.join(cartella, "registro_host.db"), b"p" * 32)
+        suo = registro.registra("suo@banco.it", "password1", accetta_termini=True).host_id
+        altro = registro.registra("altro@banco.it", "password1", accetta_termini=True).host_id
+        self.assertFalse(_piva_confermata(registro.info_host(suo)))
+        self.assertEqual(self._con_cartella_dichiarata(cartella, lambda: conferma([suo])), 1)
+        self.assertTrue(_piva_confermata(registro.info_host(suo)))
+        self.assertFalse(_piva_confermata(registro.info_host(altro)))
+
     def test_i_database_fuori_posto_NON_si_dichiarano_puliti_senza_aver_guardato(self):
         """Il controllo [9] del banco faceva `os.listdir("/app/data")`: su una macchina
         senza Docker sollevava `FileNotFoundError`, la lista restava vuota e il verdetto

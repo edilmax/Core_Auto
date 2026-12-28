@@ -231,7 +231,7 @@ class TestAccesa(_Base):
     def test_con_partita_iva_VERIFICATA_valida_NON_si_trattiene(self):
         self._accendi()
         self.sis.registro_host.imposta_dati_fiscali(self.hid, {"partita_iva": "IT01234567890",
-                                                               "tipo_soggetto": "individuo"})
+                                                               "tipo_soggetto": "societa"})
         self.assertTrue(self.sis.registro_host.registra_verifica_piva(
             self.hid, "IT01234567890", "valida", "WAPIAAAAaDxc__Zb", "ROSSI MARIO"))
         rif, _q = self._prenota_paga()
@@ -239,6 +239,18 @@ class TestAccesa(_Base):
         self.r._trasferisci_all_host(rif, pieno)
         self.assertEqual(self.connect.chiamate[0][1], pieno)
         self.assertEqual(self._righe(rif, "ritenuta"), [])
+
+    def test_un_privato_con_un_numero_valido_si_trattiene_lo_stesso(self):
+        """Porta 3 (27/12): la ritenuta guarda chi affitta FUORI dall'impresa. Prima un privato
+        che scriveva un numero valido (magari di un altro) la scavalcava."""
+        self._accendi()
+        self.sis.registro_host.imposta_dati_fiscali(self.hid, {"partita_iva": "IT01234567890",
+                                                               "tipo_soggetto": "individuo"})
+        self.assertTrue(self.sis.registro_host.registra_verifica_piva(
+            self.hid, "IT01234567890", "valida", "WAPIAAAAaDxc__Zb", "ROSSI MARIO"))
+        rif, _q = self._prenota_paga()
+        self.r._trasferisci_all_host(rif, self._maturato(rif))
+        self.assertEqual(len(self._righe(rif, "ritenuta")), 1)
 
     def test_partita_iva_DICHIARATA_ma_non_verificata_si_trattiene(self):
         """D23: chi scrive una partita IVA falsa non scavalca la ritenuta."""

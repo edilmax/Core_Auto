@@ -97,6 +97,11 @@ def _schema_tools() -> List[Dict[str, Any]]:
                     "email": {"type": "string"},
                     "ospite_nome": {"type": "string"},
                     "ospite_telefono": {"type": "string"},
+                    "modo_pagamento": {"type": "string", "enum": ["online", "in_struttura"],
+                                       "description": ("online (di serie) o in_struttura: anticipo "
+                                                       "ora, saldo all'arrivo. L'errore "
+                                                       "solo_in_struttura vuol dire che la casa "
+                                                       "accetta solo in_struttura")},
                 },
                 "required": ["quote_token", "email"],
             },
