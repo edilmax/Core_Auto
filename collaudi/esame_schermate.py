@@ -13,7 +13,8 @@ stesso contenitore: lo stesso ambiente sul PC (Docker di WSL) e in CI, come chie
 documentazione di Playwright per le foto. Verde solo se:
   · le precondizioni reggono (Docker c'e', versioni uguali, sei riferimenti presenti, passo in CI);
   · l'AUTOPROVA: con una cifra, una valuta e un pulsante cambiati apposta la prova diventa ROSSA,
-    e su OGNI zona cambiata cadono TUTTI E DUE i giudici (testo e foto) — D18 punto 1;
+    e su OGNI zona cambiata cadono TUTTI E DUE i giudici (testo e foto) — D18 punto 1; e cambiando
+    l'altezza di cio' che sta INTORNO alle zone la prova resta VERDE;
   · il giro vero passa: 3 zone, 6 confronti, nessun errore.
 """
 import json
@@ -50,14 +51,19 @@ TITOLI = {"ospite: il preventivo del checkout": "ospite-preventivo",
 # nel preventivo dell'ospite e nella scheda dell'admin (gli incassi dell'host non ne hanno)
 FALSIFICAZIONI = {"cifra": set(ZONE), "valuta": set(ZONE),
                   "pulsante": {"ospite-preventivo", "admin-scheda-contabile"}}
+# l'altra direzione: cambia qualcosa FUORI dalle zone e la prova deve restare verde (28/12: due rossi
+# in CI a zona identica, per l'altezza di cio' che sta sopra)
+INNOCUE = ("fuori",)
 # un giro misurato il 17/12 sul PC: circa 15 s (quattro giri in 58 s, immagine gia' scaricata).
-# Quattro giri al tetto devono stare nel job `browser` (timeout-minutes) con i suoi altri passi.
+# Tutti i giri al tetto devono stare nel job `browser` (timeout-minutes) con i suoi altri passi.
 TETTO_GIRO_SEC = 180
 
 NON_GUARDA = (
     "le date, le ore, il riferimento della prenotazione, il conto alla rovescia e il nome "
     "dell'errore di rete verso Stripe: cambiano da soli e si riscrivono con testi fissi prima dei "
     "due giudici (le guardano altre prove)",
+    "cio' che sta FUORI dalle zone: per la foto cio' che le precede nella pagina esce dal disegno, "
+    "quindi un riquadro di quelli che coprisse una zona qui non si vede",
     "una sola lingua (italiano), uno schermo (1280x900, desktop), un browser (Chromium)",
     "un pulsante cambiato si prova nel preventivo dell'ospite e nella scheda dell'admin: gli "
     "incassi dell'host non hanno pulsanti",
@@ -239,7 +245,8 @@ def passo_ci_bloccante(testo_ci):
 
 
 def autoprova():
-    """[(nome, ok, motivo)]: ogni falsificazione fa cadere i due giudici sulle sue zone."""
+    """[(nome, ok, motivo)]: ogni falsificazione fa cadere i due giudici sulle sue zone, e cio' che
+    cambia fuori dalle zone non ne fa cadere nessuno."""
     fuori = []
     for falsa, attese in sorted(FALSIFICAZIONI.items()):
         rc, dati, coda = giro(falsifica=falsa)
@@ -252,6 +259,10 @@ def autoprova():
             ok, motivo = False, "uscita %s: il giro non e' arrivato ai test. %s" % (rc, motivo)
         fuori.append(("AUTOPROVA %s: la prova diventa rossa" % falsa, ok,
                       motivo or "rossa su %s, testo e foto" % ", ".join(sorted(attese))))
+    for innocua in INNOCUE:
+        verde, motivi = giro_base(innocua)
+        fuori.append(("AUTOPROVA %s: la prova resta verde" % innocua, verde,
+                      "; ".join(motivi) or "%d zone uguali al riferimento" % len(ZONE)))
     return fuori
 
 
@@ -273,9 +284,9 @@ def precondizioni():
     return all(b for _, b, _ in fuori), fuori
 
 
-def giro_base():
-    """(verde, motivi) del giro senza falsificazioni."""
-    rc, dati, coda = giro()
+def giro_base(innocua=""):
+    """(verde, motivi) di un giro che dev'essere verde: quello vero, o con un cambio INNOCUO."""
+    rc, dati, coda = giro(falsifica=innocua)
     verde, motivi = giudica_vero(leggi_esito(dati)) if dati is not None else (False, ["nessun esito: %s" % coda])
     if rc != 0 and not motivi:
         motivi.append("uscita %s senza un motivo letto: %s" % (rc, coda))

@@ -16,7 +16,8 @@
  *    alla rovescia (fermato) e il nome dell'errore di rete verso Stripe. Una data sbagliata quindi QUI non si vede: la guardano altre prove.
  * ⛔ FALSIFICA (solo per l'autoprova di `collaudi/esame_schermate.py`): `cifra`, `valuta` o
  *    `pulsante` cambiano la pagina DOPO la normalizzazione, come la cambierebbe un errore nel
- *    codice; la prova DEVE diventare rossa su tutti e due i giudici.
+ *    codice; la prova DEVE diventare rossa su tutti e due i giudici. `fuori` cambia l'altezza di
+ *    cio' che sta INTORNO alla zona, e la prova deve restare VERDE: la zona non e' cambiata.
  *
  * Gira SOLO nell'immagine ufficiale mcr.microsoft.com/playwright della versione di package.json
  * (le foto cambiano da un sistema all'altro: la documentazione di Playwright chiede lo stesso
@@ -100,12 +101,54 @@ async function normalizza(zona, riferimento) {
   }, { rif: riferimento || '', segnaposto: SEGNAPOSTO_RIF, falsifica: FALSIFICA });
 }
 
+/** A quale frazione di punto, in verticale, e' nata la foto di riferimento di ogni zona. */
+const FRAZIONE = { 'ospite-preventivo': 5 / 16, 'host-incassi': 5 / 16, 'admin-scheda-contabile': 13 / 16 };
+
+/** La foto di una zona cambia (testo uguale, centinaia di punti diversi) secondo la frazione di
+ *  punto a cui la zona comincia, e quella la decide l'altezza di cio' che le sta SOPRA, che si
+ *  riempie coi suoi tempi (in una finestra centrata, come quella dell'ospite, anche di cio' che
+ *  sta SOTTO). Qui cio' che sta sopra esce dal disegno, anche se compare dopo, le finestre non si
+ *  centrano, e la zona comincia sempre alla frazione della sua foto. Dentro la zona non cambia
+ *  niente. */
+async function isola(zona, frazione) {
+  await zona.evaluate((el, frazione) => {
+    el.setAttribute('data-in-foto', '');
+    for (let n = el.parentElement; n !== document.body; n = n.parentElement) {
+      n.setAttribute('data-in-foto', '');
+      if (getComputedStyle(n).alignItems === 'center') n.style.alignItems = 'flex-start';
+    }
+    const stile = document.createElement('style');
+    stile.textContent = ':has(~ [data-in-foto]){display:none!important}';
+    document.head.append(stile);
+    const y = el.getBoundingClientRect().top + window.scrollY;
+    el.style.position = 'relative';
+    el.style.top = ((frazione - (y - Math.floor(y)) + 1) % 1) + 'px';
+  }, frazione);
+}
+
 /** I due giudici sulla stessa zona. */
 async function giudica(page, zona, nome) {
   await page.mouse.move(-1, -1);
   const testo = await zona.ariaSnapshot();
   expect(testo.length, `la zona ${nome} e' vuota: non c'e' niente da confrontare`).toBeGreaterThan(20);
   expect.soft(testo, `TESTO di ${nome}`).toMatchSnapshot(nome + '-testo.txt');
+  await isola(zona, FRAZIONE[nome]);
+  if (FALSIFICA === 'fuori') {
+    // cio' che sta intorno cambia altezza di una frazione di punto, DOPO l'isolamento: accanto
+    // alla zona (sopra e sotto) e in cima alla pagina
+    await zona.evaluate(el => {
+      let cima = el;
+      while (cima.parentElement !== document.body) cima = cima.parentElement;
+      const riga = altezza => {
+        const d = document.createElement('div');
+        d.style.height = altezza;
+        return d;
+      };
+      el.before(riga('0.3px'));
+      cima.before(riga('0.4px'));
+      el.after(riga('0.5px'));
+    });
+  }
   await expect.soft(zona, `FOTO di ${nome}`).toHaveScreenshot(nome + '.png');
 }
 
