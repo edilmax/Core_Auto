@@ -17355,6 +17355,7 @@ class TestUnMessaggioInChatAvvisaChiLoRiceve(unittest.TestCase):
                          (titolo, tipo, rif))
         self.assertIn(html.escape(T("ms_ospite", "de") % codice_prenotazione(self.rif)), corpo)
         self.assertIn("https://banco.invalid/host.html", corpo)
+        self.assertIn(">%s</a>" % T("b_pannello", "de"), corpo)
         self.assertNotIn("chiuso fuori", corpo, "il testo si legge in chat, non viaggia per email")
         self.assertNotIn(self.v, corpo, "il voucher dell'ospite non va all'host")
 
@@ -17368,6 +17369,7 @@ class TestUnMessaggioInChatAvvisaChiLoRiceve(unittest.TestCase):
                          (titolo, tipo, rif))
         self.assertIn(html.escape(T("ms_host", "fr") % codice_prenotazione(self.rif)), corpo)
         self.assertIn("https://banco.invalid/voucher/" + self.v + "?lang=fr", corpo)
+        self.assertIn(">%s</a>" % T("apri_voucher", "fr"), corpo)
         self.assertNotIn("/host.html", corpo)
 
     def test_anche_una_foto_di_prova_avvisa_l_host(self):

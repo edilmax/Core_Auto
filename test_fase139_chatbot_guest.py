@@ -355,9 +355,13 @@ class TestIlDeskDellaHome(unittest.TestCase):
             "it": ("come vi contatto? mi serve assistenza", "non riesco a entrare in casa",
                    "l'host non risponde", "la porta \u00e8 chiusa a chiave: sono chiuso fuori",
                    "le chiavi non funzionano", "ho un problema con la casa",
-                   "c\u2019\u00e8 un problema in bagno", "voglio fare un reclamo", "\u00e8 un'emergenza"),
+                   "c\u2019\u00e8 un problema in bagno", "voglio fare un reclamo", "\u00e8 un'emergenza",
+                   "la chiave non apre", "la porta non si apre", "sono bloccato fuori dalla casa",
+                   "voglio parlare con una persona", "ho bisogno di aiuto", "mi avete truffato",
+                   "c'\u00e8 una fuga di gas"),
             "en": ("I need customer service", "I can\u2019t get in", "we are locked out",
-                   "the host is not answering", "the key is not working",
+                   "the host is not answering", "the key is not working", "the key does not work",
+                   "the wifi isn't working", "there is a gas leak",
                    "I have a problem with the house", "this is an emergency",
                    "I want to make a complaint")}
         for lingua, testi in frasi.items():
@@ -384,9 +388,18 @@ class TestIlDeskDellaHome(unittest.TestCase):
                 ("how does it work?", "come_funziona"),
                 ("posso fidarmi?", "fiducia"),
                 ("a che ora consegnate le chiavi?", "checkin"),
-                ("se cancello, il rimborso?", "cancellazione")):
+                ("se cancello, il rimborso?", "cancellazione"),
+                ("is there a key box?", "checkin"), ("are pets ok?", "animali"),
+                ("my cat, too", "animali"), ("Hi!", "saluto")):
             with self.subTest(testo=testo):
                 self.assertEqual(atteso, classifica_intento(testo))
+
+    def test_una_parola_corta_dentro_un_altra_non_conta(self):
+        """Voce 416: «chiave» non e' «hi» e «bloccato» non e' «cat»."""
+        for testo in ("la chiave gira a vuoto", "il riscaldamento \u00e8 bloccato", "petrolio in casa",
+                      "monkeys on the roof"):
+            with self.subTest(testo=testo):
+                self.assertEqual("fallback", classifica_intento(testo))
 
     def test_chi_non_viene_capito_sa_dove_trovare_una_persona(self):
         """Voce 416: nessun elenco di frasi le prende tutte. Il «non ho capito» indica i Contatti."""
@@ -398,6 +411,29 @@ class TestIlDeskDellaHome(unittest.TestCase):
                                   {"testo": testo, "lang": lingua, "slug": slug})
                     self.assertEqual((200, "fallback"), (s, c.get("intento")), c)
                     self.assertIn(pagina, str(c.get("risposta")))
+
+    def test_con_la_citta_nella_barra_chi_ha_un_guaio_legge_prima_dove_scrivere(self):
+        """Voce 416: con la citta' gia' nella barra ogni frase non capita diventa una ricerca. Le
+        case restano, ma PRIMA si legge dove si trova una persona; chi cerca davvero non lo legge."""
+        for lingua, pagina, guai, ricerca in (
+                ("it", "pagina Contatti", ("la casa \u00e8 sporca", "ciao, manca l'acqua", "\u00e8 una truffa"),
+                 "trovami una casa"),
+                ("en", "Contact page", ("no hot water", "hello, nobody is here", "this is a scam"),
+                 "find me a house")):
+            for testo in guai + (ricerca,):
+                with self.subTest(testo=testo):
+                    _s, c = self.g("POST", "/api/chatbot",
+                                   {"testo": testo, "lang": lingua, "citta": "Roma"})
+                    risposta = str(c.get("risposta"))
+                    if testo == ricerca:
+                        self.assertNotIn(pagina, risposta)
+                    else:
+                        self.assertIn(pagina, risposta)
+                    if c.get("intento") == "cerca":
+                        self.assertIn("Loft del Desk", risposta)
+                        self.assertLess(risposta.find(pagina), risposta.index("Loft del Desk"))
+                        self.assertEqual(["loft-desk"], [x["slug"] for x in c["lista"]])
+                    self.assertLess(len(risposta), 1000, "la rotta la taglierebbe")
 
     def test_il_desk_spiega_la_tassa(self):
         s, c = self.g("POST", "/api/chatbot",

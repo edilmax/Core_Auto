@@ -10,6 +10,7 @@ identico (fallback canned). Multilingua leggero (IT/EN). BLINDATO: errore → ri
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("core_auto.chatbot_guest")
@@ -21,9 +22,13 @@ _INTENTI: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
                   "chiusa fuori", "chiusi fuori", "non rispond", "non funziona",
                   "non c'è nessuno", "non c'e' nessuno", "ho un problema",
                   "c'è un problema", "c'e' un problema", "reclamo", "emergenza",
+                  "non apre", "non si apre", "bloccato fuori", "bloccata fuori",
+                  "bloccati fuori", "parlare con una persona", "bisogno di aiuto", "truffat",
+                  "fuga di gas",
                   "can't get in", "cannot get in", "locked out", "not answering",
-                  "not responding", "not working", "doesn't work", "have a problem",
-                  "there is a problem", "complain", "emergency")),
+                  "not responding", "not working", "isn't working", "doesn't work",
+                  "does not work", "have a problem", "there is a problem", "complain",
+                  "emergency", "gas leak")),
     # LA HOME DEL DESK (La Suite, 2026-09-20): senza slug il Concierge TROVA alloggi
     # (ricerca vera del catalogo), parla di FIDUCIA con le macchine reali e di GUADAGNI
     # con i numeri veri di fase98. Prima di tutto: queste domande battono quelle da scheda.
@@ -38,8 +43,8 @@ _INTENTI: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("disponibilita", ("disponibil", "libero", "available", "free", "vacancy")),
     ("servizi", ("servizi", "wifi", "piscina", "parcheggio", "amenities", "pool", "parking")),
     ("posizione", ("dove", "posizione", "indirizzo", "where", "location", "address")),
-    ("checkin", ("check-in", "checkin", "orario", "arrivo", "arrival", "key", "chiavi")),
-    ("animali", ("animali", "cane", "gatto", "pet", "dog", "cat")),
+    ("checkin", ("check-in", "checkin", "orario", "arrivo", "arrival", "key", "keys", "chiavi")),
+    ("animali", ("animali", "cane", "gatto", "pet", "dog", "cat", "pets", "dogs", "cats")),
     ("cancellazione", ("cancell", "rimborso", "refund", "cancel")),
     # L'ASSISTENTE TOTALE (2026-09-22, ordine del fondatore: «la chat deve essere
     # assistente a tutte le domande del progetto: trovare alloggi e tutto»). Chi
@@ -53,19 +58,22 @@ _INTENTI: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
                        "come pago", "pagament", "carta", "voucher",
                        "how does it work", "how to book", "how do i pay",
                        "how do i book", "payment")),
-    ("contatto", ("contatt", "telefono", "assistenz", "parlare con una persona",
-                  "un umano", "contact", "support", "customer service")),
+    ("contatto", ("contatt", "telefono", "assistenz", "un umano", "contact", "support",
+                  "customer service")),
     ("tassa", ("tassa", "city tax", "tourist tax", "tasse")),
     ("saluto", ("ciao", "salve", "buongiorno", "hello", "hi")),
 )
+# Le parole corte stanno dentro le altre («hi» in chiave, «cat» in bloccato): solo intere.
+_PAROLE_INTERE = ("hi", "key", "keys", "pet", "pets", "dog", "dogs", "cat", "cats")
 
 
 def classifica_intento(testo: Any) -> str:
     if not isinstance(testo, str) or not testo.strip():
         return "fallback"
     t = testo.lower().replace("\u2019", "'")        # l'apostrofo dei telefoni
+    parole = set(re.findall(r"\w+", t))
     for intento, chiavi in _INTENTI:
-        if any(k in t for k in chiavi):
+        if any(k in (parole if k in _PAROLE_INTERE else t) for k in chiavi):
             return intento
     return "fallback"
 
@@ -184,8 +192,13 @@ class ChatbotGuest:
             return self._tassa_home(it)
         if intento == "cancellazione":
             return self._cancellazione_home(it)
-        if intento in ("cerca", "prezzo", "disponibilita") or citta_nota or ctx.get("citta"):
+        if intento in ("cerca", "prezzo", "disponibilita"):
             return self._cerca_home(ctx, it, citta_nota, testo)
+        if citta_nota or ctx.get("citta"):
+            # nessuno ha chiesto una casa: puo' essere un guaio (voce 416), prima si dice dove scrivere
+            d = self._cerca_home(ctx, it, citta_nota, testo)
+            d["risposta"] = self._dove_scrivere(it) + "\n" + d["risposta"]
+            return d
         if intento == "saluto":
             return self._out("saluto",
                              "Ciao! Posso TROVARTI un alloggio (dimmi la citta' nella barra "
@@ -316,7 +329,14 @@ class ChatbotGuest:
             "(4) your voucher with the PIN arrives signed by email; "
             "(5) timestamps and documents are certified by European authorities. "
             "And if you're not happy, the refund comes back as credit.")
-        return self._out("fiducia", risposta, "motore")
+        return self._out("fiducia", risposta + " " + self._dove_scrivere(it), "motore")
+
+    @staticmethod
+    def _dove_scrivere(it: bool) -> str:
+        return ("Hai un problema o vuoi una persona? Scrivi dalla pagina Contatti, in fondo al sito."
+                if it else
+                "Got a problem or need a person? Write from the Contact page, at the bottom of the "
+                "site.")
 
     def _chisiamo_home(self, it: bool) -> Dict[str, Any]:
         risposta = (
