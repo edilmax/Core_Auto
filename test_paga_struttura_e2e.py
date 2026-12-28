@@ -1574,6 +1574,298 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
         self.assertEqual(letti, ["pi_charge"], "si legge il pagamento della PENALE")
 
 
+class _Spenta(BaseException):
+    """La spina staccata: nessun `except Exception` la ferma."""
+
+
+class TestLaPenaleInStrutturaSpentaAMeta(_BancoSoldiStruttura):
+    """VOCE 411 (28/12): il segno «rimborsata» si scriveva prima di addebitare la penale. Spento il
+    server in mezzo, l'host restava senza la penale, o la carta dell'ospite aveva pagato e all'host
+    non arrivava niente, e nessun giro la finiva. ORACOLO: una gemella annullata senza guasti."""
+
+    def _tutto(self, rif):
+        gz, p = self.sys.garanzia.stato(rif) or {}, self.sys.payout.info(rif) or {}
+        return {"stato": self.sys.pagamenti_pendenti.info(rif)["stato"],
+                "garanzia": (gz.get("stato"), gz.get("host_riceve_cents")),
+                "bonifico": (p.get("stato"), p.get("minori")), "libro": self._righe(rif)}
+
+    def _spegni(self, b, oggetto, metodo, quando=lambda k: True):
+        """L'ospite annulla e la macchina si spegne appena `metodo` ha fatto il suo."""
+        vero, spenta = getattr(oggetto, metodo), []
+
+        def fa_e_muore(*a, **k):
+            esito = vero(*a, **k)
+            if not spenta and quando(k):
+                spenta.append(1)
+                raise _Spenta(metodo)
+            return esito
+        with mock.patch.object(fase83_server, "_entro_ripensamento", return_value=False), \
+                mock.patch.object(oggetto, metodo, fa_e_muore), self.assertRaises(_Spenta):
+            self._cancella(b["voucher_token"])
+
+    def _invecchia(self, rif, secondi):
+        """Come se il primo clic fosse di `secondi` fa."""
+        pp = self.sys.pagamenti_pendenti
+        d = json.loads(pp.info(rif)["corpo_json"])["cancellazione_decisa"]
+        self.assertTrue(pp.segna_blocco(rif, cancellazione_decisa=dict(
+            d, ts=int(time.time()) - secondi)))
+
+    def _punti(self):
+        s = self.sys
+        return (
+            ("date liberate", s.inventario, "rilascia", lambda k: True),
+            ("carta addebitata", s.carta, "addebita", lambda k: True),
+            ("pagamento scritto", s.pagamenti_pendenti, "segna_blocco", lambda k: "penale_pi" in k),
+            ("riga penale", s.finanza, "movimento", lambda k: k.get("tipo") == "penale_struttura"),
+            ("riga tariffa", s.finanza, "movimento",
+             lambda k: str(k.get("evento_id")).startswith("commissione:penale:")),
+            ("garanzia aperta", s.garanzia, "apri", lambda k: True),
+            ("garanzia divisa", s.garanzia, "chiudi_proporzionale", lambda k: True),
+            ("bonifico scritto", s.payout, "registra_in_attesa", lambda k: True),
+            ("riga del costo", s.finanza, "movimento",
+             lambda k: str(k.get("evento_id")).startswith("costo_gateway:penale:")),
+            ("segno finale", s.pagamenti_pendenti, "marca_da_rimborsare", lambda k: True))
+
+    def test_411_spenta_dopo_ogni_passo_il_giro_la_finisce_come_la_gemella(self):
+        gemella, _c = self._cancellata()
+        atteso = self._tutto(gemella["riferimento"])
+        self.assertEqual((atteso["stato"], atteso["garanzia"], atteso["bonifico"]),
+                         ("rimborsato", ("risolto", 9475), ("in_attesa", 9475)), "ORACOLO")
+        attesi = [("acct_h", 9475, "EUR", gemella["riferimento"], "ch_charge")]
+        for nome, oggetto, metodo, quando in self._punti():
+            with self.subTest(nome):
+                _q, b = self._pagata()
+                rif = b["riferimento"]
+                del _CARTA_ADDEBITI[:]
+                self._spegni(b, oggetto, metodo, quando)
+                # le 48 ore qui sono vere e aperte: vale la decisione del primo clic, non oggi
+                with self.assertNoLogs_("ERROR"):
+                    self.r._finisci_cancellazioni_a_meta()
+                self.assertEqual(atteso, self._tutto(rif))
+                self.assertEqual({(10000, "penale_struttura:" + rif)}, set(_CARTA_ADDEBITI),
+                                 "la carta si chiede sempre con la stessa chiave")
+                attesi.append(("acct_h", 9475, "EUR", rif, "ch_charge"))
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self._giro(PS.ATTESA_PENALE_GIORNI + 2)
+        self.assertEqual(sorted(attesi), sorted(self.connect.bonifici))
+
+    @contextlib.contextmanager
+    def assertNoLogs_(self, livello):
+        """`assertNoLogs` c'e' da Python 3.10, il PC ha il 3.9."""
+        with self.assertLogs("core_auto", level=livello) as log:
+            fase83_server.logger.error("SENTINELLA")
+            yield
+        self.assertEqual(1, len(log.output), log.output)
+
+    def test_411_a_pagamento_scritto_la_carta_non_si_chiede_piu(self):
+        _q, b = self._pagata()
+        self._spegni(b, self.sys.pagamenti_pendenti, "segna_blocco", lambda k: "penale_pi" in k)
+        self._invecchia(b["riferimento"], 30 * 86400)     # nemmeno un mese dopo c'e' un dubbio
+        del _CARTA_ADDEBITI[:]
+        self.r._finisci_cancellazioni_a_meta()
+        self.assertEqual([], _CARTA_ADDEBITI)
+        self.assertEqual(9475, self.sys.payout.info(b["riferimento"])["minori"])
+
+    def test_411_la_chiave_di_stripe_scade_e_la_carta_non_si_addebita_due_volte(self):
+        """Stripe ricorda una chiave per 24 ore: dopo, la stessa richiesta e' un addebito nuovo."""
+        for secondi, chiesta in ((22 * 3600, True), (24 * 3600, False), (-3600, False)):
+            with self.subTest(secondi=secondi):
+                _q, b = self._pagata()
+                rif = b["riferimento"]
+                self._spegni(b, self.sys.carta, "addebita")
+                self._invecchia(rif, secondi)
+                del _CARTA_ADDEBITI[:]
+                with self.assertLogs("core_auto", level="ERROR") as log:
+                    fase83_server.logger.error("SENTINELLA")
+                    self.r._finisci_cancellazioni_a_meta()
+                gridi = [r for r in log.output if "esito_sconosciuto" in r and "ripresa_tardiva" in r]
+                self.assertEqual((chiesta, not chiesta), (bool(_CARTA_ADDEBITI), bool(gridi)))
+                self.assertEqual("rimborsato", self.sys.pagamenti_pendenti.info(rif)["stato"])
+                self.assertEqual(chiesta, self.sys.payout.info(rif) is not None)
+
+    def test_411_una_decisione_senza_l_ora_non_fa_richiedere_la_carta(self):
+        _q, b = self._pagata()
+        rif, pp = b["riferimento"], self.sys.pagamenti_pendenti
+        self._spegni(b, self.sys.carta, "addebita")
+        self.assertTrue(pp.segna_blocco(rif, cancellazione_decisa={
+            "giorni": 5, "ripensamento": False}))
+        del _CARTA_ADDEBITI[:]
+        with self.assertLogs("core_auto", level="ERROR") as log:
+            s, c = self._cancella(b["voucher_token"])         # ripreme l'ospite, non il giro
+        self.assertEqual([], _CARTA_ADDEBITI)
+        self.assertIn("ripresa_tardiva", "\n".join(log.output))
+        self.assertEqual((200, False), (s, c["penale_struttura"]["applicata"]), c)
+
+    def test_411_alla_ripresa_una_carta_rifiutata_chiude_l_annullo(self):
+        """Un «no» sicuro della banca non e' un dubbio: niente penale, e non si riprova per ore."""
+        _q, b = self._pagata()
+        rif = b["riferimento"]
+        self._spegni(b, self.sys.inventario, "rilascia")
+        with mock.patch.object(self.sys.carta, "addebita", return_value={
+                "stato": "fallito", "motivo": "card_declined"}) as carta, \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            self.r._finisci_cancellazioni_a_meta()
+        self.assertEqual(1, carta.call_count)
+        self.assertIn("codice: non_addebitata", "\n".join(log.output))
+        self.assertEqual(("rimborsato", None), (
+            self.sys.pagamenti_pendenti.info(rif)["stato"], self.sys.payout.info(rif)))
+
+    def test_411_la_ripresa_non_sblocca_un_bonifico_fermato_nel_frattempo(self):
+        """L'ospite contesta la penale mentre l'annullo e' a meta': il bonifico fermo resta fermo."""
+        _q, b = self._pagata()
+        rif = b["riferimento"]
+        self._spegni(b, self.sys.payout, "registra_in_attesa")
+        self.assertTrue(self.sys.payout.aggiorna_stato(rif, "trattenuto"))
+        self.assertEqual(1, self.r._finisci_cancellazioni_a_meta())
+        self.assertEqual(("rimborsato", ("trattenuto", 9475)),
+                         (self._tutto(rif)["stato"], self._tutto(rif)["bonifico"]))
+        self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+        self.assertEqual([], self.connect.bonifici)
+
+    def test_411_al_primo_clic_un_passo_che_esplode_non_dice_penale_presa(self):
+        with mock.patch.object(self.sys.carta, "dettagli_pagamento_da_sessione",
+                               side_effect=RuntimeError("giu'")), \
+                self.assertLogs("core_auto", level="ERROR") as log:
+            b, c = self._cancellata()
+        self.assertIs(False, c["penale_struttura"]["applicata"], c)
+        self.assertIn("nessun giro la riprova", "\n".join(log.output))
+        self.assertEqual("rimborsato",
+                         self.sys.pagamenti_pendenti.info(b["riferimento"])["stato"])
+
+    def test_411_ripresa_senza_risposta_da_stripe_resta_in_sospeso_e_poi_si_finisce(self):
+        """Dopo la spina staccata non si sa se la carta ha pagato: dire «nessun addebito» e chiudere
+        sarebbe falso. Si lascia aperta e ci riprova il giro dopo."""
+        guasti = (("blocco_globale", self.r, "_transazioni_bloccate", True),
+                  ("carta_non_recuperata", self.sys.carta, "dettagli_pagamento_da_sessione", None),
+                  ("esito_sconosciuto", self.sys.carta, "addebita",
+                   {"stato": "fallito", "motivo": "eccezione"}))
+        for codice, oggetto, metodo, esito in guasti:
+            with self.subTest(codice):
+                _q, b = self._pagata()
+                rif = b["riferimento"]
+                self._spegni(b, self.sys.carta, "addebita")
+                with mock.patch.object(oggetto, metodo, return_value=esito), \
+                        mock.patch.object(self.r, "_email_cancellazione") as email, \
+                        self.assertLogs("core_auto", level="WARNING") as log:
+                    self.r._finisci_cancellazioni_a_meta()
+                righe = "\n".join(log.output)
+                self.assertEqual("pagato", self.sys.pagamenti_pendenti.info(rif)["stato"], righe)
+                self.assertIn("in sospeso | rif %s | codice: %s"
+                              % (fase83_server._rif_per_registro(rif), codice), righe)
+                self.assertNotIn("nessun addebito", righe)
+                email.assert_not_called()
+                self.assertEqual(1, self.r._finisci_cancellazioni_a_meta())
+                self.assertEqual(("rimborsato", 9475), (
+                    self.sys.pagamenti_pendenti.info(rif)["stato"],
+                    self.sys.payout.info(rif)["minori"]))
+
+    def test_411_una_ripresa_che_esplode_grida_e_non_chiude(self):
+        """Un archivio occupato o un errore nel mezzo della ripresa: la carta ha gia' pagato, e
+        chiudere adesso farebbe perdere la penale all'host."""
+        for quando, metodo in (("prima della carta", "dettagli_pagamento_da_sessione"),
+                               ("durante l'addebito", "addebita")):
+            with self.subTest(quando):
+                _q, b = self._pagata()
+                rif = b["riferimento"]
+                self._spegni(b, self.sys.carta, "addebita")
+                with mock.patch.object(self.sys.carta, metodo, side_effect=RuntimeError("giu'")), \
+                        self.assertLogs("core_auto", level="ERROR") as log:
+                    self.r._finisci_cancellazioni_a_meta()
+                righe = [r for r in log.output if "PENALE STRUTTURA" in r]
+                self.assertEqual(1, len(righe), log.output)
+                self.assertIn("codice: passo_esploso", righe[0])
+                self.assertIn("ci riprova il giro dopo", righe[0])
+                self.assertIn("RuntimeError", righe[0])
+                self.assertEqual("pagato", self.sys.pagamenti_pendenti.info(rif)["stato"])
+                self.assertEqual(1, self.r._finisci_cancellazioni_a_meta())
+                self.assertEqual(9475, self.sys.payout.info(rif)["minori"])
+
+    def _admin(self, rif):
+        rec = self.sys.pagamenti_pendenti.info(rif)
+        return self.g("POST", "/api/admin/rimborso", {
+            "alloggio_id": rec["alloggio_id"], "check_in": rec["check_in"],
+            "check_out": rec["check_out"], "idem_key": rec["idem_key"]}, {"X-Admin-Key": "ak"})
+
+    def test_411_a_meta_ne_l_admin_ne_l_host_la_chiudono_prima_del_giro(self):
+        """La carta ha pagato la penale e nessuno l'ha ancora scritto: chi chiudesse adesso
+        lascerebbe quei soldi a noi, ne' all'host ne' all'ospite."""
+        _q, b = self._pagata()
+        rif = b["riferimento"]
+        self._spegni(b, self.sys.carta, "addebita")
+        with self.assertLogs("core_auto", level="ERROR") as log:
+            s, c = self._admin(rif)
+        self.assertEqual((503, "service_unavailable"), (s, c.get("errore")), c)
+        self.assertIn("decisione_non_tolta", "\n".join(log.output))
+        s, c = self.g("POST", "/api/host/cancella", {"riferimento": rif},
+                      {"X-Host-Token": self.tok})
+        self.assertEqual((409, "gia_cancellata"), (s, c.get("errore")), c)
+        self.assertEqual("pagato", self.sys.pagamenti_pendenti.info(rif)["stato"])
+        self.assertEqual(1, self.r._finisci_cancellazioni_a_meta())
+        self.assertEqual(9475, self.sys.payout.info(rif)["minori"])
+
+    def test_411_un_annullo_rifiutato_non_ferma_il_rimborso_dell_admin(self):
+        """La decisione e' scritta ma le date sono ancora prese: non e' a meta', l'admin puo'."""
+        _q, b = self._pagata()
+        rif = b["riferimento"]
+        self.assertTrue(self.sys.pagamenti_pendenti.segna_blocco(rif, cancellazione_decisa={
+            "giorni": 5, "ripensamento": False, "ts": int(time.time())}))
+        s, c = self._admin(rif)
+        self.assertEqual((200, "rimborsato"),
+                         (s, self.sys.pagamenti_pendenti.info(rif)["stato"]), c)
+
+    def test_411_spenta_la_funzione_non_si_addebita_ma_cio_che_e_preso_va_all_host(self):
+        spenta = mock.patch.dict(os.environ, {"PAGA_STRUTTURA_ATTIVO": "0"})
+        _q, b = self._pagata()
+        rif = b["riferimento"]
+        self._spegni(b, self.sys.carta, "addebita")
+        del _CARTA_ADDEBITI[:]
+        with spenta, self.assertLogs("core_auto", level="WARNING") as log:
+            self.r._finisci_cancellazioni_a_meta()
+        self.assertIn("codice: funzione_spenta", "\n".join(log.output))
+        self.assertEqual(([], "pagato"),
+                         (_CARTA_ADDEBITI, self.sys.pagamenti_pendenti.info(rif)["stato"]))
+        self.assertEqual(1, self.r._finisci_cancellazioni_a_meta(), "riaccesa, si finisce")
+        _q, b = self._pagata()
+        self._spegni(b, self.sys.pagamenti_pendenti, "segna_blocco", lambda k: "penale_pi" in k)
+        with spenta:
+            self.r._finisci_cancellazioni_a_meta()
+        self.assertEqual(9475, self.sys.payout.info(b["riferimento"])["minori"])
+
+    def test_411_cambiato_il_cambio_del_giorno_la_tariffa_resta_quella_scritta(self):
+        """Penale = tariffa + quota dell'host anche se il cambio e' diverso alla ripresa."""
+        _q, b = self._pagata()
+        rif, c = b["riferimento"], self.sys.concierge
+        with mock.patch.object(c, "_fisso_nella_valuta", return_value=400):
+            self._spegni(b, self.sys.finanza, "movimento",
+                         lambda k: str(k.get("evento_id")).startswith("commissione:penale:"))
+        with mock.patch.object(c, "_fisso_nella_valuta", return_value=700):
+            self.r._finisci_cancellazioni_a_meta()
+        self.assertIn(("commissione", 900), self._righe(rif))
+        self.assertEqual((("risolto", 9100), ("in_attesa", 9100)),
+                         (self._tutto(rif)["garanzia"], self._tutto(rif)["bonifico"]))
+
+    def test_411_mentre_si_addebita_nessun_altro_gesto_tocca_i_soldi(self):
+        """La prenotazione resta «pagata» finche' la penale non e' scritta: un rimborso o un secondo
+        clic in mezzo devono aspettare."""
+        vera, liberi = self.sys.carta.addebita, []
+
+        def guarda(**k):
+            def prova():
+                preso = fase83_server._BONIFICI_LOCK.acquire(blocking=False)
+                liberi.append(preso)
+                if preso:
+                    fase83_server._BONIFICI_LOCK.release()
+            filo = threading.Thread(target=prova)
+            filo.start()
+            filo.join()
+            return vera(**k)
+        with mock.patch.object(self.sys.carta, "addebita", guarda):
+            b, _c = self._cancellata()
+        self.assertEqual([False], liberi)
+        s, c = self._cancella(b["voucher_token"])
+        self.assertEqual((200, "gia_cancellata", 1), (s, c["stato"], len(liberi)))
+
+
 class TestIlBuonoInStrutturaLoPaghiamoNoi(_BancoSoldiStruttura):
     """Voce 334 (misurata il 25/12/2026): in struttura l'anticipo prendeva la commissione PIENA su
     un prezzo gia' scontato, quindi i 5 euro del buono uscivano dal saldo dell'host. Online no."""
