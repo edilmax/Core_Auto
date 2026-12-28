@@ -1071,7 +1071,13 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         except Exception:
             rie = None
     servizi = "".join("<li>%s</li>" % e(str(s)) for s in d.get("servizi", []) or [])
-    ld = json.dumps(jsonld_alloggio(d, base_url, rie), ensure_ascii=False)
+    dati_ld = jsonld_alloggio(d, base_url, rie)
+    # voce 406 (d): la media che va a Google la legge anche l'ospite, con come la verifichiamo
+    voto = dati_ld.get("aggregateRating")
+    recensioni = ("<p>Recensioni: %s / 5 (%d)</p><p>%s</p>" % (
+        voto["ratingValue"], voto["reviewCount"], e(_ui("recensioni_verifica", "it")))
+        if voto else "")
+    ld = json.dumps(dati_ld, ensure_ascii=False)
     # neutralizza la chiusura del tag <script> dentro il JSON-LD (anti-XSS): unicode-escape
     ld = ld.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
@@ -1125,7 +1131,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         "<link rel=\"canonical\" href=\"%s/alloggio/%s\">"
         "<script type=\"application/ld+json\">%s</script>%s</head><body>"
         "<h1>%s</h1><p><strong>%s</strong>%s</p><p>%s</p>"
-        "<p>Prezzo: %s %s / notte</p><ul>%s</ul>%s"
+        "<p>Prezzo: %s %s / notte</p>%s<ul>%s</ul>%s"
         # VOCE 203: la home apre un alloggio con `?apri=` (deploy/index.html), non `?slug=`
         "<p><a href=\"/?apri=%s\">Prenota su BookinVIP</a></p></body></html>"
     ) % (
@@ -1136,7 +1142,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         e(d.get("descrizione", "")),
         e(_importo(d.get("prezzo_notte_cents", 0), d.get("valuta", "EUR"))),
         e(d.get("valuta", "EUR")),
-        servizi, faq_html, e(slug),
+        recensioni, servizi, faq_html, e(slug),
     )
 
 

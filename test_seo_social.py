@@ -4,13 +4,15 @@ Open Graph = quando un link /alloggio/slug e' condiviso (WhatsApp/social/aggrega
 un'anteprima RICCA (foto+titolo+prezzo) invece di un link nudo. RSS = syndication autonoma.
 Entrambi ZERO-chiave, sempre-attivi. Vista ROSSA: senza i tag OG / senza il feed, i test falliscono.
 """
+import html
 import json
+import re
 import shutil
 import tempfile
 import unittest
 
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
-from fase83_server import crea_router, feed_rss_xml, pagina_alloggio_html
+from fase83_server import ETICHETTE_UI, crea_router, feed_rss_xml, pagina_alloggio_html
 
 
 class _Base(unittest.TestCase):
@@ -50,6 +52,32 @@ class TestOpenGraph(_Base):
 
     def test_annuncio_inesistente_404(self):
         self.assertIsNone(pagina_alloggio_html(self.sis, "non-esiste", "https://bookinvip.com"))
+
+
+class TestRecensioniSullaPaginaDellAnnuncio(_Base):
+    """VOCE 406 (d): la pagina dava la media delle recensioni a Google e all'ospite non mostrava
+    ne' la media ne' come le verifichiamo. Si guarda cio' che si LEGGE: niente script ne' testata."""
+
+    def _si_legge(self):
+        h = pagina_alloggio_html(self.sis, "casa-roma", "https://bookinvip.com")
+        corpo = re.sub(r"<script.*?</script>", " ", h.split("<body>", 1)[1], flags=re.S)
+        return h, html.unescape(re.sub(r"<[^>]+>", " ", corpo))
+
+    def test_con_recensioni_si_leggono_media_conteggio_e_come_le_verifichiamo(self):
+        for rif, voto in (("rif-1", 5), ("rif-2", 4)):
+            diritto = self.sis.emettitore_recensioni.emetti(rif, "casa-roma")
+            self.assertTrue(self.sis.recensioni.invia(diritto, voto, "bello").ok, "PREMESSA")
+        sorgente, testo = self._si_legge()
+        self.assertIn('"ratingValue": "4.50"', sorgente, "PREMESSA: la media va a Google")
+        self.assertIn("Recensioni: 4.50 / 5 (2)", testo)
+        self.assertIn(ETICHETTE_UI["recensioni_verifica"]["it"], testo)
+
+    def test_senza_recensioni_la_pagina_non_ne_parla(self):
+        sorgente, testo = self._si_legge()
+        self.assertNotIn("aggregateRating", sorgente)
+        self.assertIn("Attico Roma", testo, "PREMESSA: il testo della pagina si legge")
+        self.assertNotIn("Recensioni:", testo)
+        self.assertNotIn(ETICHETTE_UI["recensioni_verifica"]["it"], testo)
 
 
 class TestRSS(_Base):

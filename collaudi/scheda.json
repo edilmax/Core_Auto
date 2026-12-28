@@ -1,4 +1,32 @@
 {
+ "060057a71575": {
+  "blocco": 6,
+  "comando": "python collaudi/esame_recensioni.py --scrivi",
+  "commit": "1b2d783",
+  "condizione": "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
+  "denominatore": 13,
+  "esito": true,
+  "impronta": "6ddae251a81d",
+  "impronte_moduli": {
+   "fase107_traduzione_annunci": "e0fc5c8e8eb1",
+   "fase113_messaggistica": "3b55ae5bcc29",
+   "fase117_wishlist": "59bc3013d29e",
+   "fase121_geo_ricerca": "2a001dc8b497",
+   "fase123_web_push": "674827600458",
+   "fase129_traduzione_recensioni": "2d80591ac6cd",
+   "fase137_fedelta_guest": "5394500c8163",
+   "fase139_chatbot_guest": "f6b7efc772c7",
+   "fase166_geocoder": "162da4a35b88",
+   "fase175_poi_osm": "c1ad5e11dd94",
+   "fase26_ricerca": "c51cf25fe989",
+   "fase57_vetrina": "75a15d2c8514",
+   "fase61_localizzazione": "17a0ddd90dd7",
+   "fase63_recensioni": "5e00244ea3f5",
+   "fase74_sensory_engine": "6f64cb3f6e59"
+  },
+  "motivo": "",
+  "quando": "2026-12-28T18:01:16"
+ },
  "0d33183e3804": {
   "blocco": 3,
   "comando": "python collaudi/esame_accessi.py --casella sonde --scrivi",
