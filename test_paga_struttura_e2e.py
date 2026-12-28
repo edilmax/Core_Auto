@@ -846,6 +846,8 @@ def _stripe_che_legge(url, body, headers):
         return {"id": coda, "balance_transaction": "txn_" + coda[3:]}
     if not body and "/balance_transactions/txn_" in url:
         return {"id": coda, "fee": _FEE[coda[4:]], "net": 0, "currency": "eur"}
+    if not body and "/refunds?" in url:               # voce 414: nessun rimborso su quel pagamento
+        return {"object": "list", "data": []}
     return _fake_fetch(url, body, headers)
 
 
@@ -1153,6 +1155,70 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
                     s, c = self.r.gestisci("POST", "/api/admin/payout/pagato_a_mano", {},
                                            json.dumps({"riferimento": rif}), {"X-Admin-Key": "ak"})
                 self.assertEqual((s, c.get("errore")), atteso, c)
+
+    def test_414_la_penale_resa_dal_cruscotto_non_la_paghiamo_noi_all_host(self):
+        """Il gestore rende la penale all'ospite dal sito di Stripe. Alla prima lettura persa il
+        bonifico partiva slegato, dal nostro saldo, e il pulsante diceva di farlo dalla banca. Reso
+        il solo anticipo, che e' nostro, la penale resta dell'host: dopo un giorno la paga una
+        persona, e nessun giro la ripaga."""
+        vera, avanti = time.time, [0]
+        for reso_su, atteso in (("pi_charge", (409, "fermato_da_una_guardia")),
+                                ("pi_anticipo", (200, None))):
+            with self.subTest(reso_su=reso_su):
+                del self.connect.bonifici[:]
+                avanti[0] = 0
+                b, _c = self._cancellata()
+                rif = b["riferimento"]
+                with mock.patch.object(self.sys.stripe, "addebito_di", return_value=""), \
+                        mock.patch.object(self.sys.stripe, "rimborsi_di",
+                                          side_effect=lambda pi, r=reso_su: {
+                                              "ok": True, "in_corso_cents": 0, "motivo": "",
+                                              "rimborsato_cents": 10000 if pi == r else 0}), \
+                        mock.patch.object(self.connect, "bonifico_di", create=True,
+                                          return_value={"ok": True, "bonifico": None}), \
+                        mock.patch("time.time", lambda: vera() + avanti[0]):
+                    self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+                    self.assertEqual((self.connect.bonifici, self.sys.payout.info(rif)["stato"]),
+                                     ([], "maturato"), "PENALE PAGATA COI NOSTRI SOLDI")
+                    avanti[0] = 24 * 3600 + 60
+                    s, c = self.r.gestisci("POST", "/api/admin/payout/pagato_a_mano", {},
+                                           json.dumps({"riferimento": rif}), {"X-Admin-Key": "ak"})
+                self.assertEqual((s, c.get("errore")), atteso, c)
+                if s == 200:
+                    self.r._ritenta_bonifici_fermi()  # Stripe torna a rispondere
+                    self.assertNotIn(rif, [x[3] for x in self.connect.bonifici], "pagata due volte")
+
+    def test_414_la_penale_resa_in_parte_si_paga_intera_solo_con_la_conferma(self):
+        """Il gestore rende 10 euro dei 100 di penale: all'host ne spettano 94,75 e su Stripe ne
+        restano 90. La differenza (4,75) la mettiamo noi, ma solo se una persona la conferma."""
+        b, _c = self._cancellata()
+        rif = b["riferimento"]
+        vera = time.time
+
+        def premi(**altro):
+            return self.r.gestisci("POST", "/api/admin/payout/pagato_a_mano", {},
+                                   json.dumps(dict({"riferimento": rif}, **altro)),
+                                   {"X-Admin-Key": "ak"})
+        with mock.patch.object(self.sys.stripe, "addebito_di", return_value=""), \
+                mock.patch.object(self.sys.stripe, "rimborsi_di", side_effect=lambda pi: {
+                    "ok": True, "in_corso_cents": 0, "motivo": "",
+                    "rimborsato_cents": 1000 if pi == "pi_charge" else 0}), \
+                mock.patch.object(self.connect, "bonifico_di", create=True,
+                                  return_value={"ok": True, "bonifico": None}):
+            self._giro(PS.ATTESA_PENALE_GIORNI + 1)
+            with mock.patch("time.time", lambda: vera() + 24 * 3600 + 60):
+                s, c = premi()
+                self.assertEqual((409, "ospite_rimborsato_in_parte", 475, 9000, 9475),
+                                 (s, c.get("errore"), c.get("nostri_cents"),
+                                  c.get("restano_cents"), c.get("importo_cents")), c)
+                self.assertEqual("maturato", self.sys.payout.info(rif)["stato"])
+                with self.assertLogs("core_auto", level="WARNING") as log:
+                    s, c = premi(confermo_nostri_cents=475)
+                self.assertEqual((200, 9475), (s, c.get("importo_cents")), c)
+            self.r._ritenta_bonifici_fermi()
+        self.assertEqual([], self.connect.bonifici, "pagata due volte")
+        self.assertIn("4.75 EUR", [r for r in log.output if "la differenza la mettiamo noi" in r
+                                   and rif in r][0])
 
     def test_chi_cancella_legge_nella_sua_lingua_quanto_gli_e_stato_addebitato(self):
         """La pagina diceva solo «Cancellata. Rimborso 0.00 EUR»: l'addebito della penale lo si

@@ -2570,12 +2570,27 @@ class _ConnectCheRicorda:
     def __init__(self):
         self.bonifici = []
 
-    def trasferisci(self, acct, importo, valuta, rif):
+    def trasferisci(self, acct, importo, valuta, rif, source_transaction=""):
+        # il legame si accetta come fa Stripe; lo guarda `_ConnectCheRicordaIlLegame`
         self.bonifici.append((acct, importo, valuta, rif))
         return "tr_%d" % len(self.bonifici)
 
     def bonifico_di(self, acct, rif):
         return {"ok": True, "bonifico": None}       # PR4: la rilettura prima di compensare
+
+
+def _rete_di_un_pagamento_riuscito(u, b, h):
+    """La rete di Stripe per un pagamento riuscito e mai rimborsato. Voce 414: prima di pagare
+    l'host il server chiede l'addebito e i rimborsi, e una rete che non sa rispondere vuol dire
+    «non lo so»: il bonifico aspetta. Chi prova un ospite rimborsato mette il suo Stripe."""
+    ultimo = u.rstrip("/").rsplit("/", 1)[-1]
+    if not b and "/checkout/sessions/" in u:
+        return {"id": ultimo, "payment_status": "paid"}
+    if not b and "/payment_intents/pi_" in u and "?" not in u:
+        return {"id": ultimo, "status": "succeeded", "latest_charge": "ch_" + ultimo[3:]}
+    if not b and "/refunds?" in u:
+        return {"object": "list", "data": []}
+    return {"url": "https://checkout.stripe.test/cs", "id": "cs_1"}
 
 
 class _BancoDeiSoldiDelServer(unittest.TestCase):
@@ -2594,10 +2609,7 @@ class _BancoDeiSoldiDelServer(unittest.TestCase):
         import fase85_pagamenti_stripe as _stripe
         cls._stripe = _stripe
         cls._orig_fetch = _stripe.ProviderStripe._fetch_reale
-        _stripe.ProviderStripe._fetch_reale = staticmethod(
-            lambda u, b, h: {"id": u.rstrip("/").rsplit("/", 1)[-1], "payment_status": "paid"}
-            if not b and "/checkout/sessions/" in u
-            else {"url": "https://checkout.stripe.test/cs", "id": "cs_1"})
+        _stripe.ProviderStripe._fetch_reale = staticmethod(_rete_di_un_pagamento_riuscito)
 
     @classmethod
     def tearDownClass(cls):
@@ -4423,11 +4435,11 @@ class _ConnectCheRifiutaLaPrima(_ConnectCheRicorda):
         super().__init__()
         self.rifiutati = []
 
-    def trasferisci(self, acct, importo, valuta, rif):
+    def trasferisci(self, acct, importo, valuta, rif, source_transaction=""):
         if not self.rifiutati:
             self.rifiutati.append((acct, importo, valuta, rif))
             return None
-        return super().trasferisci(acct, importo, valuta, rif)
+        return super().trasferisci(acct, importo, valuta, rif, source_transaction)
 
 
 class TestUnBonificoTrattenutoNonPartePiu(_BancoDeiSoldiDelServer):
@@ -10249,44 +10261,6 @@ class TestIlBonificoParteDaiSoldiDellOspite(_BancoDelBonificoLegato):
         self.assertEqual(["pi_c1"], self.stripe.addebiti_letti,
                          "l'addebito si legge dal pagamento di QUESTA prenotazione")
 
-    def test_se_l_addebito_non_si_sa_il_bonifico_parte_come_prima_e_lo_dice(self):
-        b = self.pagata("casa-c2", "pi_c2", bloccata=False)
-        rif = b["riferimento"]
-        self.stripe.addebito_di = lambda pi: ""
-        with self.ascolta() as righe:
-            self.giro_orario()
-        dovuto = int(self.sis.garanzia.stato(rif)["host_riceve_cents"])
-        self.assertEqual([("acct_banco", dovuto, "EUR", rif, "")], self.connect.bonifici,
-                         "senza addebito il bonifico deve partire come prima: %r"
-                         % (self.connect.bonifici,))
-        self.assertTrue(self.avvisi_con(righe, "BONIFICO NON LEGATO AL PAGAMENTO"),
-                        "un bonifico non legato parte in silenzio: %r" % (righe,))
-
-    def test_se_la_lettura_dell_addebito_ESPLODE_il_bonifico_parte_e_il_registro_lo_dice(self):
-        b = self.pagata("casa-c3", "pi_c3", bloccata=False)
-
-        def esplode(pi):
-            raise RuntimeError("stripe giu")
-        self.stripe.addebito_di = esplode
-        with self.ascolta() as righe:
-            self.giro_orario()
-        self.assertEqual([""], [x[4] for x in self.connect.bonifici], "%r" % (self.connect.bonifici,))
-        self.assertTrue(self.avvisi_con(righe, "addebito dell'ospite non letto",
-                                        "|exc_info:RuntimeError"), "%r" % (righe,))
-        self.assertTrue(self.avvisi_con(righe, "BONIFICO NON LEGATO AL PAGAMENTO",
-                                        b["riferimento"]), "%r" % (righe,))
-
-    def test_un_legame_con_cio_che_non_e_un_addebito_non_si_manda(self):
-        for i, risposta in enumerate(("pi_c4", "re_1", mock.Mock(), b"ch_1", None)):
-            with self.subTest(risposta=risposta):
-                self.stripe = _StripeCheConosceLAddebito()
-                self.pagata("casa-c4-%d" % i, "pi_c4%d" % i, bloccata=False)
-                self.connect.bonifici.clear()
-                self.stripe.addebito_di = lambda pi, risposta=risposta: risposta
-                self.giro_orario()
-                self.assertEqual([""], [x[4] for x in self.connect.bonifici],
-                                 "legame con %r: %r" % (risposta, self.connect.bonifici))
-
     def test_senza_un_fornitore_che_legge_l_addebito_il_bonifico_parte_come_prima(self):
         for i, fornitore in enumerate((None, object())):
             with self.subTest(fornitore=fornitore):
@@ -10296,6 +10270,437 @@ class TestIlBonificoParteDaiSoldiDellOspite(_BancoDelBonificoLegato):
                 self.giro_orario()
                 self.assertEqual([""], [x[4] for x in self.connect.bonifici],
                                  "%r" % (self.connect.bonifici,))
+
+
+class _ConnectCheRifiutaIlRimborsato(_ConnectCheRicordaIlLegame):
+    """Cio' che Stripe di prova ha risposto il 28/12/2026: un bonifico LEGATO non supera quello che
+    resta dell'addebito dopo i rimborsi («must not exceed the source amount»), uno NON legato
+    parte lo stesso, dal nostro saldo. Qui basta che un rimborso ci sia."""
+
+    def __init__(self, stripe):
+        super().__init__()
+        self.stripe = stripe
+
+    def trasferisci(self, acct, importo, valuta, rif, source_transaction=""):
+        if source_transaction and self.stripe.reso:
+            return None                               # rifiuto certo (4xx)
+        return super().trasferisci(acct, importo, valuta, rif, source_transaction)
+
+    def bonifico_di(self, acct, rif):
+        return {"ok": True, "bonifico": None}
+
+
+class TestVoce414NienteBonificoSeLOspiteHaGiaRiavutoISoldi(_BancoDelBonificoLegato):
+    """VOCE 414 (28/12/2026). Il gestore rimborsa l'ospite dal cruscotto di Stripe: da noi la
+    prenotazione resta pagata. Legato all'addebito, Stripe rifiuta il bonifico; ma (1) il giro lo
+    ritenta a ogni ora, e alla prima lettura persa dell'addebito partiva senza legame, dal nostro
+    saldo; (2) dopo il rifiuto il pulsante «Lo pago io a mano» rispondeva «fai il bonifico dalla
+    banca» senza guardare i rimborsi. Misurati: 148,40 euro nostri per ciascuna strada."""
+
+    GIORNO = 24 * 3600
+
+    def setUp(self):
+        super().setUp()
+        self.stripe.reso, self.stripe.in_corso, self.stripe.muto = 0, 0, False
+        self.stripe.rimborsi_di = lambda pi: (
+            {"ok": False, "rimborsi": [], "rimborsato_cents": 0, "motivo": "rete"}
+            if self.stripe.muto else {"ok": True, "rimborsi": [], "motivo": "",
+                                      "rimborsato_cents": self.stripe.reso,
+                                      "in_corso_cents": self.stripe.in_corso})
+        self.connect = self.sis.connect = _ConnectCheRifiutaIlRimborsato(self.stripe)
+
+    def _corpo(self, rif, **campi):
+        """Riscrive i campi del corpo salvato della prenotazione, e lo rende."""
+        con = sqlite3.connect(os.path.join(self.dir, "p.db"))
+        corpo = json.loads(con.execute("SELECT corpo_json FROM pendenti WHERE riferimento=?",
+                                       (rif,)).fetchone()[0])
+        corpo.update(campi)
+        with con:
+            con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?",
+                        (json.dumps(corpo), rif))
+        con.close()
+        return corpo
+
+    def _fermo(self, rif, righe):
+        self.assertEqual([], self.connect.bonifici, "E' PARTITO UN BONIFICO DAL NOSTRO SALDO")
+        self.assertEqual("maturato", self.sis.payout.stato_di(rif))
+        self.assertTrue(self.avvisi_con(righe, "addebito_non_letto", rif), "%r" % (righe,))
+        self.assertEqual([], self.errori_con(righe, "addebito_non_letto"),
+                         "una lettura persa e' normale: niente ERROR")
+
+    # ── (1) il giro automatico ────────────────────────────────────────────────────────────
+    def test_l_addebito_non_letto_ferma_il_bonifico_e_il_giro_dopo_lo_paga_una_volta(self):
+        def esplode(pi):
+            raise RuntimeError("stripe giu")
+        buona = self.stripe.addebito_di
+        for i, muta in enumerate((esplode, lambda pi: "", lambda pi: "re_1", lambda pi: b"ch_1",
+                                  lambda pi: None, lambda pi: pi)):
+            with self.subTest(caso=i):
+                self.connect.bonifici.clear()
+                rif = self.pagata("casa-l%d" % i, "pi_l%d" % i, bloccata=False)["riferimento"]
+                self.stripe.addebito_di = muta
+                with self.ascolta() as righe:
+                    self.giro_orario()
+                    self.r._ritenta_bonifici_fermi()
+                self._fermo(rif, righe)
+                self.assertEqual(i == 0, bool(self.avvisi_con(
+                    righe, "addebito dell'ospite non letto", "|exc_info:RuntimeError")), righe)
+                self.stripe.addebito_di = buona
+                self.r._ritenta_bonifici_fermi()
+                self.r._ritenta_bonifici_fermi()
+                self.assertEqual(["ch_l%d" % i], [x[4] for x in self.connect.bonifici],
+                                 "l'host in regola va pagato, una volta, legato")
+
+    def test_ospite_rimborsato_dal_cruscotto_e_una_lettura_persa(self):
+        rif = self.pagata("casa-r1", "pi_r1", bloccata=False)["riferimento"]
+        self.stripe.reso = 10 ** 6
+        self.giro_orario()                            # legato: lo rifiuta Stripe
+        self.stripe.addebito_di = lambda pi: ""
+        self.r._ritenta_bonifici_fermi()              # la lettura persa
+        self.assertEqual([], self.connect.bonifici, "PAGATO COI NOSTRI SOLDI")
+        self.assertEqual("maturato", self.sis.payout.stato_di(rif))
+
+    def test_vale_anche_per_i_soldi_che_erano_bloccati_sulla_carta(self):
+        rif = self.pagata("casa-b1", "pi_b1", bloccata=True)["riferimento"]
+        self.r._incassa_blocchi(self.dopo_la_finestra())
+        _deve(self.stripe.pagamenti["pi_b1"] == "succeeded", "PREMESSA: blocco incassato")
+        buona, self.stripe.addebito_di = self.stripe.addebito_di, lambda pi: ""
+        with self.ascolta() as righe:
+            self.giro_orario()
+        self._fermo(rif, righe)
+        self.stripe.addebito_di = buona
+        self.r._ritenta_bonifici_fermi()
+        self.assertEqual(["ch_b1"], [x[4] for x in self.connect.bonifici])
+
+    def test_senza_un_pagamento_da_leggere_il_bonifico_parte_e_lo_dice(self):
+        # niente `pi_` = niente da rileggere: fermarlo vorrebbe dire fermarlo per sempre
+        rif = self.pagata("casa-n1", "pi_n1", bloccata=False)["riferimento"]
+        self._corpo(rif, stripe_pi="")
+        with self.ascolta() as righe:
+            self.giro_orario()
+        self.assertEqual([""], [x[4] for x in self.connect.bonifici])
+        self.assertTrue(self.avvisi_con(righe, "BONIFICO NON LEGATO AL PAGAMENTO", rif))
+
+    def test_si_legge_il_pagamento_GIUSTO(self):
+        """In struttura quello della PENALE (l'anticipo e' nostro). Online quello che la
+        prenotazione tiene (`pagamento_tenuto`): col blocco incassato e la sessione mai salvata
+        `stripe_pi` e' vuoto, e il bonifico partiva slegato come se non ci fosse un pagamento."""
+        chiesti, self.sis.stripe = [], self.stripe
+        self.stripe.addebito_di = lambda pi: chiesti.append(pi) or "ch_x"
+        self.stripe.rimborsi_di = lambda pi: chiesti.append(pi) or {"ok": True}
+        for corpo, giusto in (({"penale_pi": "pi_pen", "stripe_pi": "pi_ant"}, "pi_pen"),
+                              ({"blocco_pi": "pi_blo", "blocco_incassato_ts": 1}, "pi_blo"),
+                              ({"blocco_pi": "pi_blo", "stripe_pi": "pi_blo"}, "pi_blo")):
+            with self.subTest(corpo=corpo):
+                rec = {"riferimento": "r", "corpo_json": json.dumps(corpo)}
+                self.assertEqual("ch_x", self.r._addebito_del_pagamento(rec))
+                self.assertEqual((None, 0), self.r._ospite_gia_rimborsato(rec, 100))
+                self.assertEqual([giusto] * 2, chiesti)
+                del chiesti[:]
+
+    # ── l'allarme: una lettura persa non grida, un giorno intero si' ──────────────────────
+    def test_muto_da_un_giorno_grida_una_volta_al_giorno(self):
+        ora, livelli, aperto = [10 ** 9], [], [self.r._muto_da_un_giorno("rif1")]
+        with mock.patch("time.time", lambda: ora[0]), self.ascolta() as righe:
+            for passo in (0, 86399, 1, 3600, 82799, 1):
+                ora[0] += passo
+                del righe[:]
+                self.r._addebito_muto("rif1")
+                livelli.append(righe[-1].split(":")[0])
+                aperto.append(self.r._muto_da_un_giorno("rif1"))
+                self.assertEqual(livelli[-1] == "ERROR", "Lo pago io a mano" in righe[-1],
+                                 "chi legge l'allarme deve sapere che l'uscita c'e'")
+            self.r._addebito_muto("rif2")             # il conto e' per prenotazione
+            livelli.append(righe[-1].split(":")[0])
+            aperto.append(self.r._muto_da_un_giorno("rif2"))
+        self.assertEqual(["WARNING", "WARNING", "ERROR", "WARNING", "WARNING", "ERROR", "WARNING"],
+                         livelli)
+        # il pulsante si apre al secondo giusto, insieme al primo grido, e resta aperto
+        self.assertEqual([False, False, False, True, True, True, True, False], aperto)
+
+    def test_una_lettura_buona_azzera_il_conto(self):
+        rif = self.pagata("casa-z1", "pi_z1", bloccata=False)["riferimento"]
+        self.r._addebito_muto(rif)
+        self.giro_orario()
+        self.assertEqual({}, self.r._addebiti_muti)
+
+    # ── (2) il pulsante «Lo pago io a mano» ───────────────────────────────────────────────
+    def _premi(self, rif, **altro):
+        with self.ascolta() as righe:
+            s, c = self.g("POST", "/api/admin/payout/pagato_a_mano",
+                          dict({"riferimento": rif}, **altro), {"X-Admin-Key": "ak"})
+        return s, c, righe
+
+    def _a_mano(self, rif):
+        s, c, righe = self._premi(rif)
+        return s, c.get("errore"), righe
+
+    def _rifiutato(self, slug, pi, conto=True):
+        """Il bonifico non parte (rifiuto certo di Stripe, o host senza conto): resta il pulsante."""
+        rif = self.pagata(slug, pi, bloccata=False)["riferimento"]
+        self.stripe.reso = 1
+        if not conto:
+            self.sis.registro_host.imposta_stripe_account(self.hid, "")
+        self.giro_orario()
+        _deve(self.connect.bonifici == [] and self.sis.payout.stato_di(rif) == "maturato",
+              "PREMESSA: bonifico non partito", self.connect.bonifici)
+        self.stripe.reso = 0
+        corpo = self._corpo(rif)
+        return (rif, int(self.sis.payout.info(rif)["minori"]),
+                int(corpo.get("totale_cents") or corpo["prezzo_guest_cents"]))
+
+    def test_a_mano_no_se_l_ospite_ha_gia_riavuto_i_soldi(self):
+        for i, conto in enumerate((True, False)):
+            with self.subTest(conto=conto):
+                rif, quota, pagato = self._rifiutato("casa-a%d" % i, "pi_a%d" % i, conto)
+                for reso, in_corso in ((pagato, 0), (0, pagato), (pagato - 1, 1)):
+                    self.stripe.reso, self.stripe.in_corso = reso, in_corso
+                    for conferma in ({}, {"confermo_nostri_cents": quota}):   # totale: mai
+                        s, c, righe = self._premi(rif, **conferma)
+                        self.assertEqual((409, "fermato_da_una_guardia"), (s, c.get("errore")),
+                                         "IL PANNELLO FA PAGARE L'HOST COI NOSTRI SOLDI")
+                        self.assertTrue(self.errori_con(righe, "ospite_gia_rimborsato", rif))
+                        self.assertEqual("maturato", self.sis.payout.stato_di(rif))
+                # al centesimo: resta giusto la quota dell'host, che si paga
+                self.stripe.reso, self.stripe.in_corso = pagato - quota, 0
+                self.assertEqual(200, self._a_mano(rif)[0])
+
+    # ── b08: il rimborso di cortesia in parte (fondatore, 28/12: «ogniuno il suo») ─────────
+    def _chiede(self, rif, nostri, restano, quota):
+        """Senza la conferma giusta: nessun bonifico, e il pannello sa che cosa chiedere."""
+        def controlla(s, c, righe):
+            self.assertEqual((409, "ospite_rimborsato_in_parte", nostri, restano, quota, "EUR"),
+                             (s, c.get("errore"), c.get("nostri_cents"), c.get("restano_cents"),
+                              c.get("importo_cents"), c.get("valuta")))
+            self.assertEqual("maturato", self.sis.payout.stato_di(rif), "PAGATO SENZA CONFERMA")
+            self.assertEqual([], self.errori_con(righe, rif), "chiedere conferma non e' un guasto")
+            self.assertTrue(self.avvisi_con(righe, "ospite_rimborsato_in_parte", rif))
+        return controlla
+
+    def _nostri_nel_registro(self, righe):
+        return [r for r in righe if "la differenza la mettiamo noi" in r]
+
+    def test_reso_poco_piu_della_nostra_parte_l_host_ha_la_sua_quota_intera(self):
+        """Caso b08: il gestore rende all'ospite, per cortesia, un euro piu' della nostra parte.
+        Stripe rifiuta il bonifico intero e il pulsante rispondeva «fermato»: l'host che ha
+        ospitato non riceveva NIENTE. Ora chi gestisce conferma la cifra che mettiamo noi, l'host
+        ha la sua quota intera UNA volta, e i controlli di sempre non hanno niente da ridire."""
+        import fase186_guardiano
+        import fase199_invarianti
+        rif = self.pagata("casa-c1", "pi_c1", bloccata=False)["riferimento"]
+        corpo, quota = self._corpo(rif), int(self.sis.payout.info(rif)["minori"])
+        pagato = int(corpo["totale_cents"])
+        self.stripe.reso = pagato - quota + 100
+        resta = pagato - self.stripe.reso
+        _deve(0 < resta < quota, "PREMESSA: resta qualcosa, ma non tutta la quota", resta, quota)
+
+        def su_stripe(percorso, _params, _chiave):            # incassati 200, resi dal cruscotto
+            righe = ([{"id": "cs_pi_c1", "payment_status": "paid", "amount_total": pagato,
+                       "currency": "eur", "metadata": {"riferimento": rif}}]
+                     if percorso.startswith("checkout") else
+                     [{"id": "txn_1", "type": "charge", "amount": pagato, "currency": "eur"},
+                      {"id": "txn_2", "type": "refund", "amount": -self.stripe.reso,
+                       "currency": "eur"}])
+            return {"data": righe, "has_more": False}
+
+        def controlli():
+            with mock.patch("fase182_riconciliazione._fetch_reale", su_stripe):
+                g = fase186_guardiano.scansiona(self.sis)
+            # la riconciliazione grida il rimborso che il libro non ha, e deve continuare a farlo
+            self.assertEqual({"riconciliazione_stripe": {
+                "solo_stripe": [], "solo_giornale": [], "importo_diverso": [],
+                "doppio_pagamento": [], "delta_totali": {"rimborsi": {"EUR": self.stripe.reso}}}},
+                g["anomalie"])
+            i = fase199_invarianti.scansiona_db(self.dir)
+            _deve(i["prenotazioni_lette"] > 0, "PREMESSA: gli invarianti leggono qualcosa", i)
+            self.assertEqual(({}, []), (i["violazioni"], i["db_illeggibili"]))
+
+        def come_stripe(acct, importo, valuta, r, source_transaction=""):
+            if source_transaction and importo > resta:            # misurato su Stripe di prova
+                return None
+            return _ConnectCheRicordaIlLegame.trasferisci(self.connect, acct, importo, valuta, r,
+                                                          source_transaction)
+        with mock.patch.object(self.connect, "trasferisci", come_stripe):
+            self.giro_orario()
+            self.r._ritenta_bonifici_fermi()
+            self.assertEqual([], self.connect.bonifici, "il giro non ci mette soldi nostri da solo")
+            controlli()
+            self._chiede(rif, 100, resta, quota)(*self._premi(rif))
+            s, c, righe = self._premi(rif, confermo_nostri_cents=100)
+            self.assertEqual((200, quota), (s, c.get("importo_cents")), "L'HOST RESTA A ZERO")
+            self.r._ritenta_bonifici_fermi()                      # nessun giro lo ripaga
+            self.assertEqual(409, self._premi(rif, confermo_nostri_cents=100)[0], "due volte")
+        self.assertEqual([], self.connect.bonifici, "PAGATO DUE VOLTE: a mano e da Stripe")
+        self.assertEqual("in_transito", self.sis.payout.stato_di(rif))
+        self.assertEqual([quota], [m["importo_cents"] for m in self.sis.finanza.movimenti(rif)
+                                   if m["tipo"] == "payout_host"], "il libro dice un'altra cifra")
+        nel_registro = self._nostri_nel_registro(righe)
+        self.assertEqual(1, len(nel_registro), righe)
+        self.assertIn(rif, nel_registro[0])
+        self.assertIn("1.00 EUR", nel_registro[0])
+        controlli()                                   # il bonifico confermato non aggiunge gridi
+
+    def test_199_resi_su_200_si_paga_solo_vedendo_i_173_euro_nostri(self):
+        rif, quota, pagato = self._rifiutato("casa-b1", "pi_b1")
+        _deve((quota, pagato) == (17400, 20000), "PREMESSA: 174 all'host su 200", quota, pagato)
+        self.stripe.reso = 19900
+        self._chiede(rif, 17300, 100, 17400)(*self._premi(rif))
+        s, c, righe = self._premi(rif, confermo_nostri_cents=17300)
+        self.assertEqual((200, 17400), (s, c.get("importo_cents")))
+        self.assertIn("173.00 EUR", self._nostri_nel_registro(righe)[0])
+
+    def test_la_conferma_vale_solo_al_centesimo_e_solo_se_e_un_intero(self):
+        rif, quota, pagato = self._rifiutato("casa-b2", "pi_b2")
+        self.stripe.reso = pagato - quota + 1
+        chiede = self._chiede(rif, 1, quota - 1, quota)
+        for storta in (None, "1", True, 1.0, [1], {"cents": 1}, 0, -1, 2, quota):
+            with self.subTest(conferma=storta):
+                chiede(*self._premi(rif, confermo_nostri_cents=storta))
+        self.assertEqual(200, self._premi(rif, confermo_nostri_cents=1)[0])
+
+    def test_se_fra_la_domanda_e_la_conferma_l_ospite_riceve_altro_si_richiede(self):
+        rif, quota, pagato = self._rifiutato("casa-b3", "pi_b3")
+        self.stripe.reso = pagato - quota + 100
+        self._chiede(rif, 100, quota - 100, quota)(*self._premi(rif))
+        self.stripe.in_corso = 250                    # anche solo in corso
+        self._chiede(rif, 350, quota - 350, quota)(*self._premi(rif, confermo_nostri_cents=100))
+        self.stripe.in_corso = 0                      # e' fallito: la cifra torna quella di prima
+        self._chiede(rif, 100, quota - 100, quota)(*self._premi(rif, confermo_nostri_cents=350))
+        self.assertEqual(200, self._premi(rif, confermo_nostri_cents=100)[0])
+
+    def test_una_conferma_che_non_serve_non_cambia_niente(self):
+        for i, conferma in enumerate((5000, 0, True, "tutto")):
+            with self.subTest(conferma=conferma):
+                rif, quota, pagato = self._rifiutato("casa-d%d" % i, "pi_d%d" % i)
+                self.stripe.reso = pagato - quota if i else 0
+                s, c, righe = self._premi(rif, confermo_nostri_cents=conferma)
+                self.assertEqual((200, quota), (s, c.get("importo_cents")))
+                self.assertEqual([], self._nostri_nel_registro(righe), "NON mettiamo niente noi")
+
+    def test_la_conferma_giusta_non_apre_nessun_altra_guardia(self):
+        rif, quota, pagato = self._rifiutato("casa-b4", "pi_b4")
+        self.stripe.reso = pagato - quota + 100
+        chiuse = (                                    # (chi la chiude, con che cosa, esito)
+            (self.r, "_garanzia_chiusa", False, "garanzia_aperta"),
+            (self.r, "_transazioni_bloccate", True, "transazioni_sospese"),
+            (self.r, "_puo_azione", False, "permesso_negato_ruolo"),
+            (self.r, "_bunker_ok_o_field", False, "bunker_richiesto"),
+            (self.r, "_opera_ritenuta", False, "fermato_da_una_guardia"),
+            (self.r, "_contestazione_in_arrivo", "banca", "fermato_da_una_guardia"),
+            (self.r, "_verifica_payout_bloccato", True, "fermato_da_una_guardia"),
+            (self.r, "_dac7_payout_bloccato", (True, ["cf"]), "fermato_da_una_guardia"),
+            (self.connect, "bonifico_di", {"ok": False, "motivo": "rete", "non_risponde": True},
+             "stripe_non_risponde"),
+            (self.connect, "bonifico_di", {"ok": True, "bonifico": {"id": "tr_gia"}},
+             "gia_su_stripe"),
+            (self.stripe, "rimborsi_di", {"ok": False, "motivo": "rete"}, "stripe_non_risponde"),
+            (self.sis.payout, "aggiorna_stato", False, "registro_non_aggiornato"),
+        )
+        for chi, cosa, risposta, atteso in chiuse:
+            with self.subTest(guardia=cosa, atteso=atteso), \
+                    mock.patch.object(chi, cosa, return_value=risposta, create=True):
+                s, c, righe = self._premi(rif, confermo_nostri_cents=100)
+                self.assertNotEqual(200, s, "LA CONFERMA HA SCAVALCATO " + cosa)
+                self.assertEqual(atteso, c.get("errore"))
+                self.assertEqual("maturato", self.sis.payout.stato_di(rif))
+                self.assertEqual([], self._nostri_nel_registro(righe), "non abbiamo messo niente")
+        # tolte le guardie passa: a fermarla erano loro, non la conferma sbagliata
+        self.assertEqual(200, self._premi(rif, confermo_nostri_cents=100)[0])
+
+    def test_a_mano_no_se_stripe_non_dice_i_rimborsi(self):
+        rif, _q, _p = self._rifiutato("casa-m1", "pi_m1")
+        self.stripe.muto = True
+        s, errore, righe = self._a_mano(rif)
+        self.assertEqual((409, "stripe_non_risponde"), (s, errore))
+        self.assertTrue(self.errori_con(righe, "rimborsi_non_letti", "rete", rif))
+        self.stripe.muto = False
+        self.assertEqual(200, self._a_mano(rif)[0], "senza rimborsi il pulsante serve ancora")
+
+    def test_a_mano_no_se_nessuno_sa_leggere_i_rimborsi(self):
+        rif, _q, _p = self._rifiutato("casa-o1", "pi_o1")
+        for fornitore in (None, object()):
+            self.sis.stripe = fornitore
+            self.assertEqual((409, "stripe_non_risponde"), self._a_mano(rif)[:2], fornitore)
+
+    def test_a_mano_in_struttura_si_confronta_con_la_PENALE(self):
+        rif = self.pagata("casa-s1", "pi_s1", bloccata=False)["riferimento"]
+        rec = dict(self.sis.pagamenti_pendenti.info(rif))
+        rec["corpo_json"] = json.dumps(dict(json.loads(rec["corpo_json"]), penale_pi="pi_pen",
+                                            valuta="USD"))
+        self.sis.finanza.movimento(tipo="penale_struttura", riferimento=rif, soggetto="host:x",
+                                   importo_cents=8800, valuta="USD", evento_id="penale_x",
+                                   causale="penale")
+        for reso, quota, atteso in ((440, 8360, None), (441, 8360, "ospite_rimborsato_in_parte"),
+                                    (8800, 8360, "fermato_da_una_guardia"),
+                                    (0, 8801, None)):   # nessun rimborso: la quota puo' essere di
+            self.stripe.reso = reso                     # piu' (uno sconto pagato da noi)
+            with self.ascolta() as righe:
+                no, nostri = self.r._ospite_gia_rimborsato(rec, quota)
+            self.assertEqual((atteso, 0), ((no or {}).get("errore"), nostri), reso)
+            self.assertEqual(reso == 8800, bool(self.errori_con(
+                righe, "88.00 USD su 88.00 USD: i 83.60 USD")), righe)
+            self.assertEqual(reso == 441, bool(self.avvisi_con(
+                righe, "4.41 USD su 88.00 USD", "83.60 USD", "0.01 USD")), righe)
+
+    def test_a_mano_senza_un_pagamento_da_chiedere_resta_come_prima(self):
+        rif = self.pagata("casa-q1", "pi_q1", bloccata=False)["riferimento"]
+        self._corpo(rif, stripe_pi="")
+        self.stripe.muto = True
+        self.assertEqual((None, 0), self.r._ospite_gia_rimborsato(
+            self.sis.pagamenti_pendenti.info(rif), 100))
+
+    # ── l'uscita: Stripe non fa leggere MAI l'addebito, l'host in regola non resta fermo ──
+    @contextlib.contextmanager
+    def _piu_tardi(self):
+        """Un orologio che si puo' spostare avanti: `scarto[0]` secondi oltre l'ora vera."""
+        vera, scarto = time.time, [0]
+        with mock.patch("time.time", lambda: vera() + scarto[0]):
+            yield scarto
+
+    def _mai_letto(self, slug, pi):
+        rif = self.pagata(slug, pi, bloccata=False)["riferimento"]
+        self.stripe.addebito_di = lambda _pi: ""
+        self.giro_orario()
+        _deve(self.connect.bonifici == [] and self.sis.payout.stato_di(rif) == "maturato",
+              "PREMESSA: addebito muto, bonifico fermo", self.connect.bonifici)
+        return rif
+
+    def test_muto_da_un_giorno_si_paga_a_mano_e_nessun_giro_lo_ripaga(self):
+        with self._piu_tardi() as scarto:
+            rif = self._mai_letto("casa-u1", "pi_u1")
+            for passato in (0, self.GIORNO - 60):
+                scarto[0] = passato
+                self.r._ritenta_bonifici_fermi()
+                self.assertEqual((409, "nessun_rifiuto_certo"), self._a_mano(rif)[:2], passato)
+            scarto[0] = self.GIORNO + 60
+            self.r._ritenta_bonifici_fermi()          # il giro che grida non richiude la porta
+            self.stripe.reso = 10 ** 6                # rimborsato dal cruscotto: nemmeno dopo un giorno
+            self.assertEqual((409, "fermato_da_una_guardia"), self._a_mano(rif)[:2])
+            self.stripe.reso, self.stripe.muto = 0, True
+            self.assertEqual((409, "stripe_non_risponde"), self._a_mano(rif)[:2])
+            self.stripe.muto = False
+            self.assertEqual(200, self._a_mano(rif)[0], "UN HOST IN REGOLA RESTA FERMO PER SEMPRE")
+            self.assertEqual("in_transito", self.sis.payout.stato_di(rif))
+            self.stripe.addebito_di = lambda _pi: "ch_u1"         # Stripe torna a rispondere
+            self.r._ritenta_bonifici_fermi()
+            self.assertEqual([], self.connect.bonifici, "PAGATO DUE VOLTE: a mano e da Stripe")
+
+    def test_dopo_un_bonifico_forse_partito_il_giorno_riparte_da_capo(self):
+        """Il pulsante si apre perche' in quel giorno nessun bonifico e' stato tentato. Se in
+        mezzo uno e' stato tentato e non si sa se e' partito, il giorno si conta da dopo."""
+        with self._piu_tardi() as scarto:
+            rif = self._mai_letto("casa-v1", "pi_v1")
+            muta, vero = self.stripe.addebito_di, self.connect.trasferisci
+            scarto[0] = self.GIORNO - 3600
+            self.stripe.addebito_di = lambda _pi: "ch_v1"
+            self.connect.trasferisci = lambda *a, **k: ""         # esito sconosciuto
+            self.r._ritenta_bonifici_fermi()
+            self.stripe.addebito_di, self.connect.trasferisci = muta, vero
+            for passato, atteso in ((self.GIORNO, 409), (2 * self.GIORNO - 60, 409),
+                                    (2 * self.GIORNO + 60, 200)):
+                scarto[0] = passato
+                self.r._ritenta_bonifici_fermi()
+                self.assertEqual(atteso, self._a_mano(rif)[0], passato)
 
 
 class TestDopoUnaContestazioneDiCartaLaCancellazioneNonLasciaUnBonificoFantasma(
@@ -20651,6 +21056,11 @@ class _LaBancaDellOspite:
     def contestazione_di(self, pi):
         self.chiesti.append(pi)
         return dict(self.esito)
+
+    def rimborsi_di(self, pi):
+        # voce 414: chi ha contestato in banca non e' stato rimborsato da noi
+        return {"ok": True, "rimborsi": [], "rimborsato_cents": 0, "in_corso_cents": 0,
+                "motivo": ""}
 
 
 class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):

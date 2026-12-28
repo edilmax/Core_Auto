@@ -91,6 +91,10 @@ def _fake_stripe(url, body, headers):
             {"id": rid, "status": "succeeded",
              "amount": int((campi.get("amount") or ["0"])[0] or 0)})
         return {"id": rid, "status": "succeeded", "object": "refund"}
+    if "/payment_intents/pi_" in url and not body:
+        # LETTURA -- GET /v1/payment_intents/<pi>: l'addebito a cui si lega il bonifico (voce 414)
+        pi = urlparse(url).path.rsplit("/", 1)[-1]
+        return {"id": pi, "status": "succeeded", "latest_charge": "ch_" + pi[3:]}
     return {"url": "https://stripe.finto/x", "id": "cs_" + secrets.token_hex(8)}
 
 

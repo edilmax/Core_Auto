@@ -858,6 +858,9 @@ SECONDI_RIPENSAMENTO = 48 * 3600          # 172.800: quarantotto ore VERE
 # Per quanto ci fidiamo che Stripe riconosca una chiave anti-doppio gia' usata: puo' dimenticarla
 # dopo un giorno, e da li' la stessa richiesta e' un addebito nuovo. Un'ora di margine.
 _CHIAVE_STRIPE_VIVA_S = 23 * 3600
+# Voce 414: per quanto Stripe puo' non far leggere il pagamento dell'ospite prima che si gridi, e
+# che il bonifico all'host si possa prendere in carico a mano.
+_UN_GIORNO_S = 24 * 3600
 
 
 def _bonifico_fermato(pd: Any, rif: Any) -> bool:
@@ -2724,6 +2727,8 @@ class RouterHTTP:
         self._admin_key = admin_key
         self._base_url = base_url or ""
         self._loc = Localizzatore()
+        # voce 414: riferimento -> (da quando Stripe non fa leggere il pagamento, ultimo ERROR)
+        self._addebiti_muti: Dict[str, Tuple[float, float]] = {}
         # RATE LIMIT autenticazione (fase179), RICALIBRATO il 2026-07-22 dopo che un host
         # VERO e' finito in lockout provando la password (log di produzione). Difende dal
         # brute-force ma NON deve punire chi sbaglia in buona fede (caps-lock, password
@@ -6805,7 +6810,9 @@ class RouterHTTP:
         (verifica dell'host, dati fiscali) lo ripagava con Stripe.
         Dal browser conta solo il riferimento: l'importo e' quello del registro dei bonifici,
         dopo le STESSE guardie del bonifico automatico (`_trasferisci_all_host(a_mano=True)`), e
-        Stripe si rilegge prima (`_bonifico_a_mano`). Tutto dentro `_BONIFICI_LOCK`."""
+        Stripe si rilegge prima (`_bonifico_a_mano`). Tutto dentro `_BONIFICI_LOCK`.
+        `confermo_nostri_cents` serve solo se l'ospite ha gia' riavuto una parte da Stripe: e' la
+        cifra che mettiamo noi, letta da chi preme (`_ospite_gia_rimborsato`, voce 414)."""
         if not self._auth_admin(headers):
             return 401, {"errore": "unauthorized"}
         if not self._bunker_ok_o_field(headers, azione="pagato_a_mano"):
@@ -6853,13 +6860,15 @@ class RouterHTTP:
                              "nota": "il soggiorno non risulta confermato: quei soldi non sono "
                                      "ancora dell'host"}
             esito = self._trasferisci_all_host(rif, int((pd.info(rif) or {}).get("minori") or 0),
-                                               a_mano=True)
+                                               a_mano=True,
+                                               conferma=dati.get("confermo_nostri_cents"))
             riga = pd.info(rif) or {}
         if esito != "":
-            return 409, {"errore": esito or "fermato_da_una_guardia", "riferimento": rif,
-                         "nota": "NON pagarlo a mano: il bonifico non e' stato preso in carico, "
-                                 "e il motivo e' nel registro (Stripe, incasso, ritenuta, "
-                                 "verifica o dati fiscali)"}
+            no = esito if isinstance(esito, dict) else {"errore": esito or "fermato_da_una_guardia"}
+            return 409, dict({"riferimento": rif,
+                              "nota": "NON pagarlo a mano: il bonifico non e' stato preso in "
+                                      "carico, e il motivo e' nel registro (Stripe, incasso, "
+                                      "ritenuta, verifica o dati fiscali)"}, **no)
         logger.warning("ADMIN_ACTION | OGGETTO: %s | AZIONE: pagato_a_mano | IP: %s",
                        _rif_per_registro(rif), self._client_ip(headers))
         return 200, {"stato": "preso_in_carico", "riferimento": rif,
@@ -9421,7 +9430,7 @@ class RouterHTTP:
         if not pd.trattieni_ritenuta(rif, int(riga["importo_cents"])):
             raise RuntimeError("registro dei bonifici non aggiornato")
 
-    def _trasferisci_all_host(self, rif, importo_cents, penale=False, a_mano=False):
+    def _trasferisci_all_host(self, rif, importo_cents, penale=False, a_mano=False, conferma=None):
         """SOLDI ALL'HOST IN AUTOMATICO (strategia fondatore): allo sblocco dell'escrow
         (ok cliente / 24h di silenzio / esito controversia), se l'host ha Stripe collegato
         e la prenotazione era PAGATA online, il netto parte da solo verso il suo conto.
@@ -9434,11 +9443,12 @@ class RouterHTTP:
         vale anche per il bonifico manuale. `penale=True` dalla cancellazione con penale.
         `a_mano=True` solo dal pulsante «Lo pago io a mano» (R1): le STESSE guardie, ma al posto
         del bonifico Connect lo prende in carico una persona (`_bonifico_a_mano`), anche se
-        l'host non ha Stripe. Tutto sotto `_BONIFICI_LOCK`: un bonifico alla volta."""
+        l'host non ha Stripe; `conferma` = i centesimi nostri che ha confermato (voce 414).
+        Tutto sotto `_BONIFICI_LOCK`: un bonifico alla volta."""
         with _BONIFICI_LOCK:
-            return self._trasferisci_sotto_chiave(rif, importo_cents, penale, a_mano)
+            return self._trasferisci_sotto_chiave(rif, importo_cents, penale, a_mano, conferma)
 
-    def _trasferisci_sotto_chiave(self, rif, importo_cents, penale, a_mano):
+    def _trasferisci_sotto_chiave(self, rif, importo_cents, penale, a_mano, conferma=None):
         """Il corpo di `_trasferisci_all_host`, che lo chiama tenendo `_BONIFICI_LOCK`."""
         try:
             if self._transazioni_bloccate():          # kill-switch globale: nessun bonifico
@@ -9616,21 +9626,29 @@ class RouterHTTP:
                                _dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%SZ"))
                 return
             if a_mano:                                # R1: lo paga una persona, non Stripe
-                return self._bonifico_a_mano(rif, host_id, acct, int(importo_cents), valuta)
+                no, nostri = self._ospite_gia_rimborsato(rec, int(importo_cents), conferma)
+                return no or self._bonifico_a_mano(rif, host_id, acct, int(importo_cents), valuta,
+                                                   nostri)
             # COMPITO 41: il bonifico si LEGA all'addebito dell'ospite (`source_transaction`),
             # cosi' non esce dal saldo DISPONIBILE (il 4/10 -0,27 EUR, e per giorni senza i soldi
-            # appena incassati): Stripe lo esegue quando quei soldi ci sono. Addebito non letto
-            # -> come prima, dal saldo disponibile, e il registro lo dice.
+            # appena incassati): Stripe lo esegue quando quei soldi ci sono. Voce 414: il pagamento
+            # c'e' e non si legge -> aspetta. Solo senza un pagamento da leggere esce dal saldo
+            # disponibile, e il registro lo dice.
             addebito = self._addebito_del_pagamento(rec)
             if addebito is None:
                 logger.error("BONIFICO FERMO | codice: corpo_illeggibile | RIF: %s | messaggio: "
                              "il bonifico aspetta, il corpo della prenotazione va sistemato a "
                              "mano", _rif_per_registro(rif))
                 return                                # resta 'maturato'
+            if addebito is False:
+                self._addebito_muto(rif)
+                return                                # resta 'maturato'
+            # PRIMA del tentativo: `_muto_da_un_giorno` vale perche' in quel giorno non ce n'e' uno
+            self._addebiti_muti.pop(rif, None)
             if not addebito:
-                logger.warning("BONIFICO NON LEGATO AL PAGAMENTO | RIF: %s | addebito "
-                               "dell'ospite non letto: il bonifico esce dal saldo disponibile e "
-                               "fallisce se non basta", _rif_per_registro(rif))
+                logger.warning("BONIFICO NON LEGATO AL PAGAMENTO | RIF: %s | la prenotazione non "
+                               "ha un pagamento da leggere: il bonifico esce dal saldo "
+                               "disponibile e fallisce se non basta", _rif_per_registro(rif))
             legame = {"source_transaction": addebito} if addebito else {}
             tid = connect.trasferisci(acct, int(importo_cents), valuta, str(rif), **legame)
             if tid == "":
@@ -9691,7 +9709,7 @@ class RouterHTTP:
         except Exception:
             logger.warning("trasferimento automatico host fallito (ISOLATO)", exc_info=True)
 
-    def _bonifico_a_mano(self, rif, host_id, acct, importo_cents, valuta):
+    def _bonifico_a_mano(self, rif, host_id, acct, importo_cents, valuta, nostri=0):
         """R1 (revisione Trail of Bits del 20/10/2026, «autorizzato» del 21/10): una persona PRENDE
         IN CARICO il bonifico all'host, e da quel momento nessun giro automatico lo paga piu'. Lo
         chiama solo `_trasferisci_all_host(a_mano=True)`, dopo TUTTE le sue guardie (incasso vero,
@@ -9702,7 +9720,8 @@ class RouterHTTP:
         carico solo dopo un RIFIUTO certo di Stripe (la riga `payout_manuale` del giornale): un
         esito sconosciuto non scrive righe, e un bonifico partito puo' non comparire ancora nella
         lista di Stripe; lo chiude il giro orario, che ha la chiave anti-doppio di Stripe e il
-        bonifico a mano no (revisione differenziale del 21/10, RV1). Poi il payout va in
+        bonifico a mano no (revisione differenziale del 21/10, RV1). L'altra porta e' un pagamento
+        che Stripe non fa leggere da un giorno (`_muto_da_un_giorno`). Poi il payout va in
         'in_transito', come un bonifico Connect partito (i soldi sono in viaggio, e le guardie
         anti-doppio che ci sono gia' lo riconoscono), e il giornale scrive `payout_host`.
         Modern Treasury, «Edge cases in complex payment operations» (letta il 21/10/2026): un
@@ -9798,8 +9817,9 @@ class RouterHTTP:
                 return codice
         elif acct:
             fc = getattr(self._sys, "finanza", None)
-            if not (fc is not None and any((m.get("tipo") or "") == "payout_manuale"
-                                           for m in fc.movimenti(rif))):
+            if not (self._muto_da_un_giorno(rif)      # voce 414: nessun tentativo, nessun rifiuto
+                    or (fc is not None and any((m.get("tipo") or "") == "payout_manuale"
+                                               for m in fc.movimenti(rif)))):
                 logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | Stripe non l'ha mai "
                              "RIFIUTATO con certezza: non pagarlo a mano, lo paga il giro orario "
                              "con la chiave anti-doppio di Stripe", _rif_per_registro(rif))
@@ -9836,6 +9856,11 @@ class RouterHTTP:
                        "da pagare adesso dalla banca: nessun giro automatico lo paga piu'",
                        _rif_per_registro(rif), _testo_per_registro(host_id),
                        self._fmt_importo(int(importo_cents), valuta))
+        if nostri:
+            logger.warning("BONIFICO A MANO CON SOLDI NOSTRI | RIF: %s | NOSTRI: %s | l'ospite ha "
+                           "gia' riavuto una parte da Stripe: la differenza la mettiamo noi, "
+                           "confermata da chi gestisce", _rif_per_registro(rif),
+                           self._fmt_importo(nostri, valuta))
         return ""
 
     def _cancellazione_ospite_a_meta(self, rif):
@@ -10130,11 +10155,13 @@ class RouterHTTP:
         """L'id dell'addebito dell'ospite (ch_/py_) per il bonifico legato, letto da Stripe dal
         pagamento salvato sulla prenotazione (`stripe_pi`, anche quello del blocco sulla carta). In
         struttura il bonifico e' quello della penale: `stripe_pi` e' l'anticipo, che e' nostro.
-        "" se non si sa: il fornitore non lo legge o la risposta non e' un addebito. None se il
-        corpo del record e' rotto (I9, decisione A): il bonifico aspetta, lo dice chi chiama."""
+        "" se non c'e' niente da leggere (nessun `pi_`, o un fornitore che non lo legge). None se il
+        corpo del record e' rotto (I9, decisione A): il bonifico aspetta, lo dice chi chiama.
+        False (voce 414, 28/12) se il pagamento c'e' ma questa volta non si e' letto: il bonifico
+        aspetta. Prima partiva senza legame, dal saldo, anche con l'ospite gia' rimborsato dal
+        cruscotto di Stripe: legato, Stripe lo rifiuta (provato su Stripe di prova il 28/12)."""
         try:
-            corpo = _leggi_corpo(rec, "addebito_del_pagamento")
-            pi = corpo.get("penale_pi") or corpo.get("stripe_pi")
+            pi = self._pagamento_del_bonifico(_leggi_corpo(rec, "addebito_del_pagamento"))
         except Exception:
             return None
         fornitore = getattr(self._sys, "stripe", None)
@@ -10142,13 +10169,101 @@ class RouterHTTP:
         if leggi is None:
             return ""
         try:
-            addebito = leggi(str(pi or ""))
+            addebito = leggi(pi)
         except Exception:
             logger.warning("addebito dell'ospite non letto (ISOLATO): il bonifico non si lega",
                            exc_info=True)
-            return ""
-        return addebito if isinstance(addebito, str) and addebito.startswith(("ch_", "py_")) \
-            else ""
+            addebito = None
+        if isinstance(addebito, str) and addebito.startswith(("ch_", "py_")):
+            return addebito
+        return False if pi.startswith("pi_") else ""
+
+    @staticmethod
+    def _pagamento_del_bonifico(corpo):
+        """Il pagamento da cui esce il bonifico all'host, o "". In struttura quello della penale;
+        online quello che la prenotazione tiene (fase162 `pagamento_tenuto`): letto solo da
+        `stripe_pi`, un blocco incassato con la sessione mai salvata sembrava «nessun pagamento»."""
+        from fase162_pagamenti_pendenti import pagamento_tenuto
+        return str(corpo.get("penale_pi") or pagamento_tenuto(corpo))
+
+    def _addebito_muto(self, rif):
+        """Voce 414 (28/12): il bonifico aspetta perche' Stripe non ha fatto leggere il pagamento
+        dell'ospite, e ci riprova il giro dopo. Una lettura persa e' normale: WARNING. Se per un
+        giorno non se ne legge una, un host in regola e' fermo e nessuno lo sa: ERROR, uno al
+        giorno, e il pulsante «Lo pago io a mano» si apre (`_muto_da_un_giorno`). Il conto sta in
+        memoria e riparte a ogni riavvio; dietro resta l'allarme dei 7 giorni del guardiano
+        (`bonifico_fermo`)."""
+        import time as _t
+        adesso = _t.time()
+        dal, detto = self._addebiti_muti.get(rif) or (adesso, adesso)
+        grida = adesso - detto >= _UN_GIORNO_S
+        self._addebiti_muti[rif] = (dal, adesso if grida else detto)
+        (logger.error if grida else logger.warning)(
+            "BONIFICO RIMANDATO | RIF: %s | codice: addebito_non_letto | sottocodice: %s | "
+            "messaggio: Stripe non fa leggere il pagamento dell'ospite: il bonifico non esce dal "
+            "nostro saldo, ci riprova il giro dopo%s", _rif_per_registro(rif),
+            "da_un_giorno" if grida else "una_lettura",
+            "; se l'host non puo' aspettare, «Lo pago io a mano» nella scheda Audit" if grida
+            else "")
+
+    def _muto_da_un_giorno(self, rif):
+        """Voce 414: Stripe non fa leggere il pagamento da un giorno intero? In quel giorno nessun
+        bonifico e' stato tentato (il conto si azzera prima di ogni tentativo), quindi uno partito
+        per un esito sconosciuto Stripe lo mostrerebbe gia': a mano si puo' pagare. Senza,
+        l'host in regola restava fermo per sempre: il rifiuto certo che il pulsante aspetta non
+        arriva mai, perche' il bonifico non si tenta."""
+        import time as _t
+        muto = self._addebiti_muti.get(rif)
+        return muto is not None and _t.time() - muto[0] >= _UN_GIORNO_S
+
+    def _ospite_gia_rimborsato(self, rec, importo_cents, conferma=None):
+        """Voce 414 (28/12): prima di dire «fai il bonifico dalla banca» si chiede a Stripe se i
+        soldi dell'ospite ci sono ancora. Dalla banca Stripe non puo' fermarlo, e con l'ospite
+        rimborsato dal cruscotto il pannello faceva pagare l'host coi nostri soldi.
+        Rimborso di cortesia in parte (fondatore, 28/12: «ogniuno il suo»): l'host ha la sua quota
+        intera e la differenza la mettiamo noi, ma solo se `conferma` e' un intero uguale, al
+        centesimo, alla cifra ricalcolata qui. Col rimborso totale mai.
+        -> (rifiuto per il pannello o None, centesimi nostri confermati)."""
+        rif, sp = rec["riferimento"], getattr(self._sys, "stripe", None)
+        corpo = _leggi_corpo(rec, "ospite_gia_rimborsato")
+        pi = self._pagamento_del_bonifico(corpo)
+        if not pi.startswith("pi_"):
+            return None, 0
+        letto = sp.rimborsi_di(pi) if hasattr(sp, "rimborsi_di") else {}
+        if not letto.get("ok"):
+            logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | codice: "
+                         "rimborsi_non_letti | messaggio: non so se l'ospite ha gia' riavuto i "
+                         "soldi (%s): non pagarlo a mano, riprovare", _rif_per_registro(rif),
+                         _testo_per_registro(letto.get("motivo")))
+            return {"errore": "stripe_non_risponde"}, 0
+        reso = int(letto.get("rimborsato_cents") or 0) + int(letto.get("in_corso_cents") or 0)
+        pagato = (sum(m["importo_cents"] for m in self._sys.finanza.movimenti(rif)
+                      if m["tipo"] == "penale_struttura")
+                  if corpo.get("penale_pi") else _pagato_online_cents(corpo))
+        nostri = reso + importo_cents - pagato
+        if not reso or nostri <= 0:
+            return None, 0
+        valuta = corpo.get("valuta") or "EUR"
+        if reso >= pagato:
+            logger.error("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | codice: "
+                         "ospite_gia_rimborsato | messaggio: su Stripe l'ospite ha gia' riavuto %s "
+                         "su %s: i %s dell'host sarebbero soldi nostri, non pagarlo",
+                         _rif_per_registro(rif), self._fmt_importo(reso, valuta),
+                         self._fmt_importo(pagato, valuta), self._fmt_importo(importo_cents, valuta))
+            return {"errore": "fermato_da_una_guardia"}, 0
+        if type(conferma) is int and conferma == nostri:      # ne' testo ne' vero/falso
+            return None, nostri
+        logger.warning("BONIFICO A MANO NON PRESO IN CARICO | RIF: %s | codice: "
+                       "ospite_rimborsato_in_parte | messaggio: su Stripe l'ospite ha gia' riavuto "
+                       "%s su %s: per i %s dell'host servono %s nostri, e chi gestisce non li ha "
+                       "confermati", _rif_per_registro(rif), self._fmt_importo(reso, valuta),
+                       self._fmt_importo(pagato, valuta), self._fmt_importo(importo_cents, valuta),
+                       self._fmt_importo(nostri, valuta))
+        return {"errore": "ospite_rimborsato_in_parte", "nostri_cents": nostri,
+                "restano_cents": pagato - reso, "importo_cents": importo_cents, "valuta": valuta,
+                "nota": "NON pagarlo ancora: l'ospite ha gia' riavuto una parte. Per dare "
+                        "all'host la sua quota intera la differenza la mettiamo noi: si paga "
+                        "solo rimandando `nostri_cents` in `confermo_nostri_cents`"}, 0
 
     def _host_stripe_link(self, headers):
         """L'host collega il suo conto Stripe (Connect standard, GRATIS): da lì i suoi
