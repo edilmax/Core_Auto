@@ -503,6 +503,30 @@
   "motivo": "[mostrati] il catalogo elenca almeno un annuncio (zero annunci = casella NON misurata) (annunci=0 totale dichiarato=0)",
   "quando": "2026-12-27T14:47:37"
  },
+ "5122e4de1a70": {
+  "blocco": 5,
+  "comando": "python collaudi/esame_contatti.py --scrivi",
+  "commit": "044d473",
+  "condizione": "chiunque -- ospite, host, autorita' -- trova come contattarci e riceve una risposta: una pagina contatti col punto di contatto unico (DSA, artt. 11-12) e i dati del gestore (D.Lgs. 70/2003, art. 7), un modo per segnalare un contenuto illegale (DSA, art. 16), e un ospite in difficolta' all'arrivo sa a chi scrivere a ogni ora: prima un agente stretto sul suo compito, poi Claude, il fondatore solo nei casi estremi",
+  "denominatore": 18,
+  "esito": false,
+  "impronta": "27ee5c0a8a31",
+  "impronte_moduli": {
+   "fase100_dac7": "f587e642ee3b",
+   "fase103_reverse_charge": "5ca652e5af5a",
+   "fase145_contratto_pdf": "070792042938",
+   "fase151_alloggiati_web": "5b6eafbb9654",
+   "fase154_giurisdizioni_marketing": "7edab3faacdd",
+   "fase156_erasure": "066747d5b16a",
+   "fase163_accettazioni": "2a19f989461c",
+   "fase184_marca_temporale": "dd31eb53f86c",
+   "fase185_testi_legali": "8714b4d53a26",
+   "fase205_segnalazioni": "64188a1e6e8a",
+   "fase79_dichiarazione": "fdafb04a19ea"
+  },
+  "motivo": "dopo l'agente automatico il caso passa a Claude",
+  "quando": "2026-12-28T21:53:57"
+ },
  "5522dae9d264": {
   "blocco": 1,
   "comando": "python collaudi/esame_crosshair.py --scrivi",
@@ -1495,11 +1519,11 @@
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "c7f8c16",
+  "commit": "044d473",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
-  "impronta": "8cb319363609",
+  "impronta": "bf4b6f8c1f33",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "3b55ae5bcc29",
@@ -1508,7 +1532,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "f6b7efc772c7",
+   "fase139_chatbot_guest": "acf548236a4c",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -1518,7 +1542,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-28T20:01:56"
+  "quando": "2026-12-28T22:07:22"
  },
  "ec84faaea398": {
   "blocco": 2,

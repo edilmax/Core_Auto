@@ -3400,8 +3400,53 @@ class RouterHTTP:
         if ctx is None:
             return 400, {"errore": "voucher_non_valido"}
         rif, hid = ctx
-        ok = msg.invia(rif, hid, "ospite", "ospite", dati.get("testo"))
+        ok = self._scrivi_in_chat(msg, rif, hid, "ospite", dati.get("testo"))
         return (201, {"stato": "inviato"}) if ok else (422, {"errore": "non_inviato"})
+
+    def _scrivi_in_chat(self, msg, rif, host_id, mittente, testo):
+        """Voce 308: scrive e avvisa chi riceve, una volta ogni quarto d'ora per parte e non a ogni
+        riga. Si guarda PRIMA di scrivere: due messaggi insieme danno due avvisi, mai nessuno."""
+        import time as _t
+        ospite, quarto = mittente == "ospite", int(_t.time()) // 900
+        try:
+            gia_avvisato = any((m["mittente"] == "ospite") is ospite and m["ts"] // 900 == quarto
+                               for m in msg.thread(rif, "ospite"))
+        except Exception:
+            gia_avvisato = False          # `thread` l'ha gia' scritto nel registro: si avvisa
+        ok = bool(msg.invia(rif, host_id, "ospite", mittente, testo))
+        if ok and not gia_avvisato:
+            self._avvisa_messaggio(rif, host_id if ospite else "")
+        return ok
+
+    def _avvisa_messaggio(self, rif, host_id):
+        """L'email a chi riceve, senza il testo (si legge in chat). `host_id` vuoto: ha scritto
+        l'host e si avvisa l'ospite. Non solleva: il messaggio e' gia' in chat."""
+        errore = None
+        try:
+            from fase59_concierge import codice_prenotazione
+            from fase86_email import corpo_messaggio_html, oggetto
+            base = self._base_url or "https://bookinvip.com"
+            if host_id:
+                dest = (self._sys.registro_host.info_host(host_id) or {}).get("email")
+                lang, link = self._lang_host(host_id), base + "/host.html"
+            else:
+                rec = self._sys.pagamenti_pendenti.info(rif) or {}
+                vt = _leggi_corpo(rec, "messaggio_in_chat").get("voucher_token")
+                dest, lang = rec.get("email"), self._lang_da_voucher(vt)
+                link = base + "/voucher/" + vt + "?lang=" + lang if vt else ""
+            if dest and self._sys.email_provider is not None:
+                self._email_bg(dest, oggetto("ms_ogg", lang),
+                               corpo_messaggio_html(codice_prenotazione(rif), link, lang,
+                                                    dall_ospite=bool(host_id)),
+                               template="messaggio_in_chat", riferimento=str(rif))
+                return
+        except Exception as e:
+            errore = e
+        logger.error("AVVISO NON PARTITO | codice: messaggio_senza_avviso | riferimento: %s | "
+                     "messaggio: %s non sa che gli hanno scritto in chat (posta spenta, indirizzo "
+                     "mancante o archivio muto)", _rif_per_registro(rif),
+                     "l'host" if bool(host_id) else "l'ospite", exc_info=errore)
+        _conta_email_ko("messaggio_in_chat")
 
     def _voucher_msg_thread(self, query):
         msg = getattr(self._sys, "messaggistica", None)
@@ -3577,8 +3622,8 @@ class RouterHTTP:
         # e la foto restava ORFANA su disco. Niente bolla -> file rimosso + 503 onesto.
         if ok:
             try:
-                ok = bool(msg.invia(rif, hid, "ospite", "ospite",
-                                    _PREFISSO_PROVA + " " + out["url"]))
+                ok = self._scrivi_in_chat(msg, rif, hid, "ospite",
+                                          _PREFISSO_PROVA + " " + out["url"])
             except Exception:
                 logger.error("prova foto: bolla non scritta (ISOLATO)", exc_info=True)
                 ok = False
@@ -15637,7 +15682,7 @@ class RouterHTTP:
         # L'ospite della chat e' UNO e si chiama 'ospite' (come in `_voucher_chat_ctx`): il
         # guest_id del corpo non decide niente. Una riga con un altro nome faceva restituire a
         # `fase113.thread` un thread VUOTO a ospite, arbitro e subentro (V1 della busta 6).
-        ok = msg.invia(pren, mittente, "ospite", mittente, testo)
+        ok = self._scrivi_in_chat(msg, pren, mittente, mittente, testo)
         return (201, {"stato": "inviato"}) if ok else (422, {"errore": "non_inviato"})
 
     def _msg_thread(self, query, headers):

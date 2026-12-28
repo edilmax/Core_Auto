@@ -754,6 +754,27 @@ _TR = {
     "apri_voucher": {"it": "Apri il voucher", "en": "Open the voucher", "es": "Abrir el bono",
                      "fr": "Ouvrir le bon", "de": "Gutschein öffnen", "pt": "Abrir o voucher",
                      "ja": "バウチャーを開く", "zh": "打开凭证"},
+    # Messaggio nuovo in chat (voce 308)
+    "ms_ogg": {"it": "BookinVIP - Hai un messaggio nuovo", "en": "BookinVIP - You have a new message",
+               "es": "BookinVIP - Tienes un mensaje nuevo", "fr": "BookinVIP - Vous avez un nouveau message",
+               "de": "BookinVIP - Sie haben eine neue Nachricht", "pt": "BookinVIP - Tens uma mensagem nova",
+               "ja": "BookinVIP - 新しいメッセージがあります", "zh": "BookinVIP - 您有一条新消息"},
+    "ms_ospite": {"it": "L'ospite della prenotazione %s ti ha scritto in chat. Rispondi appena puoi: potrebbe avere un problema adesso.",
+                  "en": "The guest of booking %s has written to you in the chat. Please reply as soon as you can: they may have a problem right now.",
+                  "es": "El huésped de la reserva %s te ha escrito en el chat. Responde en cuanto puedas: podría tener un problema ahora mismo.",
+                  "fr": "Le voyageur de la réservation %s vous a écrit dans la messagerie. Répondez dès que possible : il a peut-être un problème en ce moment.",
+                  "de": "Der Gast der Buchung %s hat Ihnen im Chat geschrieben. Bitte antworten Sie so bald wie möglich: Vielleicht hat er gerade ein Problem.",
+                  "pt": "O hóspede da reserva %s escreveu-te no chat. Responde assim que puderes: pode estar com um problema neste momento.",
+                  "ja": "予約 %s のゲストからチャットにメッセージが届いています。今お困りの可能性がありますので、できるだけ早くご返信ください。",
+                  "zh": "预订 %s 的客人在聊天中给您发了消息。对方可能正遇到问题，请尽快回复。"},
+    "ms_host": {"it": "L'host della prenotazione %s ti ha scritto in chat. Leggi e rispondi dal voucher.",
+                "en": "The host of booking %s has written to you in the chat. Read and reply from your voucher.",
+                "es": "El anfitrión de la reserva %s te ha escrito en el chat. Lee y responde desde tu bono.",
+                "fr": "L'hôte de la réservation %s vous a écrit dans la messagerie. Lisez et répondez depuis votre bon.",
+                "de": "Der Gastgeber der Buchung %s hat Ihnen im Chat geschrieben. Lesen und antworten Sie über Ihren Gutschein.",
+                "pt": "O anfitrião da reserva %s escreveu-te no chat. Lê e responde a partir do teu voucher.",
+                "ja": "予約 %s のホストからチャットにメッセージが届いています。バウチャーから確認・返信できます。",
+                "zh": "预订 %s 的房东在聊天中给您发了消息。请从凭证页面查看并回复。"},
 }
 
 
@@ -994,6 +1015,16 @@ def corpo_payout_host_html(importo_cents: int, valuta: str, codice: str,
                  "<p>%s</p>" % (T("p_quota", lg) % (e(codice),
                                                     e(_soldi(importo_cents, valuta)))),
                  _nota(T("p_tempi", lg)))
+
+
+def corpo_messaggio_html(codice: str, link: str, lingua: Any = "en", *,
+                         dall_ospite: bool) -> str:
+    """Email a chi ha ricevuto un messaggio in chat: all'host se `dall_ospite`, se no all'ospite.
+    Il testo del messaggio non c'e': si legge in chat. LOCALIZZATA."""
+    lg = _lingua(lingua)
+    frase, pulsante = ("ms_ospite", "b_pannello") if dall_ospite else ("ms_host", "apri_voucher")
+    return _wrap("#0f4c3a", T("ms_ogg", lg),
+                 "<p>%s</p>" % _html.escape(T(frase, lg) % codice), _btn(link, T(pulsante, lg)))
 
 
 def corpo_reset_password_html(link: str, lingua: Any = "en") -> str:

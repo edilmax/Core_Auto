@@ -8604,6 +8604,16 @@ class _GuardieSugliAttrezziDelLavoro(unittest.TestCase):
         return (esito.returncode, esito.stdout.decode("utf-8", "replace"),
                 time.time() - avvio)
 
+    def _esame_sano_e_guasto(self, attrezzo, guasti):
+        """{guasto: (testo, codice)}, con "" per il giro sano. Ogni giro accende il suo server:
+        tre alla volta, perche' il PC ne regge pochi."""
+        from concurrent.futures import ThreadPoolExecutor
+        giri = [""] + sorted(guasti)
+        with ThreadPoolExecutor(3) as insieme:
+            esiti = insieme.map(
+                lambda g: self._esegui(attrezzo, *(["--guasto", g] if g else [])), giri)
+            return {g: (testo, codice) for g, (codice, testo, _) in zip(giri, esiti)}
+
     def _pagina_sana(self):
         with io.open(os.path.join(self.RADICE, "RIPRENDI_QUI.md"), encoding="utf-8") as f:
             return f.read()
@@ -17306,18 +17316,7 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     def test_VERDE_A_MACCHINA_SANA_E_ROSSO_CON_OGNI_GUASTO(self):
         self.assertEqual(set(self._esame().GUASTI), set(self.ANELLI_ROTTI),
                          "un guasto senza la sua prova non dimostra niente")
-        from concurrent.futures import ThreadPoolExecutor
-        comando = [sys.executable, os.path.join("collaudi", "esame_recensioni.py")]
-
-        def gira(g):
-            p = subprocess.run(  # nosec B603 - il nostro esame, guasti scritti qui  # noqa: S603
-                comando + (["--guasto", g] if g else []), cwd=self.RADICE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            return p.stdout.decode("utf-8", "replace"), p.returncode
-
-        giri = [""] + sorted(self.ANELLI_ROTTI)
-        with ThreadPoolExecutor(3) as insieme:      # tre server alla volta: il PC ne regge pochi
-            uscite = dict(zip(giri, insieme.map(gira, giri)))
+        uscite = self._esame_sano_e_guasto("esame_recensioni.py", self.ANELLI_ROTTI)
         testo, codice = uscite.pop("")
         self.assertEqual(codice, 0, testo[-3000:])
         self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
@@ -17341,6 +17340,76 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                 contextlib.redirect_stdout(muto):
             self.assertEqual(e.principale(["--scrivi"]), 1)
             self.assertEqual(e.principale(["--scrivi", "--guasto", "non-pagata"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
+class TestLEsameDeiContattiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_contatti.py` (Blocco 5: «chiunque ... trova come
+    contattarci e riceve una risposta»). L'esame si ESEGUE, sano e con ogni guasto dentro, e ogni
+    guasto deve far nominare il SUO anello. A macchina sana l'unico rosso ammesso e' il passaggio a
+    Claude, e solo finche' il testo della casella lo chiede: nessuno puo' farlo sparire dall'esame."""
+
+    ANELLI_ROTTI = {
+        "pagina-senza-gestore": ("la pagina dei contatti dice chi siamo",),
+        "segnalazione-muta": ("...e noi lo sappiamo subito",),
+        "chat-che-non-capisce": ("la chat automatica riconosce chi e' in difficolta'",),
+        "host-non-avvisato": ("l'ospite scrive all'host dal voucher e l'host riceve un'email",
+                              "l'host risponde e l'ospite riceve un'email col suo voucher"),
+        "soldi-non-fermi": ("all'arrivo «Segnala un problema» ferma i soldi dell'host",),
+        "dati-nascosti": ("la pagina dei contatti dice chi siamo",),
+        "modulo-nel-vuoto": ("i pulsanti delle pagine chiamano le stesse porte provate qui",),
+        "qualunque-chiave": ("chi non e' dei nostri non legge e non decide",),
+        "email-senza-strada": ("l'ospite scrive all'host dal voucher e l'host riceve un'email",
+                               "l'host risponde e l'ospite riceve un'email col suo voucher"),
+        "frase-dell-altro": ("l'ospite scrive all'host dal voucher e l'host riceve un'email",
+                             "l'host risponde e l'ospite riceve un'email col suo voucher"),
+        "un-avviso-e-basta": ("mezz'ora dopo l'ospite riscrive e l'host lo sa di nuovo",),
+    }
+
+    def _esame(self):
+        return self._carica("esame_contatti.py", "_esame_contatti_sotto_guardia")
+
+    def test_A_MACCHINA_SANA_MANCA_SOLO_CLAUDE_E_OGNI_GUASTO_NOMINA_IL_SUO_ANELLO(self):
+        e = self._esame()
+        self.assertEqual(set(e.GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_contatti.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        if e.CHIEDE_CLAUDE in " ".join(e.condizione().split()):
+            self.assertEqual(codice, 1, testo[-3000:])
+            self.assertRegex(testo, r"ROSSO su \d+ anelli: %s\s*$" % re.escape(e.ANELLO_CLAUDE))
+        else:
+            self.assertEqual(codice, 0, testo[-3000:])
+            self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_O_SENZA_ANELLI_NON_E_UN_VERDE_E_NON_SI_SCRIVE(self):
+        from unittest import mock
+        e = self._esame()
+        tiene, quanti, motivo = e.giudica([])
+        self.assertEqual((tiene, quanti), (False, 0))
+        self.assertIn("NON ESEGUITO", motivo)
+        self.assertEqual(e.giudica([("a", True, ""), ("b", False, "")]), (False, 2, "b"))
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno paga")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "soldi-non-fermi"]), 1)
         registra.assert_not_called()
         self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
 

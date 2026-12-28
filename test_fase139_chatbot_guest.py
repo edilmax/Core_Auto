@@ -340,6 +340,65 @@ class TestIlDeskDellaHome(unittest.TestCase):
         self.assertEqual("contatto", c.get("intento"), "intento sbagliato: %r" % (c,))
         self.assertNotIn("@", r, "il desk ha inventato un indirizzo: %r" % (r,))
 
+    def test_chi_e_in_difficolta_riceve_le_strade_vere_e_nessuna_promessa(self):
+        """Voce 416: la chat non registra e non avvisa nessuno, ma prometteva che la richiesta
+        «arriva a chi la puo' risolvere»; e a chi restava fuori dalla porta rispondeva altro.
+        Ogni frase si prova dalla home e dalla scheda di un alloggio."""
+        from fase160_escrow_garanzia import FINESTRA_ORE_DEFAULT
+        ore = str(FINESTRA_ORE_DEFAULT)
+        attese = {
+            "it": (("automatico", "nessuna persona", "voucher", "Segnala un problema",
+                    ore + " ore", "Contatti", "112"), "risolvere"),
+            "en": (("automatic", "nobody", "voucher", "Report a problem",
+                    ore + " hours", "Contact", "112"), "whoever can solve")}
+        frasi = {
+            "it": ("come vi contatto? mi serve assistenza", "non riesco a entrare in casa",
+                   "l'host non risponde", "la porta \u00e8 chiusa a chiave: sono chiuso fuori",
+                   "le chiavi non funzionano", "ho un problema con la casa",
+                   "c\u2019\u00e8 un problema in bagno", "voglio fare un reclamo", "\u00e8 un'emergenza"),
+            "en": ("I need customer service", "I can\u2019t get in", "we are locked out",
+                   "the host is not answering", "the key is not working",
+                   "I have a problem with the house", "this is an emergency",
+                   "I want to make a complaint")}
+        for lingua, testi in frasi.items():
+            presenti, falsa = attese[lingua]
+            for testo in testi:
+                for slug in ("", "loft-desk"):
+                    with self.subTest(testo=testo, slug=slug):
+                        s, c = self.g("POST", "/api/chatbot",
+                                      {"testo": testo, "lang": lingua, "slug": slug,
+                                       "citta": "Roma"})
+                        self.assertEqual((200, "contatto"), (s, c.get("intento")), c)
+                        risposta = str(c.get("risposta"))
+                        self.assertEqual([], [p for p in presenti if p not in risposta], risposta)
+                        self.assertNotIn(falsa, risposta)
+                        self.assertNotIn("@", risposta)
+                        self.assertLess(len(risposta), 1000, "la rotta la taglierebbe")
+
+    def test_le_frasi_di_difficolta_non_rubano_le_altre_domande(self):
+        """L'altra direzione della voce 416: chi cerca o chiede non finisce ai contatti."""
+        for testo, atteso in (
+                ("cerco casa a Roma, \u00e8 urgente", "cerca"),
+                ("nessun problema, mostrami le case", "cerca"),
+                ("come funziona? come pago?", "come_funziona"),
+                ("how does it work?", "come_funziona"),
+                ("posso fidarmi?", "fiducia"),
+                ("a che ora consegnate le chiavi?", "checkin"),
+                ("se cancello, il rimborso?", "cancellazione")):
+            with self.subTest(testo=testo):
+                self.assertEqual(atteso, classifica_intento(testo))
+
+    def test_chi_non_viene_capito_sa_dove_trovare_una_persona(self):
+        """Voce 416: nessun elenco di frasi le prende tutte. Il «non ho capito» indica i Contatti."""
+        for lingua, testo, pagina in (("it", "la caldaia perde acqua", "Contatti"),
+                                      ("en", "water is leaking from the ceiling", "Contact")):
+            for slug in ("", "loft-desk"):
+                with self.subTest(lingua=lingua, slug=slug):
+                    s, c = self.g("POST", "/api/chatbot",
+                                  {"testo": testo, "lang": lingua, "slug": slug})
+                    self.assertEqual((200, "fallback"), (s, c.get("intento")), c)
+                    self.assertIn(pagina, str(c.get("risposta")))
+
     def test_il_desk_spiega_la_tassa(self):
         s, c = self.g("POST", "/api/chatbot",
                       {"testo": "c'e' la tassa di soggiorno?", "lang": "it"})
