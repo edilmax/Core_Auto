@@ -17297,6 +17297,7 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                            "chi e' stato annullato dall'host non recensisce"),
         "diritto-eterno": ("tre mesi dopo la partenza il diritto e' scaduto",),
         "media-gonfiata": ("la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
+        "ora-del-server": ("...nemmeno col diritto che danno le pagine, all'ora della casa",),
     }
 
     def _esame(self):

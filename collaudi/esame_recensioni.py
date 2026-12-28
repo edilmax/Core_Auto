@@ -7,9 +7,9 @@ avevano ciascuno le sue prove; nessuno percorreva la strada intera, dal preventi
 
 Qui si percorre dalle ROTTE, su un server acceso davvero (HTTP, archivi su file): c'e' chi non
 paga, chi non paga in tempo, chi cancella, chi e' annullato dall'host e chi paga e soggiorna, uno
-contento e uno no; piu' un ospite della casa accanto. Il tempo del soggiorno passa
-spostando l'orologio del registro delle recensioni, non fabbricando un diritto comodo: quello
-presentato e' SEMPRE quello che la rotta della prenotazione ha dato all'ospite.
+contento e uno no; piu' un ospite della casa accanto e uno in una casa a ovest. Il tempo passa
+spostando gli orologi, non fabbricando un diritto comodo: quello presentato e' SEMPRE quello che
+l'ospite ha in mano, dalla rotta della prenotazione o dalle due pagine che ne fanno uno loro.
 
 ⛔ D18, perche' questo strumento MISURA:
   1. misura prima se stesso: se un ospite non prenota, non paga o non cancella, la premessa manca
@@ -31,6 +31,7 @@ import html.parser
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import sys
@@ -39,7 +40,9 @@ import threading
 import time
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
+import zoneinfo
 from unittest import mock
 
 try:
@@ -59,7 +62,7 @@ from piano import BLOCCHI  # noqa: E402
 BLOCCO = 6
 MARCA = "una recensione la scrive solo chi ha soggiornato davvero"
 COMANDO = "python collaudi/esame_recensioni.py --scrivi"
-SLUG, ALTRA = "casa-recensioni", "casa-accanto"
+SLUG, ALTRA, LONTANA = "casa-recensioni", "casa-accanto", "casa-a-ovest"
 SEGRETO_WEBHOOK = "whsec_banco"
 NOTTI = 2
 VOTO, VOTO_BASSO, VOTO_ALTRA = 4, 1, 5      # due voti sulla stessa casa: la media non e' tonda
@@ -81,17 +84,22 @@ GUASTI = {
     "chiuse-ammesse": "recensisce chi non ha pagato in tempo e chi e' stato annullato dall'host",
     "diritto-eterno": "il diritto di recensire non scade mai",
     "media-gonfiata": "la media mostrata e' il voto piu' alto",
+    # il difetto VERO trovato dalla terza porta: le due pagine ce l'avevano (voce 423)
+    "ora-del-server": "il giorno della partenza comincia all'ora del server, non della casa",
 }
 
 NON_GUARDA = (
     "chi paga e non si presenta: per il sistema la prenotazione e' pagata e conclusa",
-    "l'email dopo il soggiorno e la pagina col modulo dei voti (`test_pagina_recensione.py`)",
+    "l'email dopo il soggiorno, e il modulo dei voti premuto in un browser: delle due pagine si "
+    "guarda quando si aprono e che diritto danno (il resto in `test_pagina_recensione.py`)",
     "la prenotazione pagata in struttura: qui si paga tutto online",
     "se il testo di una recensione e' vero, offensivo o comprato: si verifica CHI scrive",
     "il disegno della finestra dell'annuncio nella home: si controlla che la riga ci sia e che "
     "la frase arrivi tradotta, non si apre un browser",
-    "una riga nascosta da un foglio di stile o scritta dello stesso colore dello sfondo: si "
-    "riconosce solo cio' che la pagina stessa dichiara nascosto",
+    "una riga nascosta in altri modi: foglio di stile, colore dello sfondo, trasparente, a "
+    "grandezza zero, fuori dallo schermo, dentro un riquadro chiuso (`details`, `dialog`) o "
+    "dentro video, canvas, iframe, datalist e svg. Si riconoscono solo `hidden`, "
+    "`display:none`, `visibility:hidden` e i pezzi che un browser non mostra mai",
     "una prenotazione cancellata finita oltre le prime 500 della casa "
     "(`test_recensione_purga.py`)",
     "da quando la casella scade: `fase83_server` sta in un altro blocco, e se cambia lui lo vede "
@@ -182,7 +190,8 @@ class Sito:
 
 
 def _pubblica(sito):
-    """Un host con due case: la seconda serve a vedere se i voti si mescolano."""
+    """Un host con tre case: la seconda serve a vedere se i voti si mescolano, la terza se l'ora
+    e' quella della casa: a New York la mezzanotte non e' quella di questo computer ne' della CI."""
     from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
     stato, c = sito.json("/api/host/registrazione", {
         "email": "host@banco-recensioni.it", "password": "passwordlunga1",
@@ -191,10 +200,12 @@ def _pubblica(sito):
     _pretendi(stato == 201, "l'host non si registra: %s %s" % (stato, c))
     chi = {"X-Host-Token": c["token"]}
     oggi = datetime.date.today()
-    for slug, cin in ((SLUG, "IT012034B4ABC1DEFG"), (ALTRA, "IT012034B4ABC2DEFG")):
+    for slug, dove in ((SLUG, {"citta": "Roma", "paese": "IT", "cin": "IT012034B4ABC1DEFG"}),
+                       (ALTRA, {"citta": "Roma", "paese": "IT", "cin": "IT012034B4ABC2DEFG"}),
+                       (LONTANA, {"citta": "New York", "paese": "US"})):
         stato, c = sito.json("/api/host/pubblica", {
-            "slug": slug, "titolo": "Casa delle recensioni", "citta": "Roma", "paese": "IT",
-            "cin": cin, "prezzo_notte_cents": 10000, "capacita": 2}, chi)
+            "slug": slug, "titolo": "Casa delle recensioni", **dove,
+            "prezzo_notte_cents": 10000, "capacita": 2}, chi)
         _pretendi(stato in (200, 201), "l'annuncio non va online: %s %s" % (stato, c))
         stato, c = sito.json("/api/host/disponibilita_range", {
             "alloggio_id": slug, "da": oggi.isoformat(),
@@ -232,6 +243,18 @@ def _recensisci(sito, diritto, voto=VOTO):
     stato, r = sito.json("/api/recensioni", {"token": diritto, "voto": voto, "testo": TESTO,
                                              "lingua": "it"})
     return stato, r.get("motivo", r.get("errore")), bool(r.get("verificata"))
+
+
+def _diritti_in_pagina(sito, voucher, quando):
+    """Il diritto che ognuna delle due pagine dell'ospite ha dentro, aperta a quell'ora."""
+    fuori = {}
+    with mock.patch("time.time", return_value=quando):
+        for pagina in ("recensione", "voucher"):
+            stato, testo = sito.testo("/%s/%s" % (pagina, urllib.parse.quote(voucher)))
+            _pretendi(stato == 200, "la pagina /%s non si apre: %s" % (pagina, stato))
+            trovato = re.search(r'"tok": "([^"]+)"', testo)
+            fuori[pagina] = trovato.group(1) if trovato else ""
+    return fuori
 
 
 def _con_la_data_ritoccata(diritto):
@@ -343,6 +366,11 @@ def _applica(guasto):
         dove, nome = fase63_recensioni.RegistroRecensioni, "riepilogo"
         una = dove.riepilogo
         rotto = lambda s, slug: {**una(s, slug), "media_centesimi": VOTO * 100}  # noqa: E731
+    elif guasto == "ora-del-server":
+        dove, nome = fase83_server, "_mezzanotte_checkout"
+
+        def rotto(partenza, _fuso=""):
+            return int(datetime.datetime.fromisoformat(partenza).timestamp())
     else:
         return lambda: None
     originale = getattr(dove, nome)
@@ -364,7 +392,8 @@ def misura(cartella):
     scontenta = _prenota(sito, 25, "scontenta")
     soggiorna = _prenota(sito, 30, "soggiorna")
     accanto = _prenota(sito, 30, "accanto", ALTRA)
-    for pagante in (annullata, cancella, scontenta, soggiorna, accanto):
+    a_ovest = _prenota(sito, 30, "aovest", LONTANA)
+    for pagante in (annullata, cancella, scontenta, soggiorna, accanto, a_ovest):
         _paga(sito, sistema, pagante)
     stato, c = sito.json("/api/concierge/cancella", {"voucher_token": cancella["voucher_token"]})
     _pretendi(stato == 200, "la cancellazione non riesce: %s %s" % (stato, c))
@@ -395,6 +424,22 @@ def misura(cartella):
     sistema.recensioni._now = lambda: int(sera.timestamp())
     anello("...ne' DURANTE il soggiorno, fino all'ultima sera", _recensisci(sito, diritto),
            (400, "troppo_presto", False))
+    # le due pagine dell'ospite fanno un diritto loro: l'ultima sera a New York, alle 23, qui la
+    # partenza e' gia' cominciata; un'ora e un minuto dopo e' cominciata anche la'
+    undici = int(datetime.datetime.combine(
+        datetime.date.today() + datetime.timedelta(days=30 + NOTTI - 1), datetime.time(23),
+        zoneinfo.ZoneInfo("America/New_York")).timestamp())
+    voucher = a_ovest["voucher_token"]
+    in_anticipo = _diritti_in_pagina(sito, voucher, undici)
+    sistema.recensioni._now = lambda: undici
+    anello("...nemmeno col diritto che danno le pagine, all'ora della casa",
+           {p: _recensisci(sito, d, VOTO_ALTRA)[0] if d else "chiusa" for p, d in in_anticipo.items()},
+           {"recensione": "chiusa", "voucher": "chiusa"})
+    sistema.recensioni._now = lambda: undici + 3660
+    puntuale = _diritti_in_pagina(sito, voucher, undici + 3660)
+    anello("...che si aprono quando la partenza comincia la'",
+           [_recensisci(sito, puntuale[p], VOTO_ALTRA) for p in ("recensione", "voucher")],
+           [(201, "", True), (409, "gia_recensita", False)])
     sistema.recensioni._now = lambda: int(sera.timestamp()) + 92 * 86400
     anello("tre mesi dopo la partenza il diritto e' scaduto", _recensisci(sito, diritto),
            (400, "diritto_scaduto", False))

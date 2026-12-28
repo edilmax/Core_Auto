@@ -20,6 +20,7 @@ import subprocess  # nosec B404 - lancia solo node con lo script della pagina
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import fase85_pagamenti_stripe as _stripe
 from fase63_recensioni import EmettitoreDiritto
@@ -175,6 +176,28 @@ let risposta; const fetch = async () => { if (!risposta) throw Error('rete'); re
         self.assertIsNotNone(pagina)
         self.assertNotIn("recBox", pagina)
         self.assertIn("termine del soggiorno", pagina)
+
+    def test_le_due_pagine_si_aprono_alla_mezzanotte_della_CASA(self):
+        """Voce 423: le pagine usavano la mezzanotte del server, e in una casa a ovest si recensiva
+        a soggiorno in corso. Ora il modulo si apre quando comincia il giorno della partenza la'."""
+        annuncio = self.sis.catalogo.dettaglio_owner("attico")
+        vt = self._vt_con_checkout(-2)
+        partenza = datetime.date.fromisoformat(self.sis.firma.decodifica(vt)["check_out"])
+
+        def diritto(componi):
+            m = re.search(r'"tok":\s*"([^"]+)"', componi(self.sis, vt, "it"))
+            return m and self.sis.firma.decodifica(m.group(1))["nbf"]
+
+        for fuso, ore in (("Pacific/Honolulu", -10), ("Asia/Tokyo", 9)):      # senza ora legale
+            apre = int(datetime.datetime.combine(partenza, datetime.time.min, datetime.timezone(
+                datetime.timedelta(hours=ore))).timestamp())
+            for componi in (pagina_recensione_html, pagina_voucher_html):
+                with self.subTest(fuso=fuso, pagina=componi.__name__), mock.patch.object(
+                        self.sis.catalogo, "dettaglio_owner", return_value={**annuncio, "fuso": fuso}):
+                    with mock.patch("time.time", return_value=apre - 1):
+                        self.assertIsNone(diritto(componi), "aperta a soggiorno in corso")
+                    with mock.patch("time.time", return_value=apre):
+                        self.assertEqual(diritto(componi), apre)
 
     def test_gia_recensita_grazie(self):
         s, o = self.g("POST", "/api/recensioni", {"token": self._diritto_maturo(), "voto": 4})
