@@ -190,20 +190,29 @@ class NotificatorePrenotazione:
 def componi_avviso_host(localizzatore: Any, *, alloggio: str, ci: str, co: str,
                         origine: str = "", riferimento: str = "", pin: str = "",
                         link_pannello: str = "", lingua: str = "it",
-                        calendari_esterni: int = 0):
+                        calendari_esterni: int = 0, annullata: bool = False):
     """Testo LOCALIZZATO dell'avviso host (riusa fase61 'nuova_prenotazione'). `riferimento`
     = codice prenotazione leggibile (BVIP-XXXX-XXXX), `pin` = PIN check-in, uguali al cliente.
     `calendari_esterni` > 0 (fase203, 2026-09-05): l'alloggio ha un feed Airbnb/Booking
     collegato -> l'avviso chiede all'host di BLOCCARE SUBITO le date sull'OTA, perche' il
     loro calendario legge il nostro feed solo ogni 1-3 ore e fino ad allora la sua mano e'
-    l'unica difesa contro la doppia prenotazione dal loro lato."""
+    l'unica difesa contro la doppia prenotazione dal loro lato.
+    `annullata` (voce 408): l'ospite ha annullato; niente PIN, e le date si riaprono."""
     try:
-        testo = localizzatore.notifica("nuova_prenotazione", lingua, alloggio=alloggio,
+        testo = localizzatore.notifica("cancellazione" if annullata else "nuova_prenotazione",
+                                       lingua, alloggio=alloggio,
                                        ci=ci, co=co, origine=origine or "—")
     except Exception:
-        testo = "Nuova prenotazione: %s dal %s al %s." % (alloggio, ci, co)
+        testo = "%s: %s dal %s al %s." % ("Prenotazione annullata" if annullata
+                                          else "Nuova prenotazione", alloggio, ci, co)
     oggetto = "BookinVIP - Nuova prenotazione"
-    if isinstance(calendari_esterni, int) and calendari_esterni > 0:
+    if annullata:
+        oggetto, pin = "BookinVIP - Prenotazione annullata dall'ospite", ""
+        azione = ("\n\nL'ospite ha annullato: non aspettarlo. Le date sono di nuovo libere su "
+                  "BookinVIP." + (" Se le avevi bloccate a mano su Airbnb/Booking, puoi riaprirle."
+                                  if isinstance(calendari_esterni, int) and calendari_esterni > 0
+                                  else ""))
+    elif isinstance(calendari_esterni, int) and calendari_esterni > 0:
         azione = ("\n\nLa prenotazione e' gia' CONFERMATA e segnata a calendario da noi. "
                   "BLOCCA ORA queste date su Airbnb/Booking: il loro calendario legge il "
                   "nostro solo ogni 1-3 ore, e fino ad allora potrebbero vendere le stesse "

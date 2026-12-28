@@ -125,11 +125,15 @@ class TestCheckinPaganti(_Base):
         self.assertFalse(self.completato(v))
 
     def test_il_tetto_e_il_MINORE_fra_paganti_e_capienza(self):
-        """Pagata per 8 su una casa da 6: vale la capienza (6), non i paganti."""
-        v = self.voucher_per(8)
-        self.assertEqual(self.checkin(v, 7)[0], 422, "7 ospiti in una casa da 6")
-        s, out = self.checkin(v, 6)
-        self.assertEqual(s, 200, "6 ospiti in una casa da 6, pagata per 8: %s" % out)
+        """Pagata per 6, poi l'host scende a 4 posti: vale la capienza, non i paganti. (Pagare per
+        piu' persone dei posti non si puo' piu': voce 408.)"""
+        v = self.voucher_per(6)
+        self.sys.catalogo.pubblica(SchedaAlloggio(
+            host_id="h1", slug="casa", titolo="Casa", citta="Roma",
+            prezzo_notte_cents=10000, capacita=4))
+        self.assertEqual(self.checkin(v, 5)[0], 422, "5 ospiti in una casa da 4")
+        s, out = self.checkin(v, 4)
+        self.assertEqual(s, 200, "4 ospiti in una casa da 4, pagata per 6: %s" % out)
         self.assertTrue(out.get("ok"))
 
     # ── NON-REGRESSIONE: il caso legittimo resta identico ───────────────────

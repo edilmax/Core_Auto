@@ -197,9 +197,8 @@ class TestAdminHostStessoIstante(unittest.TestCase):
                                  f"{rif}: chiusa dall'ADMIN ma penale host registrata "
                                  f"({penale} cents) = multa ingiusta sotto gara")
             else:
-                attesa = commissione_cents(int(corpo.get("totale_cents", 0))
-                                           or int(corpo.get("prezzo_guest_cents", 0)),
-                                           PENALE_HOST_BPS)
+                # sul prezzo della casa, senza la tassa di soggiorno che e' del Comune (voce 408)
+                attesa = commissione_cents(int(corpo["prezzo_guest_cents"]), PENALE_HOST_BPS)
                 self.assertEqual(penale, attesa,
                                  f"{rif}: penale registrata {penale} != attesa {attesa}")
         libere = self._libere_contate_a_mano(N + 3)
@@ -315,9 +314,8 @@ class TestAdminHostStessoIstante(unittest.TestCase):
         for rif in rifs_host:
             stato, corpo = self._corpo(rif)
             self.assertEqual(stato, "cancellata_host", f"{rif}: doppio cancella host")
-            attesa = commissione_cents(int(corpo.get("totale_cents", 0))
-                                       or int(corpo.get("prezzo_guest_cents", 0)),
-                                       PENALE_HOST_BPS)
+            attesa = commissione_cents(int(corpo["prezzo_guest_cents"]), PENALE_HOST_BPS)
+            self.assertGreater(attesa, 0, "PREMESSA: c'e' una penale da contare")
             self.assertEqual(int(corpo.get("penale_host_cents", 0) or 0), attesa,
                              f"{rif}: la penale deve esserci UNA volta esatta")
         libere = self._libere_contate_a_mano(2 * N + 3)

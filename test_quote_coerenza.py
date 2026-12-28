@@ -69,14 +69,15 @@ class TestQuoteCoerenza(unittest.TestCase):
             oggi = datetime.date.today()
             pol = ["flessibile", "moderata", "rigida", "non_rimborsabile"]
             val = ["EUR", "USD", "JPY"]
-            slugs = []
+            slugs, posti = [], {}
             for i in range(6):
                 slug = "casa%d" % i
+                posti[slug] = rnd.randint(1, 8)
                 g("POST", "/api/host/pubblica",
                   {"slug": slug, "titolo": "C%d" % i, "citta": "Roma",
                    "paese": "IT", "cin": "IT012034B4ABC1DEFG",
                    "prezzo_notte_cents": rnd.choice([700, 4900, 10000, 55000, 240000]),
-                   "capacita": rnd.randint(1, 8), "valuta": val[i % 3],
+                   "capacita": posti[slug], "valuta": val[i % 3],
                    "politica_cancellazione": pol[i % 4],
                    "tassa_pp_notte_cents": rnd.choice([0, 100, 350])}, H)
                 g("POST", "/api/host/disponibilita_range",
@@ -97,7 +98,7 @@ class TestQuoteCoerenza(unittest.TestCase):
                 body = {"alloggio_id": slug,
                         "check_in": (oggi + datetime.timedelta(days=off)).isoformat(),
                         "check_out": (oggi + datetime.timedelta(days=off + notti)).isoformat(),
-                        "party": rnd.randint(1, 9)}
+                        "party": rnd.randint(1, posti[slug])}    # oltre i posti non c'e' prezzo (408)
                 if rnd.random() < 0.3:
                     body["credito_token"] = cred
                 s, q = g("POST", "/api/concierge/quote", body)

@@ -436,6 +436,11 @@ _TR = {
                  "es": "Saldo a pagar en el alojamiento a la llegada:", "fr": "Solde à payer sur place à l'arrivée :",
                  "de": "Restbetrag bei Ankunft vor Ort zu zahlen:", "pt": "Saldo a pagar no alojamento à chegada:",
                  "ja": "到着時に現地でお支払いいただく残額：", "zh": "抵达时在住处支付的余款："},
+    # voce 408 (V10): l'indirizzo esatto, che l'annuncio non mostra
+    "pc_indirizzo": {"it": "Indirizzo dell'alloggio", "en": "Address of the property",
+                     "es": "Dirección del alojamiento", "fr": "Adresse du logement",
+                     "de": "Adresse der Unterkunft", "pt": "Morada do alojamento",
+                     "ja": "宿泊先の住所", "zh": "住处地址"},
     "pc_ok": {"it": "Il pagamento per <strong>%s</strong> è andato a buon fine: la prenotazione è confermata.",
               "en": "The payment for <strong>%s</strong> was successful: your booking is confirmed.",
               "es": "El pago de <strong>%s</strong> se ha realizado: tu reserva está confirmada.",
@@ -501,6 +506,23 @@ _TR = {
                    "pt": "A tua reserva de <strong>%s</strong> foi cancelada e as datas ficaram livres.",
                    "ja": "<strong>%s</strong> のご予約はキャンセルされ、日程は解放されました。",
                    "zh": "您对 <strong>%s</strong> 的预订已取消，日期已释放。"},
+    # voce 408 (V3): ha annullato l'HOST, non l'ospite
+    "c_host": {"it": "Ci dispiace: l'host ha annullato la tua prenotazione per <strong>%s</strong>. Le tue date non sono più riservate.",
+               "en": "We're sorry: the host has cancelled your booking for <strong>%s</strong>. Your dates are no longer reserved.",
+               "es": "Lo sentimos: el anfitrión ha anulado tu reserva de <strong>%s</strong>. Tus fechas ya no están reservadas.",
+               "fr": "Nous sommes désolés : l'hôte a annulé votre réservation pour <strong>%s</strong>. Vos dates ne sont plus réservées.",
+               "de": "Es tut uns leid: Der Gastgeber hat Ihre Buchung für <strong>%s</strong> storniert. Ihre Termine sind nicht mehr reserviert.",
+               "pt": "Lamentamos: o anfitrião cancelou a tua reserva de <strong>%s</strong>. As tuas datas já não estão reservadas.",
+               "ja": "申し訳ございません。ホストが <strong>%s</strong> のご予約をキャンセルしました。ご予約の日程は確保されていません。",
+               "zh": "很抱歉：房东取消了您对 <strong>%s</strong> 的预订。您的日期已不再保留。"},
+    "c_mai_pagato": {"it": "Non hai pagato nulla: nessun addebito e niente da rimborsare.",
+                     "en": "You haven't paid anything: no charge and nothing to refund.",
+                     "es": "No has pagado nada: sin ningún cargo y nada que reembolsar.",
+                     "fr": "Vous n'avez rien payé : aucun débit et rien à rembourser.",
+                     "de": "Sie haben nichts bezahlt: keine Abbuchung und nichts zu erstatten.",
+                     "pt": "Não pagaste nada: nenhuma cobrança e nada a reembolsar.",
+                     "ja": "お支払いは発生していません。請求も返金もありません。",
+                     "zh": "您尚未付款：没有扣款，也无需退款。"},
     "c_arrivederci": {"it": "Speriamo di rivederti presto su BookinVIP.",
                       "en": "We hope to see you again soon on BookinVIP.",
                       "es": "Esperamos verte pronto de nuevo en BookinVIP.",
@@ -877,10 +899,12 @@ def corpo_preventivo_html(titolo_alloggio: str, check_in: str, check_out: str,
 
 def corpo_pagamento_confermato_html(titolo: str, voucher_url: str, importo_cents: int,
                                     valuta: str, lingua: Any = "en",
-                                    saldo_cents: int = 0, regola: str = "") -> str:
+                                    saldo_cents: int = 0, regola: str = "",
+                                    indirizzo: str = "") -> str:
     """Email dopo il PAGAMENTO riuscito. LOCALIZZATA. XSS-safe.
     `saldo_cents` > 0 (PAGA IN STRUTTURA): mostra il SALDO da pagare all'host in loco.
-    Default 0 (online) -> email invariata."""
+    Default 0 (online) -> email invariata. `indirizzo` (voce 408, V10): dove si va; vuoto = nessuna
+    riga."""
     e = _html.escape
     lg = _lingua(lingua)
     riga_importo = ("<p>%s: <strong>%s</strong></p>"
@@ -892,18 +916,24 @@ def corpo_pagamento_confermato_html(titolo: str, voucher_url: str, importo_cents
                   % (e(T("pc_saldo", lg)), e(_soldi(saldo_cents, valuta)))
                   if (isinstance(saldo_cents, int) and not isinstance(saldo_cents, bool)
                       and saldo_cents > 0) else "")
+    riga_indirizzo = ("<p>%s: <strong>%s</strong></p>" % (e(T("pc_indirizzo", lg)), e(indirizzo))
+                      if indirizzo else "")
     return _wrap("#0f4c3a", T("pc_titolo", lg),
-                 "<p>%s</p>" % (T("pc_ok", lg) % e(titolo)), riga_importo, riga_saldo,
+                 "<p>%s</p>" % (T("pc_ok", lg) % e(titolo)), riga_indirizzo, riga_importo, riga_saldo,
                  _riga_regola(regola), _btn(voucher_url, T("v_apri", lg)), _nota(T("pc_nota", lg)))
 
 
 def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,
                              credito_cents: int = 0, lingua: Any = "en",
-                             penale_testo: str = "", sbloccato: bool = False) -> str:
+                             penale_testo: str = "", sbloccato: bool = False,
+                             dall_host: bool = False, codice: str = "", check_in: str = "",
+                             check_out: str = "") -> str:
     """Email di conferma CANCELLAZIONE con l'importo del rimborso nero su bianco.
     LOCALIZZATA. `penale_testo` (paga in struttura): la frase della penale addebitata, gia' nella
     lingua dell'ospite, la stessa che legge nella pagina del voucher. `sbloccato`: i soldi erano
-    solo bloccati sulla carta, nessun accredito da aspettare."""
+    solo bloccati sulla carta, nessun accredito da aspettare. `dall_host` (voce 408): ha annullato
+    l'host; senza rimborso vuol dire che non era stato pagato niente, non la politica. `codice` e
+    le date: QUALE prenotazione, per chi ne ha due nella stessa casa."""
     e = _html.escape
     lg = _lingua(lingua)
     if sbloccato:
@@ -913,14 +943,19 @@ def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,
         riga = ("<p style=\"background:#e7f6ec;border-radius:10px;padding:.7rem 1rem;"
                 "color:#155724\">%s</p>"
                 % (T("c_rimborso", lg) % e(_soldi(rimborso_cents, valuta))))
+    elif dall_host:
+        riga = "<p>%s</p>" % T("c_mai_pagato", lg)
     else:
         riga = ("<p style=\"background:#fff4e5;border-radius:10px;padding:.7rem 1rem;"
                 "color:#8a5200\">%s</p>" % T("c_no_rimborso", lg))
     credito = ("<p>%s</p>" % (T("c_credito", lg) % e(_soldi(credito_cents, valuta)))
                ) if credito_cents > 0 else ""
     penale = "<p><strong>%s</strong></p>" % e(penale_testo) if penale_testo else ""
+    quale = ("<p>%s: <strong>%s</strong><br>%s → %s</p>"
+             % (e(T("v_codice", lg)), e(codice), e(check_in), e(check_out))) if codice else ""
     return _wrap("#0f4c3a", T("c_titolo", lg),
-                 "<p>%s</p>" % (T("c_liberata", lg) % e(titolo)), riga, penale, credito,
+                 "<p>%s</p>" % (T("c_host" if dall_host else "c_liberata", lg) % e(titolo)),
+                 quale, riga, penale, credito,
                  _nota(T("c_arrivederci", lg)))
 
 
