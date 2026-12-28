@@ -5,8 +5,9 @@ La casella: «una recensione la scrive solo chi ha soggiornato davvero -- una pr
 e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo». I pezzi
 avevano ciascuno le sue prove; nessuno percorreva la strada intera, dal preventivo alla pagina.
 
-Qui si percorre dalle ROTTE, su un server acceso davvero (HTTP, archivi su file): tre ospiti
-prenotano, uno non paga, uno paga e cancella, uno paga e soggiorna. Il tempo del soggiorno passa
+Qui si percorre dalle ROTTE, su un server acceso davvero (HTTP, archivi su file): c'e' chi non
+paga, chi non paga in tempo, chi cancella, chi e' annullato dall'host e chi paga e soggiorna, uno
+contento e uno no; piu' un ospite della casa accanto. Il tempo del soggiorno passa
 spostando l'orologio del registro delle recensioni, non fabbricando un diritto comodo: quello
 presentato e' SEMPRE quello che la rotta della prenotazione ha dato all'ospite.
 
@@ -26,11 +27,10 @@ Uscita 0 = tutti gli anelli tengono.  Uscita 1 = fermo, e c'e' scritto dove.
 import argparse
 import base64
 import datetime
-import html
+import html.parser
 import json
 import logging
 import os
-import re
 import shutil
 import socket
 import sys
@@ -62,7 +62,7 @@ COMANDO = "python collaudi/esame_recensioni.py --scrivi"
 SLUG, ALTRA = "casa-recensioni", "casa-accanto"
 SEGRETO_WEBHOOK = "whsec_banco"
 NOTTI = 2
-VOTO, VOTO_ALTRA = 4, 1
+VOTO, VOTO_BASSO, VOTO_ALTRA = 4, 1, 5      # due voti sulla stessa casa: la media non e' tonda
 TESTO = "Casa pulita, torneremo volentieri"
 
 GUASTI = {
@@ -75,6 +75,12 @@ GUASTI = {
     "riga-nascosta": "la media c'e' nella pagina ma il browser non la mostra",
     "voti-di-altre-case": "la media di un annuncio conta anche i voti dati a un'altra casa",
     "archivio-guasto": "se non si sa se la prenotazione e' pagata, la recensione entra",
+    # il difetto VERO trovato la sera stessa da quella chat, e curato (voce 420)
+    "qualunque-gettone": "il pass della porta vale come diritto di recensire",
+    # le rotture che quella chat ha fatto passare sotto il secondo esame
+    "chiuse-ammesse": "recensisce chi non ha pagato in tempo e chi e' stato annullato dall'host",
+    "diritto-eterno": "il diritto di recensire non scade mai",
+    "media-gonfiata": "la media mostrata e' il voto piu' alto",
 }
 
 NON_GUARDA = (
@@ -84,8 +90,10 @@ NON_GUARDA = (
     "se il testo di una recensione e' vero, offensivo o comprato: si verifica CHI scrive",
     "il disegno della finestra dell'annuncio nella home: si controlla che la riga ci sia e che "
     "la frase arrivi tradotta, non si apre un browser",
-    "una riga nascosta da un foglio di stile: si riconoscono solo `hidden` e `display:none` "
-    "scritti sulla riga",
+    "una riga nascosta da un foglio di stile o scritta dello stesso colore dello sfondo: si "
+    "riconosce solo cio' che la pagina stessa dichiara nascosto",
+    "una prenotazione cancellata finita oltre le prime 500 della casa "
+    "(`test_recensione_purga.py`)",
     "da quando la casella scade: `fase83_server` sta in un altro blocco, e se cambia lui lo vede "
     "solo la guardia nella suite, che rifa' questo esame a ogni richiesta di unione",
     "il sito in produzione: il server di questo esame gira sul computer che lo lancia",
@@ -193,6 +201,7 @@ def _pubblica(sito):
             "a": (oggi + datetime.timedelta(days=60)).isoformat(),
             "unita_totali": 1, "prezzo_netto_cents": 10000}, chi)
         _pretendi(stato == 200, "le notti non si aprono: %s %s" % (stato, c))
+    return chi
 
 
 def _prenota(sito, fra_giorni, nome, slug=SLUG):
@@ -205,7 +214,7 @@ def _prenota(sito, fra_giorni, nome, slug=SLUG):
         "quote_token": p["quote_token"], "email": "%s@banco-recensioni.it" % nome})
     _pretendi(b.get("diritto_recensione") and b.get("riferimento"),
               "%s: la prenotazione non da' il diritto di recensire: %s %s" % (nome, stato, b))
-    return b
+    return {**b, "quote_token": p["quote_token"]}
 
 
 def _paga(sito, sistema, b):
@@ -234,12 +243,38 @@ def _con_la_data_ritoccata(diritto):
     return base64.urlsafe_b64encode(json.dumps(dati).encode("utf-8")).decode("ascii") + "." + firma
 
 
+class _Lettore(html.parser.HTMLParser):
+    """Tiene il testo che il browser mostra. I commenti HTML cadono da soli."""
+    MUTI = {"head", "script", "style", "template", "noscript"}
+    SENZA_FINE = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                  "source", "track", "wbr"}
+
+    def __init__(self):
+        super().__init__()
+        self.testo, self._aperti = [], []       # gli elementi aperti, e se nascondono
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in self.SENZA_FINE:
+            a = dict(attrs)
+            stile = "".join((a.get("style") or "").lower().split())
+            self._aperti.append((tag, tag in self.MUTI or "hidden" in a or "display:none" in stile
+                                 or "visibility:hidden" in stile))
+
+    def handle_endtag(self, tag):
+        while any(tag == t for t, _ in self._aperti) and self._aperti.pop()[0] != tag:
+            pass                                # chiude anche quelli lasciati aperti dentro
+
+    def handle_data(self, data):
+        if not any(nasconde for _, nasconde in self._aperti):
+            self.testo.append(data)
+
+
 def _si_legge(pagina):
     """Quello che una persona legge: senza testata, script, pezzi nascosti ed etichette HTML."""
-    corpo = re.sub(r"<script.*?</script>", " ", pagina.split("<body>", 1)[-1], flags=re.S)
-    corpo = re.sub(r"<(\w+)[^>]*(?:\shidden\b|display:\s*none)[^>]*>.*?</\1>", " ", corpo,
-                   flags=re.S)
-    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", corpo)).split())
+    lettore = _Lettore()
+    lettore.feed(pagina)
+    lettore.close()
+    return " ".join(" ".join(lettore.testo).split())
 
 
 def _applica(guasto):
@@ -285,6 +320,29 @@ def _applica(guasto):
                 return chiede(s, token)
             except Exception:
                 return True
+    elif guasto in ("qualunque-gettone", "diritto-eterno"):
+        dove, nome = fase63_recensioni.RegistroRecensioni, "invia"
+        scrive = dove.invia
+
+        def rotto(s, token, *a, **k):
+            dati = s._firma.decodifica(token)
+            if dati and guasto == "qualunque-gettone":
+                dati["tipo"] = fase63_recensioni.TIPO_DIRITTO
+            elif dati:
+                dati.pop("exp", None)
+            return scrive(s, s._firma.codifica(dati) if dati else token, *a, **k)
+    elif guasto == "chiuse-ammesse":
+        dove, nome = fase83_server.RouterHTTP, "_recensione_ammessa"
+        chiede = dove._recensione_ammessa
+
+        def rotto(s, token):
+            rif = (s._sys.firma.decodifica(token) or {}).get("prenotazione_id")
+            stato = (s._sys.pagamenti_pendenti.info(rif) or {}).get("stato")
+            return stato in ("scaduto", "cancellata_host") or chiede(s, token)
+    elif guasto == "media-gonfiata":
+        dove, nome = fase63_recensioni.RegistroRecensioni, "riepilogo"
+        una = dove.riepilogo
+        rotto = lambda s, slug: {**una(s, slug), "media_centesimi": VOTO * 100}  # noqa: E731
     else:
         return lambda: None
     originale = getattr(dove, nome)
@@ -297,15 +355,24 @@ def misura(cartella):
     from fase61_localizzazione import LINGUE_SUPPORTATE
     sistema = _sistema(cartella)
     sito = Sito(sistema)
-    _pubblica(sito)
+    host = _pubblica(sito)
+    pagamenti = sistema.pagamenti_pendenti
+    scade = _prenota(sito, 5, "scade")
     non_paga = _prenota(sito, 10, "nonpaga")
+    annullata = _prenota(sito, 15, "annullata")
     cancella = _prenota(sito, 20, "cancella")
+    scontenta = _prenota(sito, 25, "scontenta")
     soggiorna = _prenota(sito, 30, "soggiorna")
     accanto = _prenota(sito, 30, "accanto", ALTRA)
-    for pagante in (cancella, soggiorna, accanto):
+    for pagante in (annullata, cancella, scontenta, soggiorna, accanto):
         _paga(sito, sistema, pagante)
     stato, c = sito.json("/api/concierge/cancella", {"voucher_token": cancella["voucher_token"]})
     _pretendi(stato == 200, "la cancellazione non riesce: %s %s" % (stato, c))
+    stato, c = sito.json("/api/host/cancella", {"riferimento": annullata["riferimento"]}, host)
+    _pretendi(pagamenti.info(annullata["riferimento"])["stato"] == "cancellata_host",
+              "l'host non annulla: %s %s" % (stato, c))
+    pagamenti.scadi(scade["riferimento"])       # il gesto del giro che chiude chi non paga in tempo
+    _pretendi(pagamenti.info(scade["riferimento"])["stato"] == "scaduto", "il posto non scade")
 
     anelli = []
 
@@ -315,11 +382,22 @@ def misura(cartella):
     diritto = soggiorna["diritto_recensione"]
     anello("chi ha pagato non recensisce PRIMA della partenza", _recensisci(sito, diritto),
            (400, "troppo_presto", False))
-    dentro = datetime.datetime.combine(             # mezzogiorno fra la prima e la seconda notte
-        datetime.date.today() + datetime.timedelta(days=31), datetime.time(12))
-    sistema.recensioni._now = lambda: int(dentro.timestamp())
-    anello("...ne' DURANTE il soggiorno", _recensisci(sito, diritto),
+    altri = {nome: g for nome, g in soggiorna.items()       # tutto cio' che l'ospite ha firmato da noi
+             if nome != "diritto_recensione" and sistema.firma.decodifica(g)}
+    _pretendi({"quote_token", "smart_pass", "voucher_token"} <= set(altri),
+              "l'ospite non ha i gettoni attesi: %s" % sorted(altri))
+    anello("...nemmeno con un altro dei gettoni che ha in mano",
+           {nome: _recensisci(sito, g) for nome, g in altri.items()},
+           {nome: (400, "diritto_non_valido", False) for nome in altri})
+    sera = datetime.datetime.combine(       # le 21 di Greenwich: a Roma e' sera, non mezzanotte
+        datetime.date.today() + datetime.timedelta(days=30 + NOTTI - 1), datetime.time(21),
+        datetime.timezone.utc)
+    sistema.recensioni._now = lambda: int(sera.timestamp())
+    anello("...ne' DURANTE il soggiorno, fino all'ultima sera", _recensisci(sito, diritto),
            (400, "troppo_presto", False))
+    sistema.recensioni._now = lambda: int(sera.timestamp()) + 92 * 86400
+    anello("tre mesi dopo la partenza il diritto e' scaduto", _recensisci(sito, diritto),
+           (400, "diritto_scaduto", False))
 
     dopo = int(time.time()) + 40 * 86400            # partiti tutti, diritti non ancora scaduti
     sistema.recensioni._now = lambda: dopo
@@ -328,38 +406,51 @@ def misura(cartella):
            rifiuto)
     anello("chi ha cancellato non recensisce", _recensisci(sito, cancella["diritto_recensione"]),
            rifiuto)
-    _pretendi(sistema.pagamenti_pendenti.rimuovi(cancella["riferimento"]),
+    anello("chi non ha pagato in tempo non recensisce",
+           _recensisci(sito, scade["diritto_recensione"]), rifiuto)
+    anello("chi e' stato annullato dall'host non recensisce",
+           _recensisci(sito, annullata["diritto_recensione"]), rifiuto)
+    _pretendi(pagamenti.rimuovi(cancella["riferimento"]),
               "la riga del pagamento cancellato non si toglie")
     anello("...nemmeno quando la riga del suo pagamento non c'e' piu'",
            _recensisci(sito, cancella["diritto_recensione"]), rifiuto)
+    with mock.patch.object(sistema.inventario, "elenco_prenotazioni", side_effect=OSError("disco")):
+        anello("...e se allora non si legge nemmeno l'archivio delle notti",
+               _recensisci(sito, cancella["diritto_recensione"]),
+               (503, "service_unavailable", False))
     anello("un diritto ritoccato non vale", _recensisci(sito, _con_la_data_ritoccata(diritto)),
            (400, "diritto_non_valido", False))
-    with mock.patch.object(sistema.pagamenti_pendenti, "info", side_effect=OSError("disco")):
+    with mock.patch.object(pagamenti, "info", side_effect=OSError("disco")):
         anello("se l'archivio dei pagamenti non si legge nessuno recensisce",
                _recensisci(sito, non_paga["diritto_recensione"]),
                (503, "service_unavailable", False))
     pubblica = "/api/recensioni/" + SLUG
     stato, r = sito.json(pubblica)
     anello("dopo tutti i rifiuti non e' stato scritto niente",
-           (stato, (r.get("riepilogo") or {}).get("conteggio")), (200, 0))
+           (stato, (r.get("riepilogo") or {}).get("conteggio"),
+            "Recensioni:" in _si_legge(sito.testo("/alloggio/" + SLUG)[1])), (200, 0, False))
 
     anello("chi ha pagato e soggiornato recensisce", _recensisci(sito, diritto), (201, "", True))
+    anello("...anche per dire che e' andata male",
+           _recensisci(sito, scontenta["diritto_recensione"], VOTO_BASSO), (201, "", True))
     anello("una sola recensione per prenotazione", _recensisci(sito, diritto),
            (409, "gia_recensita", False))
     altra = _recensisci(sito, accanto["diritto_recensione"], VOTO_ALTRA)
     _pretendi(altra[0] == 201, "la casa accanto non riceve il suo voto: %s" % (altra,))
     _, r = sito.json(pubblica)
     voci = r.get("recensioni") or []
-    anello("si legge dall'annuncio, senza il codice della prenotazione",
-           ([v.get("voto") for v in voci], TESTO in json.dumps(voci, ensure_ascii=False),
-            soggiorna["riferimento"] in json.dumps(r)), ([VOTO], True, False))
+    anello("si leggono tutte dall'annuncio, senza il codice della prenotazione",
+           (sorted(v.get("voto") for v in voci), TESTO in json.dumps(voci, ensure_ascii=False),
+            [b["riferimento"] in json.dumps(r) for b in (soggiorna, scontenta)]),
+           ([VOTO_BASSO, VOTO], True, [False, False]))
 
     from fase83_server import ETICHETTE_UI
     frasi = ETICHETTE_UI["recensioni_verifica"]
     stato, pagina = sito.testo("/alloggio/" + SLUG)
     letto = _si_legge(pagina)
     anello("la pagina dell'annuncio mostra la media e dice come le verifichiamo",
-           (stato, "Recensioni: %d.00 / 5 (1)" % VOTO in letto, frasi["it"] in letto),
+           (stato, "Recensioni: %.2f / 5 (2)" % ((VOTO + VOTO_BASSO) / 2) in letto,
+            frasi["it"] in letto),
            (200, True, True))
     _, casa = sito.testo("/")
     righe = [x for x in casa.splitlines() if "t('recensioni_verifica')" in x
@@ -371,7 +462,7 @@ def misura(cartella):
     anello("...e sono frasi diverse, una per lingua", len(tradotte), len(LINGUE_SUPPORTATE))
 
     anello("la recensione sopravvive a un riavvio",
-           _sistema(cartella).recensioni.riepilogo(SLUG)["conteggio"], 1)
+           _sistema(cartella).recensioni.riepilogo(SLUG)["conteggio"], 2)
     return anelli
 
 

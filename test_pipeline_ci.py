@@ -17291,6 +17291,12 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "voti-di-altre-case": (
             "la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
         "archivio-guasto": ("se l'archivio dei pagamenti non si legge nessuno recensisce",),
+        "qualunque-gettone": ("...nemmeno con un altro dei gettoni che ha in mano",
+                              "dopo tutti i rifiuti non e' stato scritto niente"),
+        "chiuse-ammesse": ("chi non ha pagato in tempo non recensisce",
+                           "chi e' stato annullato dall'host non recensisce"),
+        "diritto-eterno": ("tre mesi dopo la partenza il diritto e' scaduto",),
+        "media-gonfiata": ("la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
     }
 
     def _esame(self):

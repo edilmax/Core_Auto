@@ -18,6 +18,7 @@ from fase63_recensioni import (
     EmettitoreDiritto, EsitoRecensione, RegistroRecensioni,
     crea_registro_recensioni,
 )
+from fase64_smartpass import EmettitorePass
 
 SEGRETO = b"0123456789abcdef0123456789abcdef"
 
@@ -53,6 +54,25 @@ class TestInvio(unittest.TestCase):
             json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).decode()
         e = reg.invia(b64f + "." + sig, 1, "sabotaggio")
         self.assertFalse(e.ok)                       # firma rotta
+
+    def test_un_altro_gettone_firmato_da_noi_non_vale_come_diritto(self):
+        """28/12, voce 420: il pass della porta ha la stessa firma e gli stessi due campi del
+        diritto, ma non dice da quando: valeva come recensione «verificata» prima del soggiorno."""
+        reg, em = _setup()
+        firma = FirmaQuote(SEGRETO)
+        campi = {"prenotazione_id": "p1", "alloggio_id": "casa"}
+        gettoni = {
+            "il pass della porta": EmettitorePass(firma).emetti(
+                "p1", "casa", "2027-03-01", "2027-03-03"),
+            "senza tipo": firma.codifica(campi),
+            "un altro tipo": firma.codifica({**campi, "tipo": "voucher"}),
+        }
+        for nome, gettone in gettoni.items():
+            with self.subTest(nome):
+                e = reg.invia(gettone, 5, "mai stato")
+                self.assertEqual((False, "diritto_non_valido"), (e.ok, e.motivo))
+        self.assertEqual(0, reg.riepilogo("casa")["conteggio"])
+        self.assertTrue(reg.invia(em.emetti("p1", "casa"), 5).ok)    # il diritto vero vale
 
     def test_voto_fuori_range(self):
         reg, em = _setup()

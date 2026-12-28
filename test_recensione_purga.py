@@ -140,8 +140,8 @@ class TestRecensionePurga(unittest.TestCase):
 
     def _recensisci(self, rif, alloggio="casa-rp"):
         """Manda una recensione con un diritto FIRMATO da noi, anche monco: (stato, motivo)."""
-        token = self.sis.firma.codifica({"prenotazione_id": rif, "alloggio_id": alloggio,
-                                         "exp": int(time.time()) + 3600})
+        token = self.sis.firma.codifica({"tipo": "recensione", "prenotazione_id": rif,
+                                         "alloggio_id": alloggio, "exp": int(time.time()) + 3600})
         s, o = self.g("POST", "/api/recensioni", {"token": token, "voto": 4, "testo": "bello"})
         return s, o.get("motivo", o.get("errore"))
 

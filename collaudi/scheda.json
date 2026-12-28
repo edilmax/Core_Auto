@@ -2,11 +2,11 @@
  "060057a71575": {
   "blocco": 6,
   "comando": "python collaudi/esame_recensioni.py --scrivi",
-  "commit": "698ba5b",
+  "commit": "c7f8c16",
   "condizione": "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
-  "denominatore": 15,
+  "denominatore": 21,
   "esito": true,
-  "impronta": "6ddae251a81d",
+  "impronta": "8cb319363609",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "3b55ae5bcc29",
@@ -21,11 +21,11 @@
    "fase26_ricerca": "c51cf25fe989",
    "fase57_vetrina": "75a15d2c8514",
    "fase61_localizzazione": "17a0ddd90dd7",
-   "fase63_recensioni": "5e00244ea3f5",
+   "fase63_recensioni": "c5f39fa785d2",
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-28T19:15:49"
+  "quando": "2026-12-28T20:01:55"
  },
  "0d33183e3804": {
   "blocco": 3,
@@ -1495,11 +1495,11 @@
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "2a31822",
+  "commit": "c7f8c16",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
-  "impronta": "6ddae251a81d",
+  "impronta": "8cb319363609",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "3b55ae5bcc29",
@@ -1514,11 +1514,11 @@
    "fase26_ricerca": "c51cf25fe989",
    "fase57_vetrina": "75a15d2c8514",
    "fase61_localizzazione": "17a0ddd90dd7",
-   "fase63_recensioni": "5e00244ea3f5",
+   "fase63_recensioni": "c5f39fa785d2",
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-28T05:59:51"
+  "quando": "2026-12-28T20:01:56"
  },
  "ec84faaea398": {
   "blocco": 2,
