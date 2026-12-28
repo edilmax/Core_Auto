@@ -6474,6 +6474,133 @@ class TestLaMacchinaSpentaAMetaDiUnGestoSuiSoldi(_OraVeraPerIlPreventivo, _Banco
             return self.r._annulla_blocco(rif, pi)
         self._incasso_a_meta(annulla)
 
+    # ── (E) VOCE 412: si annulla una prenotazione MAI PAGATA ──
+    def _annulla_l_ospite(self, _rif, vt):
+        return self._clic(vt)
+
+    def _annulla_l_admin(self, rif, _vt):
+        rec = self.sis.pagamenti_pendenti.info(rif)
+        return self.g("POST", "/api/admin/rimborso", {
+            "alloggio_id": rec["alloggio_id"], "check_in": rec["check_in"],
+            "check_out": rec["check_out"], "idem_key": rec["idem_key"]}, _AK_BLOCCO)
+
+    def _prova_a_pagare(self, rif, n):
+        cs, pi = "cs_fb2b_%d" % n, "pi_fb2b_%d" % n
+        self.stripe.sessioni[cs] = ("paid", pi)
+        self.stripe.pagamenti[pi] = "succeeded"
+        return self.evento("evt_fb2b_%d" % n, "checkout.session.completed", rif, cs, pi)[0]
+
+    def _due_ospiti_dopo_un_annullo_a_meta(self, annulla, oggetto, metodo, giro_prima=False):
+        """L'ospite annulla senza aver pagato e la macchina si spegne. Un altro prenota e paga le
+        stesse date; poi il primo paga la pagina che ha ancora aperta."""
+        rif, vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+        with self._spegni_dopo(oggetto, metodo), self.assertRaises(_MacchinaSpenta):
+            annulla(rif, vt)
+        if giro_prima:
+            fase83_server.sweep_hold_una_passata(self.sis, self.r)
+        altro, _vt, _t = self.prenota("2027-04-10", "2027-04-12")
+        self._paga(altro, 1)
+        self.assertEqual("pagato", self.stato(altro), "PREMESSA: il secondo ha la stanza")
+        self._prova_a_pagare(rif, 2)
+        self.assertNotEqual("pagato", self.stato(rif), "due ospiti pagati nella stessa stanza")
+        fase83_server.sweep_hold_una_passata(self.sis, self.r)
+        self.assertEqual(200, self._prova_a_pagare(rif, 2), "Stripe richiama, e trova il giro finito")
+        self.assertEqual(("pagato", "rimborsato"), (self.stato(altro), self.stato(rif)))
+        self.assertNotIn(self.payout(rif), ("maturato", "in_transito", "pagato"))
+        self.assertNotIn("in_garanzia", [(self.sis.garanzia.stato(rif) or {}).get("stato")])
+
+    def test_412_annullo_mai_pagato_spento_a_date_libere(self):
+        for annulla in (self._annulla_l_ospite, self._annulla_l_admin):
+            with self.subTest(annulla.__name__):
+                self._due_ospiti_dopo_un_annullo_a_meta(annulla, self.sis.inventario, "rilascia")
+                self.tearDown()
+                self.setUp()
+
+    def test_412_annullo_mai_pagato_spento_appena_tolto_il_bonifico(self):
+        self._due_ospiti_dopo_un_annullo_a_meta(
+            self._annulla_l_ospite, self.sis.payout, "rimuovi")
+
+    def test_412_annullo_mai_pagato_spento_appena_spento_il_link(self):
+        """Il lato sicuro: date ancora prese, e le libera il giro."""
+        for annulla in (self._annulla_l_ospite, self._annulla_l_admin):
+            with self.subTest(annulla.__name__):
+                self._due_ospiti_dopo_un_annullo_a_meta(
+                    annulla, self.sis.pagamenti_pendenti, "scadi", giro_prima=True)
+                self.tearDown()
+                self.setUp()
+
+    def test_412_se_il_link_non_si_spegne_le_date_non_si_liberano(self):
+        for annulla in (self._annulla_l_ospite, self._annulla_l_admin):
+            rif, vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+            with self.subTest(annulla.__name__):
+                with mock.patch.object(self.sis.pagamenti_pendenti, "scadi",
+                                       side_effect=sqlite3.OperationalError("database is locked")), \
+                        self.assertLogs("core_auto.server", level="ERROR") as reg:
+                    s, c = annulla(rif, vt)
+                self.assertEqual((503, "service_unavailable"), (s, c.get("errore")), c)
+                self.assertEqual("in_attesa", self.stato(rif))
+                self.assertEqual("occupato", self.sis.inventario.stato_blocco(
+                    self.sis.pagamenti_pendenti.info(rif)["idem_key"]))
+                gridi = [r for r in reg.records if "link_non_spento" in r.getMessage()]
+                self.assertEqual(1, len(gridi), reg.output)
+                self.assertIsInstance(gridi[0].exc_info[1], sqlite3.OperationalError)
+                s, c = annulla(rif, vt)                    # ripreme, e adesso va
+                self.assertEqual((200, "rimborsato"), (s, self.stato(rif)), c)
+
+    def test_412_uno_spegnimento_rifiutato_non_libera_le_date(self):
+        """Il link risulta ancora vivo (`scadi` dice no e la prenotazione aspetta ancora): anche se
+        nulla e' esploso, le date restano prese."""
+        pp = self.sis.pagamenti_pendenti
+        for stato in ("in_attesa", "in_attesa_host"):
+            rif, vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+            info = dict(pp.info(rif), stato=stato)
+            with self.subTest(stato), mock.patch.object(pp, "scadi", return_value=False), \
+                    mock.patch.object(pp, "info", return_value=info):
+                with self.assertLogs("core_auto.server", level="WARNING") as reg:
+                    s, c = self._clic(vt)
+                self.assertEqual((503, "service_unavailable"), (s, c.get("errore")), c)
+                self.assertIn("sottocodice: %s " % stato, "\n".join(reg.output))
+                self.assertEqual("occupato", self.sis.inventario.stato_blocco(info["idem_key"]))
+            self.assertEqual(200, self._clic(vt)[0])
+
+    def test_412_pagata_un_istante_prima_non_si_annulla_come_mai_pagata(self):
+        """Con un secondo programma acceso (due server insieme) il pagamento puo' entrare fra la
+        lettura e lo spegnimento del link: si risponde «riprova» e il clic dopo la vede pagata."""
+        for annulla in (self._annulla_l_ospite, self._annulla_l_admin):
+            rif, vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+            pp = self.sis.pagamenti_pendenti
+            vera = pp.scadi
+
+            def pagata_adesso(r, _pp=pp, _vera=vera):
+                _pp.conferma(r)
+                return _vera(r)
+            with self.subTest(annulla.__name__):
+                with mock.patch.object(pp, "scadi", pagata_adesso):
+                    s, c = annulla(rif, vt)
+                self.assertEqual((503, "pagato"), (s, self.stato(rif)), c)
+                self.assertEqual("occupato", self.sis.inventario.stato_blocco(
+                    pp.info(rif)["idem_key"]))
+                self.assertEqual(200, annulla(rif, vt)[0])
+
+    def test_412_il_giro_aspetta_un_annullo_in_corso(self):
+        """Fra il link spento e «rimborsata» l'annullo e' vivo e tiene il lucchetto: il giro che
+        passa li' in mezzo scriveva all'ospite «riprova a pagare»."""
+        rif, _vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+        pp = self.sis.pagamenti_pendenti
+        self.assertTrue(pp.scadi(rif), "PREMESSA: l'annullo e' arrivato qui")
+
+        class _TenutoDallAnnullo:
+            def __enter__(self):
+                pp.marca_da_rimborsare(rif)                # l'annullo finisce, poi lo lascia
+
+            def __exit__(self, *_a):
+                return False
+        with mock.patch.object(fase83_server, "_BONIFICI_LOCK", _TenutoDallAnnullo()), \
+                mock.patch.object(self.r, "_email_recupero_hold") as email:
+            fase83_server.sweep_hold_una_passata(self.sis, self.r)
+        email.assert_not_called()
+        self.assertEqual("rimborsato", self.stato(rif))
+
 
 class TestIlRimborsoDellAdminColBloccoIncassatoDopo(_OraVeraPerIlPreventivo, _SpieDelBlocco):
     """Limite 8a della voce 143 (voce 179, PROTON 26/10), SPOSTATA qui da test_blocco_carta

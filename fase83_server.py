@@ -842,6 +842,9 @@ def _mezzanotte_checkout(check_out: str, fuso: str = "") -> Optional[int]:
 GIORNI_INVITO_RECENSIONE = 14
 
 SECONDI_RIPENSAMENTO = 48 * 3600          # 172.800: quarantotto ore VERE
+# Per quanto ci fidiamo che Stripe riconosca una chiave anti-doppio gia' usata: puo' dimenticarla
+# dopo un giorno, e da li' la stessa richiesta e' un addebito nuovo. Un'ora di margine.
+_CHIAVE_STRIPE_VIVA_S = 23 * 3600
 
 
 def _bonifico_fermato(pd: Any, rif: Any) -> bool:
@@ -6021,18 +6024,25 @@ class RouterHTTP:
         # Voce 351 (26/12): da qui decide l'admin, che rende tutto. Una decisione dell'ospite rimasta
         # scritta si toglie PRIMA di liberare le date: se si muore a meta', il giro orario finiva
         # la SUA cancellazione, con la penale all'host (`_finisci_cancellazioni_a_meta`).
+        # Voce 411 (28/12): in struttura no, si aspetta il giro. La penale puo' essere gia' uscita
+        # dalla carta, e chiudere adesso la lasciava a noi: ne' all'host ne' all'ospite.
         try:
             _pp0 = getattr(self._sys, "pagamenti_pendenti", None)
             _rec0 = (_pp0.info(_rif_c) if _pp0 is not None else None) or {}
-            _tolta = (_rec0.get("stato") != "pagato"
-                      or "cancellazione_decisa" not in _leggi_corpo(_rec0, "decisione_da_togliere")
-                      or _pp0.segna_blocco(_rif_c, cancellazione_decisa={"annullata": True}))
+            _dj1 = (_leggi_corpo(_rec0, "decisione_da_togliere")
+                    if _rec0.get("stato") == "pagato" else {})
+            _tolta = ("cancellazione_decisa" not in _dj1
+                      or ((_dj1.get("modo_pagamento") != "in_struttura"
+                           or self._cancellazione_decisa(_rif_c) is None)
+                          and _pp0.segna_blocco(_rif_c, cancellazione_decisa={"annullata": True})))
         except Exception:
             _tolta = False
             logger.warning("decisione dell'ospite da togliere: esplosa", exc_info=True)
         if not _tolta:
             logger.error("RIMBORSO RIMANDATO | RIF: %s | codice: decisione_non_tolta | messaggio: "
                          "niente toccato, si ripreme «Rimborsa»", _rif_per_registro(_rif_c))
+            return 503, {"errore": "service_unavailable"}
+        if _rec0.get("stato", "pagato") != "pagato" and not self._spegni_link_mai_pagata(_rif_c):
             return 503, {"errore": "service_unavailable"}
         try:
             e = self._sys.inventario.rilascia(alloggio, ci, co, idem_key=idem)
@@ -9836,6 +9846,26 @@ class RouterHTTP:
             return None
         return d["giorni"], d.get("ripensamento") is True
 
+    def _spegni_link_mai_pagata(self, rif):
+        """Voce 412 (28/12): chi annulla una prenotazione MAI pagata spegne il link PRIMA di
+        liberare le date, con lo stesso segno dello sweeper: a macchina spenta in mezzo la finisce
+        `sweep_hold_una_passata`. Prima restava viva a date libere, e due ospiti pagavano la stessa
+        stanza. False = e' stata pagata adesso, o non si sa: niente toccato, si riprova."""
+        pp = self._sys.pagamenti_pendenti
+        try:
+            if pp.scadi(rif):
+                return True
+            stato = (pp.info(rif) or {}).get("stato")
+            if stato not in ("pagato", "in_attesa", "in_attesa_host"):
+                return True                        # gia' chiusa da altri: il link e' gia' morto
+            logger.warning("ANNULLO RIMANDATO | RIF: %s | codice: link_non_spento | sottocodice: %s "
+                           "| messaggio: niente toccato, si riprova", _rif_per_registro(rif), stato)
+        except Exception:
+            logger.error("ANNULLO RIMANDATO | RIF: %s | codice: link_non_spento | messaggio: il "
+                         "link di pagamento e' ancora vivo: date non liberate, si riprova",
+                         _rif_per_registro(rif), exc_info=True)
+        return False
+
     def _finisci_cancellazioni_a_meta(self):
         """Voce 351 (26/12), giro orario: l'ospite ha cancellato, le date sono libere, ma i soldi
         non si sono mossi (processo morto, o garanzia che non si divideva). Prima si aspettava che
@@ -10245,6 +10275,9 @@ class RouterHTTP:
             try:
                 _pd = getattr(self._sys, "payout", None)
                 _bonifico = _pd.stato_di(ref) if _pd is not None else ""
+                if self._cancellazione_decisa(ref) is not None:
+                    # voce 411 (28/12): l'ha gia' annullata l'ospite, e la finisce il giro orario
+                    return 409, {"errore": "gia_cancellata"}
             except Exception:
                 logger.error("HOST CANCELLA RIMANDATA | RIF: %s | codice: bonifico_illeggibile | "
                              "messaggio: non so se l'host e' gia' stato pagato: niente toccato, "
@@ -10830,8 +10863,8 @@ class RouterHTTP:
         giorni = giorni if giorni > 0 else 0
         # ⛔ VOCE 174 (PROTON e Claude, 26/10): dal pendente alla riga del rimborso, sotto
         # `_BONIFICI_LOCK`. Il freno della garanzia si guardava UNA volta e fuori: un «tutto ok» o un
-        # bonifico in volo in mezzo, e i soldi andavano all'host E all'ospite. Credito, email e
-        # penale in struttura (parlano con la rete) restano fuori, nella coda.
+        # bonifico in volo in mezzo, e i soldi andavano all'host E all'ospite. Credito ed email
+        # (parlano con la rete) restano fuori, nella coda.
         with self._lucchetto_dei_soldi():
             fatto = self._cancella_prenotazione_sotto_chiave(v, token, allog, ci, co, rif, pagato,
                                                              giorni)
@@ -10864,6 +10897,7 @@ class RouterHTTP:
         if not pagato_davvero:
             pagato = 0
         _primo = None                      # la decisione del primo clic, se era rimasta a meta'
+        _penale_pi = ""                    # e la penale in struttura gia' presa allora (voce 411)
         # ⛔ DUE FRENI PRIMA DI TOCCARE DATE E SOLDI ((m), 2026-10-11, «autorizzato»), solo su una
         # prenotazione PAGATA e viva: una non pagata si cancella sempre (uccide il link di
         # pagamento) e un replay non e' piu' 'pagato'. Misurato sul prodotto: (1) con la garanzia
@@ -10889,8 +10923,10 @@ class RouterHTTP:
                              "l'ospite riprova", _rif_per_registro(rif), exc_info=True)
                 return 503, {"errore": "service_unavailable"}
             # FB2 (11/11): una garanzia divisa da QUESTA cancellazione (morta dopo la divisione)
-            # non chiude la porta: il clic dopo la finisce, con la quota gia' decisa.
-            if ((_uscito or self._garanzia_gia_divisa(rif))
+            # non chiude la porta: il clic dopo la finisce, con la quota gia' decisa. Voce 411
+            # (28/12): lo stesso se la garanzia e il bonifico sono quelli della SUA penale.
+            _penale_pi = _leggi_corpo(_rec, "cancellazione_ospite").get("penale_pi") or ""
+            if ((_uscito or self._garanzia_gia_divisa(rif)) and not _penale_pi
                     and not self._divisa_dalla_cancellazione(rif)):
                 return 409, {"errore": "escrow_gia_liquidato"}
             # Voce 351 (26/12): le date le ha gia' liberate il primo clic. Valgono i giorni e il
@@ -10954,10 +10990,12 @@ class RouterHTTP:
             ripensamento = _primo[1]                 # voce 351: vale quello del PRIMO clic
         elif _rec is not None and _rec.get("stato") == "pagato":
             # Voce 351: la decisione si scrive PRIMA di liberare le date. Non scritta = non si
-            # comincia: a meta' nessuno saprebbe piu' quanto spettava all'ospite.
+            # comincia: a meta' nessuno saprebbe piu' quanto spettava all'ospite. L'ora serve alla
+            # penale in struttura (voce 411): dice se Stripe si ricorda ancora di averla presa.
+            import time as _t
             try:
                 _scritta = _pp.segna_blocco(rif, cancellazione_decisa={
-                    "giorni": giorni, "ripensamento": bool(ripensamento)})
+                    "giorni": giorni, "ripensamento": bool(ripensamento), "ts": int(_t.time())})
             except Exception:
                 _scritta = False
                 logger.warning("decisione della cancellazione esplosa", exc_info=True)
@@ -10965,6 +11003,8 @@ class RouterHTTP:
                 logger.error("CANCELLAZIONE RIMANDATA | RIF: %s | codice: decisione_non_scritta | "
                              "messaggio: niente toccato, l'ospite riprova", _rif_per_registro(rif))
                 return 503, {"errore": "service_unavailable"}
+        elif not pagato_davvero and not self._spegni_link_mai_pagata(rif):
+            return 503, {"errore": "service_unavailable"}
         try:
             from fase111_cancellazione import calcola_rimborso
             r = calcola_rimborso(pagato, giorni, politica=politica,
@@ -11045,7 +11085,8 @@ class RouterHTTP:
         _niente_all_host = False       # deciso: rimborso pieno, all'host non spetta niente
         try:
             gz = getattr(self._sys, "garanzia", None)
-            if gz is not None:
+            # con la penale in struttura gia' presa, garanzia e bonifico sono i SUOI (voce 411)
+            if gz is not None and not _penale_pi:
                 st = gz.stato(rif)
                 imp = st.get("importo_host_cents", 0) if isinstance(st, dict) else 0
                 _divisa_qui = self._divisa_dalla_cancellazione(rif, st)
@@ -11149,7 +11190,7 @@ class RouterHTTP:
                              "dell'host (%d) e dice ancora l'importo pieno: il bonifico NON parte; "
                              "correggere l'importo e pagare a mano", _rif_per_registro(rif),
                              "trattenuto" if fermo else "TRATTENUTA_FALLITA", host_tiene)
-        elif not self._payout_trattieni(rif):  # nessuna quota host -> niente payout
+        elif not _penale_pi and not self._payout_trattieni(rif):   # niente quota host, niente payout
             logger.error("RIGA DI BONIFICO RIMASTA | RIF: %s | codice: payout_non_tolto | "
                          "messaggio: cancellata senza niente per l'host, ma il registro dei "
                          "bonifici non si e' aggiornato. Da adesso il bonifico non parte (la "
@@ -11224,6 +11265,17 @@ class RouterHTTP:
                              "risultano INCASSATI, registrare il rimborso A MANO",
                              _rif_per_registro(rif),
                              self._fmt_importo(int(rimborso_totale), v.get("valuta", "EUR")))
+        # PAGA IN STRUTTURA (FASE 3): la PENALE della politica dell'host, sulla carta salvata; va
+        # all'host. L'anticipo resta trattenuto a parte (gia' fatto: rimborso 0). GATED (dark): mai
+        # un addebito reale senza flag/carta. Solo su prenotazioni pagate (l'anticipo c'e' e la
+        # carta e' stata salvata). Voce 411 (28/12): QUI, prima di 'rimborsato'. Dopo, a macchina
+        # spenta in mezzo nessun giro la finiva, e l'host restava senza i soldi gia' presi.
+        penale_out = None
+        if v.get("modo_pagamento") == "in_struttura" and pagato_davvero:
+            penale_out = self._forse_penale_struttura(rif, v, giorni, ripensamento,
+                                                      ripresa=_primo is not None)
+            if (penale_out or {}).get("in_sospeso"):
+                return 503, {"errore": "service_unavailable"}
         # ⛔ VOCE 410 (28/12): per ULTIMO, dopo i conti. Scritto prima, una macchina spenta qui in
         # mezzo lasciava 'rimborsato' senza la riga del rimborso, e `_finisci_cancellazioni_a_meta`
         # (che riprende solo le 'pagato') non la finiva piu': l'ospite restava senza i suoi soldi.
@@ -11246,11 +11298,11 @@ class RouterHTTP:
                 "rec": _rec,
                 "tratt_originale": tratt_originale, "tassa": tassa,
                 "rimborso_totale": rimborso_totale, "ripresa": _ripresa,
-                "giorni": giorni, "ripensamento": ripensamento}
+                "giorni": giorni, "penale": penale_out}
 
     def _cancella_prenotazione_coda(self, v, rif, giorni, fatto):
-        """La coda di `_cancella_prenotazione`, FUORI dal lucchetto: credito, email e penale in
-        struttura (parlano con la rete), poi la risposta."""
+        """La coda di `_cancella_prenotazione`, FUORI dal lucchetto: credito ed email (parlano con
+        la rete), poi la risposta."""
         r, pagato_davvero, tassa = fatto["r"], fatto["pagato_davvero"], fatto["tassa"]
         _senza_incasso, tratt_originale = fatto["senza_incasso"], fatto["tratt_originale"]
         rimborso_totale = fatto["rimborso_totale"]
@@ -11260,14 +11312,8 @@ class RouterHTTP:
         cv_cents, cv_token = self._credito_anti_rimpianto(
             0 if (_senza_incasso or fatto.get("ripresa")) else tratt_originale,
             v.get("valuta", "EUR"))
-        # PAGA IN STRUTTURA (FASE 3): la PENALE della politica dell'host, sulla carta salvata; va
-        # all'host. L'anticipo resta trattenuto a parte (gia' fatto: rimborso 0). Best-effort
-        # ISOLATO e GATED (dark): mai un addebito reale senza flag/carta. Solo su prenotazioni
-        # pagate (l'anticipo c'e' e la carta e' stata salvata).
-        penale_out = None
-        if v.get("modo_pagamento") == "in_struttura" and pagato_davvero:
-            penale_out = self._forse_penale_struttura(rif, v, giorni, fatto["ripensamento"])
-        if pagato_davvero:                     # C3: rimborso e penale addebitata, in email
+        penale_out = fatto.get("penale")
+        if pagato_davvero:                   # C3: rimborso e penale addebitata, in email
             self._email_cancellazione(rif, rimborso_totale, v.get("valuta", "EUR"), cv_cents,
                                       (penale_out or {}).get("testo", ""),
                                       sbloccato=_senza_incasso)     # voce 408: niente accredito
@@ -11302,17 +11348,21 @@ class RouterHTTP:
                                + (" Hai un Credito Viaggio per la prossima prenotazione."
                                   if cv_cents else "")))}
 
-    def _forse_penale_struttura(self, rif, v, giorni, entro_ripensamento):
+    def _forse_penale_struttura(self, rif, v, giorni, entro_ripensamento, ripresa=False):
         """PAGA IN STRUTTURA (FASE 3) — la PENALE di chi cancella. Regola del fondatore (25/12/2026,
         voce 316): quella della politica scelta dall'host, mai piu' di UNA notte
         (`fase188.penale_cents`); nelle 48 ore del ripensamento, niente. Si addebita sulla carta
         salvata con l'anticipo e va all'HOST (`_penale_all_host`). GATED da PAGA_STRUTTURA_ATTIVO
         (dark: senza flag NON addebita), ISOLATO (mai rompe la cancellazione), IDEMPOTENTE
         (idem-key sul riferimento). `giorni`: quelli all'arrivo gia' contati dalla cancellazione
-        nel fuso dell'alloggio. Ritorna un dict d'esito o None se non applicabile."""
+        nel fuso dell'alloggio. Ritorna un dict d'esito o None se non applicabile.
+        `ripresa` (voce 411, 28/12): la cancellazione era rimasta a meta', e la carta puo' avere gia'
+        pagato. Finche' Stripe non risponde l'esito e' `in_sospeso`: chi chiama non chiude niente."""
         try:
             import os as _os
-            if _os.environ.get("PAGA_STRUTTURA_ATTIVO", "0") != "1":
+            import time as _t
+            acceso = _os.environ.get("PAGA_STRUTTURA_ATTIVO", "0") == "1"
+            if not acceso and not ripresa:
                 return None                        # DARK: nessun addebito senza la feature accesa
             prezzo = v.get("prezzo_guest_cents", 0)
             if not (isinstance(prezzo, int) and not isinstance(prezzo, bool) and prezzo > 0):
@@ -11328,10 +11378,47 @@ class RouterHTTP:
                 return {"applicata": False, "motivo": "nessuna_penale"}
 
             def _non_presa(codice):
+                if ripresa:
+                    logger.warning("PENALE STRUTTURA in sospeso | rif %s | codice: %s | messaggio: "
+                                   "non so se la carta ha gia' pagato: la cancellazione resta "
+                                   "aperta e ci riprova il giro dopo", _rif_per_registro(rif), codice)
+                    return {"motivo": codice, "in_sospeso": True}      # chi chiama non chiude
                 logger.error("PENALE STRUTTURA non riuscita | rif %s | codice: %s | messaggio: "
                              "nessun addebito: l'host resta senza la penale e nessun giro la "
                              "riprova", _rif_per_registro(rif), codice)
                 return {"applicata": False, "motivo": codice, "importo_cents": penale}
+
+            def _consegna(rec, pi):
+                """La carta ha pagato: la penale va all'host, e l'ospite lo legge nella pagina."""
+                try:
+                    self._penale_all_host(rif, v, rec.get("host_id") or "", penale, pi)
+                except Exception:
+                    # la carta e' gia' stata addebitata: la risposta deve dirlo lo stesso
+                    logger.error("PENALE NON CONSEGNATA ALL'HOST | codice: passo_esploso | "
+                                 "riferimento: %s | messaggio: la carta dell'ospite e' stata "
+                                 "addebitata, ma il libro o il bonifico all'host sono a meta': "
+                                 "nessun giro li finisce, vanno completati a mano",
+                                 _rif_per_registro(rif), exc_info=True)
+                return {"applicata": True, "importo_cents": penale, "stato": "riuscito", "motivo": "",
+                        "testo": _ui("v_penale", self._lang_da_voucher(
+                            _leggi_corpo(rec, "penale_consegnata").get("voucher_token"))).format(
+                                importo=self._fmt_importo(penale, v.get("valuta") or "EUR"))}
+            if ripresa:
+                rec = self._sys.pagamenti_pendenti.info(rif)
+                dj = _leggi_corpo(rec, "penale_ripresa")
+                if dj.get("penale_pi"):            # gia' presa e scritta: la carta non si tocca piu'
+                    return _consegna(rec, dj["penale_pi"])
+                # senza l'ora (scritta da prima della voce 411) non si sa: come se fosse tardi
+                if not 0 <= _t.time() - _intero_positivo(
+                        dj["cancellazione_decisa"].get("ts")) <= _CHIAVE_STRIPE_VIVA_S:
+                    logger.error("PENALE STRUTTURA non riuscita | rif %s | codice: esito_sconosciuto "
+                                 "| sottocodice: ripresa_tardiva | messaggio: la carta puo' avere "
+                                 "gia' pagato e richiederla adesso sarebbe un secondo addebito: "
+                                 "guardare su Stripe; se ha pagato, la penale e' dell'host e "
+                                 "l'ospite va avvisato", _rif_per_registro(rif))
+                    return {"applicata": False, "motivo": "esito_sconosciuto", "importo_cents": penale}
+                if not acceso:
+                    return _non_presa("funzione_spenta")
             if self._transazioni_bloccate():       # kill-switch globale: nessun addebito carta
                 return _non_presa("blocco_globale")
             carta = getattr(self._sys, "carta", None)
@@ -11373,36 +11460,25 @@ class RouterHTTP:
             if stato == "riuscito":
                 logger.warning("PENALE STRUTTURA addebitata | rif %s | %d cents",
                                _rif_per_registro(rif), penale)
-                try:
-                    self._penale_all_host(rif, v, rec.get("host_id") or "", penale,
-                                          str(res.get("pi") or ""))
-                except Exception:
-                    # la carta e' gia' stata addebitata: la risposta deve dirlo lo stesso
-                    logger.error("PENALE NON CONSEGNATA ALL'HOST | codice: passo_esploso | "
-                                 "riferimento: %s | messaggio: la carta dell'ospite e' stata "
-                                 "addebitata, ma il libro o il bonifico all'host sono a meta': "
-                                 "nessun giro li finisce, vanno completati a mano",
-                                 _rif_per_registro(rif), exc_info=True)
-            else:
-                logger.error("PENALE STRUTTURA non riuscita | rif %s | stato=%s | codice: %s | "
-                             "motivo: %s | messaggio: %s", _rif_per_registro(rif), stato,
-                             "esito_sconosciuto" if incerto else "non_addebitata",
-                             _testo_per_registro(motivo),
-                             "Stripe non ha detto se la carta e' stata addebitata: guardare su "
-                             "Stripe; se lo e', la penale e' dell'host e l'ospite va avvisato"
-                             if incerto else "nessun addebito")
-            esito = {"applicata": stato == "riuscito", "importo_cents": penale, "stato": stato,
-                     "motivo": motivo}
-            if stato == "riuscito":                # lo legge l'ospite nella pagina del voucher
-                esito["testo"] = _ui("v_penale", self._lang_da_voucher(
-                    dj.get("voucher_token"))).format(
-                        importo=self._fmt_importo(penale, v.get("valuta") or "EUR"))
-            return esito
+                return _consegna(rec, str(res.get("pi") or ""))
+            if incerto and ripresa:
+                return _non_presa("esito_sconosciuto")
+            logger.error("PENALE STRUTTURA non riuscita | rif %s | stato=%s | codice: %s | "
+                         "motivo: %s | messaggio: %s", _rif_per_registro(rif), stato,
+                         "esito_sconosciuto" if incerto else "non_addebitata",
+                         _testo_per_registro(motivo),
+                         "Stripe non ha detto se la carta e' stata addebitata: guardare su "
+                         "Stripe; se lo e', la penale e' dell'host e l'ospite va avvisato"
+                         if incerto else "nessun addebito")
+            return {"applicata": False, "importo_cents": penale, "stato": stato, "motivo": motivo}
         except Exception:
             logger.error("PENALE STRUTTURA non riuscita | rif %s | codice: passo_esploso | messaggio: "
                          "la cancellazione vale; guardare su Stripe se la carta e' stata "
-                         "addebitata: nessun giro la riprova", _rif_per_registro(rif), exc_info=True)
-            return {"applicata": False, "motivo": "eccezione"}
+                         "addebitata: %s", _rif_per_registro(rif),
+                         "ci riprova il giro dopo" if ripresa else "nessun giro la riprova",
+                         exc_info=True)
+            return dict({"applicata": False, "motivo": "eccezione"},
+                        **({"in_sospeso": True} if ripresa else {}))
 
     def _penale_all_host(self, rif, v, host_id, penale, pi):
         """Voce 316: la penale appena addebitata e' dell'HOST, tolta la tariffa tecnica (la formula
@@ -11410,18 +11486,22 @@ class RouterHTTP:
         il bonifico 'in_attesa' (lo rende pagabile `_matura_penali_struttura`, dopo l'attesa) e la
         garanzia gia' divisa: su una prenotazione cancellata e' la prova che quei soldi sono
         dell'host (`_trasferisci_sotto_chiave`). Una scrittura che manca grida: nessun giro la
-        ritrova."""
+        ritrova. Si puo' rifare da capo: la ripresa di una cancellazione a meta' (voce 411) ripassa
+        di qui, e quello che c'e' gia' resta com'e'."""
         c, valuta = self._sys.concierge, v.get("valuta") or "EUR"
+        mancano = []
+        if not self._sys.pagamenti_pendenti.segna_blocco(rif, penale_pi=pi):
+            mancano.append("penale_pi")
         # senza il cambio del giorno il preventivo non si fa (fase59); qui la carta e' gia' stata
         # addebitata: la quota fissa resta la cifra in euro, pochi centesimi di differenza
         fisso = c._fisso_nella_valuta(valuta) or c._psp_fisso
         bps = c._psp_bps_estera if self._valuta_estera(v) else c._psp_bps
         tariffa = min(penale, penale * bps // 10000 + fisso)
-        netto, soggetto = penale - tariffa, "host:" + str(host_id)
-        mancano = []
-        if not self._sys.pagamenti_pendenti.segna_blocco(rif, penale_pi=pi):
-            mancano.append("penale_pi")
         fc = getattr(self._sys, "finanza", None)
+        for m in (fc.movimenti(rif) if fc is not None else ()):
+            if m["evento_id"] == "commissione:penale:" + str(rif):
+                tariffa = m["importo_cents"]       # voce 411: ripresa, vale il cambio di allora
+        netto, soggetto = penale - tariffa, "host:" + str(host_id)
         self._giornale(tipo="penale_struttura", riferimento=rif, soggetto=soggetto,
                        importo_cents=penale, valuta=valuta,
                        evento_id="penale_struttura:" + str(rif),
@@ -11440,8 +11520,10 @@ class RouterHTTP:
             mancano += ["garanzia", "bonifico"]
         elif netto > 0:
             gz, pd = self._sys.garanzia, self._sys.payout
+            motivo = "penale_struttura:" + str(rif)
             gz.apri(rif, netto, alloggio_id=v.get("alloggio_id", ""))
-            if not gz.chiudi_proporzionale(rif, netto, motivo="penale_struttura:" + str(rif))["ok"]:
+            if (not gz.chiudi_proporzionale(rif, netto, motivo=motivo)["ok"]
+                    and (gz.stato(rif) or {}).get("motivo") != motivo):     # gia' divisa cosi': bene
                 mancano.append("garanzia")
             if not pd.registra_in_attesa(rif, host_id, netto, valuta):
                 mancano.append("bonifico")
@@ -17998,8 +18080,13 @@ def sweep_hold_una_passata(sistema: Any, router: Any) -> None:
                     continue          # 2 minuti: la stanza si libera solo a pagina Stripe chiusa
                 if nuovo and not pp.scadi(rec["riferimento"]):
                     continue          # pagata/cancellata nel frattempo: non è più roba nostra
-                if not nuovo and (pp.info(rec["riferimento"]) or {}).get("stato") != "scaduto":
-                    continue          # V-e: pagata in ritardo nel frattempo, non si tocca
+                if not nuovo:
+                    # voce 412: chi annulla spegne il link e finisce sotto questo lucchetto. Lo si
+                    # aspetta: guardando in mezzo, gli si scriveva «riprova a pagare»
+                    with _BONIFICI_LOCK:
+                        _stato = (pp.info(rec["riferimento"]) or {}).get("stato")
+                    if _stato != "scaduto":
+                        continue      # V-e: pagata in ritardo nel frattempo, non si tocca
                 inv.rilascia(rec["alloggio_id"], rec["check_in"], rec["check_out"],
                              idem_key=(rec.get("idem_key") or ("hold_" + rec["riferimento"])))
                 if gz is not None:
