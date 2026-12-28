@@ -1903,6 +1903,13 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
                        "<strong>" + e(_ui("v_completa_prima", lng)) + "</strong><br>"
                        "<span style='font-size:.9rem'>"
                        + e(_ui("v_pin_dopo_pagamento", lng)) + "</span></div>")
+    # voce 408 (V10): DOVE si va, solo a chi ha pagato (l'annuncio mostra la zona e basta)
+    riga_indirizzo = ""
+    _dove = _indirizzo_esatto(sistema, dati.get("alloggio_id")) if _pagato else ""
+    if _dove:
+        from fase86_email import T as _T
+        riga_indirizzo = ("<div class=\"r\"><span>%s</span><strong style=\"text-align:right\">%s"
+                          "</strong></div>" % (e(_T("pc_indirizzo", lng)), e(_dove)))
     pagina = (
         "<!DOCTYPE html><html lang=\"%s\"><head><meta charset=\"UTF-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -1915,6 +1922,7 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
         "<h1>%s</h1>"
         "<div class=\"r\"><span>%s</span><strong style=\"letter-spacing:.05em\">%s</strong></div>"
         "<div class=\"r\"><span>%s</span>%s</div>"
+        "%s"
         "<div class=\"r\"><span>%s</span><strong>%s</strong></div>"
         "<div class=\"r\"><span>%s</span><strong>%s</strong></div>"
         "<div class=\"r\"><span>%s</span><strong>%s %s</strong></div>"
@@ -1927,6 +1935,7 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
         e(_ui("rif", lng)), e(_codice_pren),
         e(_ui("v_pin_label", lng)),
         riga_pin_voucher(e(_pin_checkin) if _pagato else "\U0001F512"),  # PIN SOLO se pagato
+        riga_indirizzo,
         e(_ui("dal", lng)), e(str(dati.get("check_in", ""))),
         e(_ui("al", lng)), e(str(dati.get("check_out", ""))),
         e(_ui("totale", lng)), e(prezzo), e(str(dati.get("valuta", "EUR"))),
@@ -1945,6 +1954,20 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
         logger.error("VOUCHER non pagato con PIN/controversia esposti (rif=%s): rimozione difensiva", _ref)
         pagina = pagina.replace(_pin_esposto, riga_pin_voucher("\U0001F512")).replace("/api/garanzia/", "#")
     return pagina
+
+
+def _indirizzo_esatto(sistema: Any, alloggio: Any) -> str:
+    """Voce 408 (V10): «via, citta'» dell'alloggio, per chi ha GIA' pagato (lo controlla chi
+    chiama). Vuoto se l'host non l'ha scritto o non si legge: voucher ed email escono lo stesso."""
+    try:
+        d = sistema.catalogo.dettaglio_owner(alloggio) or {}
+        via, citta = (str(d.get(k) or "").strip() for k in ("indirizzo", "citta"))
+        return via if not via or citta.lower() in via.lower() else "%s, %s" % (via, citta)
+    except Exception:
+        logger.error("INDIRIZZO NON LETTO | codice: catalogo_illeggibile | alloggio: %s | "
+                     "messaggio: chi ha pagato non legge dove andare",
+                     _testo_per_registro(alloggio), exc_info=True)
+        return ""
 
 
 def _totale_prenotazione_cents(dj: Dict[str, Any], riserva: Any = 0) -> int:
@@ -8846,14 +8869,15 @@ class RouterHTTP:
         """Scrive UN movimento nel giornale immutabile (fase177), COMPLETAMENTE ISOLATO:
         il registro contabile e' la scatola nera dell'audit, NON deve MAI poter rompere il
         movimento di denaro reale (che e' gia' avvenuto). Gated: se il modulo e' spento,
-        no-op silenzioso."""
+        no-op silenzioso. Torna True solo se la riga e' NUOVA (voce 408: l'avviso al gestore
+        parte una volta sola)."""
         try:
             fc = getattr(self._sys, "finanza", None)
             if fc is None:
-                return
+                return False
             if not (isinstance(importo_cents, int) and not isinstance(importo_cents, bool)
                     and importo_cents > 0):
-                return
+                return False
             # ⛔⛔ UN RIMBORSO NON E' SOLO DENARO CHE ESCE: CHIUDE CIO' CHE LA PRENOTAZIONE
             # AVEVA APERTO. Prima di scrivere la riga di rimborso, cio' che dovevamo all'host
             # passa all'ospite e la commissione si storna (fase177.storna_prenotazione, che
@@ -8898,12 +8922,44 @@ class RouterHTTP:
                     # ISOLATO come tutto il giornale: la scatola nera non ferma i soldi veri.
                     logger.warning("storno prenotazione fallito (ISOLATO) su %s",
                                    _rif_per_registro(riferimento), exc_info=True)
-            fc.movimento(tipo=tipo, riferimento=str(riferimento),
-                         soggetto=str(soggetto), importo_cents=int(importo_cents),
-                         valuta=str(valuta or "EUR"), causale=str(causale),
-                         evento_id=evento_id)
+            riga = fc.movimento(tipo=tipo, riferimento=str(riferimento),
+                                soggetto=str(soggetto), importo_cents=int(importo_cents),
+                                valuta=str(valuta or "EUR"), causale=str(causale),
+                                evento_id=evento_id)
+            return isinstance(riga, dict) and riga.get("idempotente") is False
         except Exception:
             logger.warning("giornale movimento '%s' fallito (ISOLATO)", tipo, exc_info=True)
+            return False
+
+    def _avvisa_rimborso_da_fare(self, rif, importo_cents, valuta):
+        """Voce 408 (V3): i rimborsi dopo un annullo li esegue una PERSONA dal pannello (deciso il
+        16/8), e nessuno glielo diceva: l'ospite aspettava i suoi soldi finche' qualcuno non apriva
+        il riquadro. Si chiama quando la riga del rimborso dovuto e' appena nata. Non solleva."""
+        try:
+            import html as _h
+            from fase59_concierge import codice_prenotazione
+            cfg = getattr(self._sys, "config", None)
+            dest = (getattr(cfg, "email_alert", "") or getattr(cfg, "email_mittente", "")
+                    or "info@bookinvip.com")
+            prov = getattr(self._sys, "email_provider", None)
+            if prov is None:
+                logger.warning("EMAIL NON INVIATA: template=rimborso_da_fare riferimento=%s "
+                               "-- provider email SPENTO (contata in email_ko, vedi "
+                               "/api/health)", _rif_per_registro(rif))
+                _conta_email_ko("rimborso_da_fare")
+                return
+            codice = codice_prenotazione(rif)
+            _spedisci_email(
+                prov, dest, "BookinVIP - Rimborso da fare: %s" % codice,
+                "<p>La prenotazione <b>%s</b> e' stata annullata: all'ospite vanno restituiti "
+                "<b>%s</b>.</p><p>Non parte da solo: si esegue dal pannello, riquadro «Rimborsi da "
+                "eseguire».</p><p>Riferimento: %s</p>"
+                % (_h.escape(codice), _h.escape(self._fmt_importo(importo_cents, valuta)),
+                   _h.escape(str(rif))), "rimborso_da_fare", str(rif))
+        except Exception:
+            logger.error("AVVISO NON PARTITO | codice: rimborso_da_fare | riferimento: %s | "
+                         "messaggio: c'e' un rimborso da eseguire dal pannello e il gestore non "
+                         "e' stato avvisato", _rif_per_registro(rif), exc_info=True)
 
     @staticmethod
     def _commissione_fuori_dal_lucchetto(sp, pi):
@@ -9111,16 +9167,18 @@ class RouterHTTP:
                                _importo_email, dj.get("valuta", "EUR"), lingua=lang,
                                saldo_cents=_saldo_email,
                                regola=_testo_regola(dj.get("politica_cancellazione"),
-                                                    dj.get("modo_pagamento"), lang)),
+                                                    dj.get("modo_pagamento"), lang),
+                               indirizzo=_indirizzo_esatto(self._sys, rec.get("alloggio_id"))),
                            template="pagamento_confermato",
                            riferimento=str(rec.get("riferimento") or ""))
         except Exception:
             logger.warning("email conferma pagamento fallita (ignorata)", exc_info=True)
 
     def _email_cancellazione(self, rif, rimborso_cents, valuta, credito_cents, penale_testo="",
-                             sbloccato=False):
+                             *, sbloccato, dall_host=False):
         """Conferma di cancellazione: rimborso e penale addebitata nero su bianco. `sbloccato`: i
-        soldi erano solo bloccati sulla carta, nessun accredito in arrivo."""
+        soldi erano solo bloccati sulla carta, nessun accredito in arrivo. `dall_host`: ha
+        annullato l'host (voce 408)."""
         try:
             pp = getattr(self._sys, "pagamenti_pendenti", None)
             rec = pp.info(rif) if pp is not None else None
@@ -9130,15 +9188,17 @@ class RouterHTTP:
                 dj = _leggi_corpo(rec, "email_cancellazione")
             except Exception:
                 dj = {}
-            from fase86_email import corpo_cancellazione_html, oggetto
+            from fase86_email import T, corpo_cancellazione_html, oggetto
             lang = self._lang_da_voucher(dj.get("voucher_token"))
             self._email_bg(rec.get("email", ""),
-                           oggetto("c_ogg", lang),
+                           # «confermata» lo si dice a chi l'ha chiesta
+                           "BookinVIP - " + T("c_titolo", lang) if dall_host
+                           else oggetto("c_ogg", lang),
                            corpo_cancellazione_html(
                                dj.get("titolo") or rec.get("alloggio_id", ""),
                                int(rimborso_cents or 0), valuta or "EUR",
                                int(credito_cents or 0), lingua=lang, penale_testo=penale_testo,
-                               sbloccato=sbloccato))
+                               sbloccato=sbloccato, dall_host=dall_host))
         except Exception:
             logger.warning("email cancellazione fallita (ignorata)", exc_info=True)
 
@@ -10142,10 +10202,14 @@ class RouterHTTP:
         rimborso_ospite = _incassato_online(dj, guest)   # CP2 (8/11): la penale resta sul totale
         valuta = dj.get("valuta", "EUR")
         pagata = rec.get("stato") == "pagato"
-        # PENALE host = 15% del valore prenotazione (solo se il cliente aveva PAGATO: se non
-        # aveva ancora pagato, nessun danno al cliente -> nessuna penale).
+        # PENALE host sul valore della prenotazione, solo se il cliente aveva PAGATO.
+        # Voce 408 (V11, 28/12): il contratto dice «gia' pagata», e coi soldi solo BLOCCATI sulla
+        # carta non lo e'; e la base e' senza la tassa di soggiorno, che e' del Comune.
         from fase98_policy_commissione import commissione_cents
-        penale = commissione_cents(guest, PENALE_HOST_BPS) if pagata else 0
+        solo_bloccata = pagata and _blocco(rec)["stato"] in ("aperto", "annullato")
+        penale = (commissione_cents(
+            max(0, guest - _intero_positivo(dj.get("tassa_soggiorno_cents"))), PENALE_HOST_BPS)
+            if pagata and not solo_bloccata else 0)
         # ACQUISIZIONE ATOMICA della decisione (CAS-FIRST, come lo sweeper): la marcatura
         # 'cancellata_host' vince PRIMA di ogni effetto. Se un'altra decisione ha chiuso il
         # record un istante prima (admin rimborso, doppio click, webhook tardivo), qui si
@@ -10168,6 +10232,10 @@ class RouterHTTP:
             return 409, {"errore": "prenotazione_cambiata",
                          "nota": "la prenotazione e' cambiata mentre la cancellavi (per esempio "
                                  "l'ospite ha appena pagato): riprova"}
+        # Voce 408 (V3): l'ospite lo sa SUBITO e una volta sola (solo chi ha vinto il CAS), prima
+        # dei passi che possono cadere. Prima lo scopriva alla porta di casa.
+        self._email_cancellazione(ref, rimborso_ospite if pagata else 0, valuta, 0,
+                                  sbloccato=solo_bloccata, dall_host=True)
         # FINANCIAL CONTROLLER (fase177, scatto ①): la NOTA DI DEBITO 15% nel GIORNALE;
         # l'offset compensa subito la penale dai payout maturati dell'host (contratto art. 6).
         # ⛔ VOCE 137: col giornale non scrivibile qui si tornava 503 DOPO il CAS gia' vinto, e le
@@ -10210,8 +10278,11 @@ class RouterHTTP:
         corpo_ok = {"stato": "cancellata_host", "riferimento": ref,
                     "rimborso_cliente_cents": (rimborso_ospite if pagata else 0),
                     "penale_host_cents": penale, "valuta": valuta,
-                    "nota": ("cliente rimborsato al 100%; penale a carico host; date liberate"
-                             if pagata else "cliente non aveva pagato: nessuna penale; date liberate")}
+                    "nota": ("cliente non aveva pagato: nessuna penale; date liberate"
+                             if not pagata else
+                             "soldi solo bloccati sulla carta del cliente, che si liberano: nessuna "
+                             "penale; date liberate" if solo_bloccata else
+                             "cliente rimborsato al 100%; penale a carico host; date liberate")}
         if esito_fin is not None:
             corpo_ok["nota_debito"] = esito_fin.get("nota_id")
             corpo_ok["penale_compensata_cents"] = esito_fin.get("offset_cents", 0)
@@ -10252,7 +10323,7 @@ class RouterHTTP:
             self._libera_credito(rec)                # soldi mai entrati: il buono torna all'ospite
             return
         # BLOCCO SULLA CARTA: cancellazione dell'host = tutto all'ospite -> si ANNULLA, e senza
-        # soldi entrati non c'e' riga di rimborso (la penale dell'host resta: e' un deterrente).
+        # soldi entrati non c'e' riga di rimborso (e nemmeno penale: voce 408, V11).
         # Lo sweeper non chiama Stripe: un blocco ancora 'aperto' lo annulla il giro orario, e se
         # Stripe dice che era gia' incassato il blocco diventa 'incassato' e la riga la scrive il
         # giro dello sweeper dopo (voce 143, meta' 'cancellata_host').
@@ -10264,9 +10335,10 @@ class RouterHTTP:
         # seconda difesa, non la prima; test_blocco_carta e G16, trovato da PROTON il 26/10)
         if not senza_incasso and guest > 0:
             # SCATOLA NERA del RIMBORSO all'ospite (cancellazione host = rimborso 100%)
-            self._giornale(tipo="rimborso", riferimento=ref, soggetto="ospite:" + ref,
-                           importo_cents=int(guest), valuta=valuta,
-                           causale="rimborso 100% per cancellazione host")
+            if self._giornale(tipo="rimborso", riferimento=ref, soggetto="ospite:" + ref,
+                              importo_cents=int(guest), valuta=valuta,
+                              causale="rimborso 100% per cancellazione host"):
+                self._avvisa_rimborso_da_fare(ref, int(guest), valuta)
 
     def _contestazione_in_arrivo(self, rec):
         """La banca contesta il pagamento di questa prenotazione, ma l'avviso ricevuto non e'
@@ -11038,10 +11110,11 @@ class RouterHTTP:
         # l'admin esegue un rimborso di importo DIVERSO il giornale tiene QUESTO. E' una
         # proprieta' che le altre due strade hanno gia': non nasce qui.
         if pagato_davvero and rimborso_totale > 0 and not _senza_incasso:
-            self._giornale(tipo="rimborso", riferimento=rif, soggetto="ospite:" + str(rif),
-                           importo_cents=int(rimborso_totale),
-                           valuta=v.get("valuta", "EUR"),
-                           causale="rimborso dovuto per cancellazione ospite")
+            if self._giornale(tipo="rimborso", riferimento=rif, soggetto="ospite:" + str(rif),
+                              importo_cents=int(rimborso_totale),
+                              valuta=v.get("valuta", "EUR"),
+                              causale="rimborso dovuto per cancellazione ospite"):
+                self._avvisa_rimborso_da_fare(rif, int(rimborso_totale), v.get("valuta", "EUR"))
             # E SI VERIFICA CHE SIA ATTERRATA, non che sia stata chiamata. `_giornale`
             # isola i guasti degradandoli a WARNING, e fase186:263 dichiara di leggere
             # SOLO gli ERROR: qui l'email ha gia' promesso i soldi all'ospite, quindi un
@@ -11106,9 +11179,13 @@ class RouterHTTP:
             penale_out = self._forse_penale_struttura(rif, v, giorni, fatto["ripensamento"])
         if pagato_davvero:                     # C3: rimborso e penale addebitata, in email
             self._email_cancellazione(rif, rimborso_totale, v.get("valuta", "EUR"), cv_cents,
-                                      (penale_out or {}).get("testo", ""))
+                                      (penale_out or {}).get("testo", ""),
+                                      sbloccato=_senza_incasso)     # voce 408: niente accredito
         else:                                  # la pagina ancora aperta si pagherebbe a vuoto
             self._chiudi_pagina_in_piu(self._corpo_del_pendente(fatto["rec"]).get("stripe_cs"))
+        # voce 408 (V3): l'host aveva ricevuto «nuova prenotazione», pagata o no
+        self._avvisa_host_prenotazione(v.get("alloggio_id"), rif, v.get("check_in"),
+                                       v.get("check_out"), "", not pagato_davvero, annullata=True)
         return 200, {"stato": "cancellata", "riferimento": rif,
                      "penale_struttura": penale_out,
                      "giorni_all_arrivo": giorni, "date_liberate": True,
@@ -11623,8 +11700,10 @@ class RouterHTTP:
         except Exception:
             return 0, ""
 
-    def _avvisa_host_prenotazione(self, allog, ref, ci, co, origine, pagamento_pendente=False):
-        """Notifica l'host della nuova prenotazione (email + WhatsApp gated). Best-effort:
+    def _avvisa_host_prenotazione(self, allog, ref, ci, co, origine, pagamento_pendente,
+                                  annullata=False):
+        """Notifica l'host della nuova prenotazione (email + WhatsApp gated), o che l'ospite l'ha
+        `annullata` (voce 408: gli stessi canali della prima). Best-effort:
         ogni errore e' ISOLATO, non blocca mai la prenotazione gia' confermata.
         GATE STATO-PAGAMENTO: il PIN check-in NON entra nella notifica se il pagamento è ancora
         pendente (coerente col cliente); l'host lo vede nel pannello al check-in (post-pagamento)."""
@@ -11660,7 +11739,7 @@ class RouterHTTP:
                 Localizzatore(), alloggio=titolo, ci=ci, co=co, origine=origine,
                 riferimento=codice_prenotazione(ref), pin=_pin,
                 link_pannello=(self._base_url or "https://bookinvip.com") + "/host.html",
-                lingua=lingua, calendari_esterni=n_feed)
+                lingua=lingua, calendari_esterni=n_feed, annullata=annullata)
             notif.avvisa(contatti, ogg, testo)
         except Exception:
             logger.warning("avviso host prenotazione fallito (ignorato)", exc_info=True)
@@ -13949,10 +14028,12 @@ class RouterHTTP:
                     dovuto = dj.get("blocco_rimborso_dovuto_cents")
                     fc = getattr(self._sys, "finanza", None)
                     if isinstance(dovuto, int) and not isinstance(dovuto, bool) and dovuto > 0:
-                        self._giornale(tipo="rimborso", riferimento=rif, soggetto="ospite:" + rif,
-                                       importo_cents=dovuto, valuta=dj.get("valuta") or "EUR",
-                                       causale="rimborso dovuto per cancellazione ospite "
-                                               "(blocco incassato dopo)")
+                        valuta = dj.get("valuta") or "EUR"
+                        if self._giornale(tipo="rimborso", riferimento=rif, soggetto="ospite:" + rif,
+                                          importo_cents=dovuto, valuta=valuta,
+                                          causale="rimborso dovuto per cancellazione ospite "
+                                                  "(blocco incassato dopo)"):
+                            self._avvisa_rimborso_da_fare(rif, dovuto, valuta)
                         # R2 (pacco 4, parte B, 29/10): E SI VERIFICA CHE SIA ATTERRATA, come nella
                         # cancellazione dell'ospite. `_giornale` degrada i guasti a WARNING e il
                         # record e' gia' fuori da `blocchi_aperti`: nessun giro la riscrive.
@@ -17899,9 +17980,11 @@ def _riprendi_cancellazione_host(sistema: Any, router: Any, rec: Dict[str, Any])
                      "| riferimento: %s | messaggio: cancellazione lasciata a meta', va sistemata "
                      "a mano", _rif_per_registro(rif))
         return
-    pen = dj.get("penale_host_cents")
-    # la penale nasce solo su una prenotazione PAGATA (`_host_cancella`)
-    pagata = isinstance(pen, int) and pen > 0
+    pen = _intero_positivo(dj.get("penale_host_cents"))
+    # la penale nasce solo su una prenotazione PAGATA (`_host_cancella`). Voce 408 (V11): coi soldi
+    # solo bloccati sulla carta e' zero, e a dire che un pagamento c'era e' il blocco: se poi
+    # risulta incassato, la riga del rimborso all'ospite la scrive questo giro.
+    pagata = pen > 0 or _blocco(rec)["stato"] != "nessuno"
     guest = int(dj.get("totale_cents", 0) or dj.get("prezzo_guest_cents", 0) or 0)
     guest = _incassato_online(dj, guest)
     valuta = str(dj.get("valuta") or "EUR")
@@ -17921,7 +18004,7 @@ def _riprendi_cancellazione_host(sistema: Any, router: Any, rec: Dict[str, Any])
     except Exception:
         logger.warning("ripresa cancellazione host fallita (ritenta al giro dopo)", exc_info=True)
     fc = getattr(sistema, "finanza", None)
-    if fc is None or not pagata or _penale_finita(fc, rif):
+    if fc is None or not pen or _penale_finita(fc, rif):
         return
     esito = fc.processa_penale(riferimento=rif, host_id=str(rec.get("host_id") or ""),
                                penale_cents=pen, valuta=valuta,

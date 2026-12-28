@@ -46,13 +46,13 @@ LOGGER = "core_auto.concierge"
 FUTURO = 4102444800
 
 
-def _setup(unita=1, prezzo=10000, commissione=None, clock=None):
+def _setup(unita=1, prezzo=10000, commissione=None, clock=None, capacita=4):
     inv = crea_channel_manager()
     for g in GIORNI:
         inv.imposta_disponibilita("casa", g, unita_totali=unita, prezzo_netto_cents=prezzo)
     cat = crea_catalogo(disponibilita=inv.disponibile)
     cat.pubblica(SchedaAlloggio(host_id="h", slug="casa", titolo="Casa",
-                                citta="Roma", prezzo_notte_cents=prezzo, capacita=4))
+                                citta="Roma", prezzo_notte_cents=prezzo, capacita=capacita))
     proto = ProtocolloConcierge(inv, FirmaQuote(SEGRETO), catalogo=cat,
                                 commissione=commissione,
                                 orologio=clock)
@@ -1209,7 +1209,8 @@ class TestAnnuncioVendibile(unittest.TestCase):
         """Moneta, sconto, regola di cancellazione e tassa entrano nel PREZZO firmato: dal 27/12
         (voci 373, 375 e 377, «autorizzato») se non si leggono si risponde «riprova». Prima una
         casa da 10000 yen, con la scheda illeggibile, usciva a 10000 centesimi di euro. «E' in
-        vendita?» (lettura 1) e il fuso (lettura 2) restano fail-open: guarda l'inventario."""
+        vendita?» (lettura 1) e il fuso (lettura 2) restano fail-open: guarda l'inventario. I
+        posti (lettura 3, voce 408) se non si leggono fanno riprovare anche loro."""
         class _Yen(_CatDelPrezzo):
             def __init__(self, guasti=()):
                 self.guasti, self.letture = dict(guasti), 0
@@ -1234,8 +1235,9 @@ class TestAnnuncioVendibile(unittest.TestCase):
                 ("sano", _Yen(), (200, "JPY")),
                 ("in vendita? illeggibile", _Yen({1: giu}), (200, "JPY")),
                 ("fuso illeggibile", _Yen({2: giu}), (200, "JPY")),
-                ("moneta illeggibile", _Yen({3: giu}), (503, None)),
-                ("annuncio sparito fra le letture", _Yen({3: None}), (503, None)),
+                ("posti illeggibili", _Yen({3: giu}), (503, None)),
+                ("moneta illeggibile", _Yen({4: giu}), (503, None)),
+                ("annuncio sparito fra le letture", _Yen({4: None}), (503, None)),
                 ("sconto e regola illeggibili", _RegoleRotte(), (503, None))):
             with self.subTest(nome):
                 proto = ProtocolloConcierge(inv, FirmaQuote(SEGRETO), catalogo=catalogo)
@@ -1714,11 +1716,25 @@ class TestEstremi(unittest.TestCase):
         self.assertEqual(r2.corpo["errore"], "date_non_valide")
 
     def test_i_confini_del_PARTY_sono_uno_e_cinquanta(self):
-        _, _, proto = _setup()
+        _, _, proto = _setup(capacita=50)
         for party, atteso in ((1, 200), (50, 200), (0, 400), (51, 400)):
             r = proto.quota({"alloggio_id": "casa", "check_in": "2026-09-01",
                              "check_out": "2026-09-03", "party": party})
             self.assertEqual(r.status, atteso, "party=%r" % party)
+
+    def test_piu_persone_dei_POSTI_non_hanno_un_prezzo(self):
+        """Voce 408: la casa ha quattro posti. In quattro si quota, in cinque no, e la risposta
+        dice quanti sono i posti. Senza catalogo non c'e' un numero di posti: si quota."""
+        _, _, proto = _setup()
+        chiesto = {"alloggio_id": "casa", "check_in": "2026-09-01", "check_out": "2026-09-03"}
+        self.assertEqual(proto.quota(dict(chiesto, party=4)).status, 200)
+        r = proto.quota(dict(chiesto, party=5))
+        self.assertEqual((r.status, r.corpo), (422, {"errore": "troppi_ospiti", "capacita": 4}))
+        inv = crea_channel_manager()
+        for g in GIORNI:
+            inv.imposta_disponibilita("casa", g, unita_totali=1, prezzo_netto_cents=10000)
+        self.assertEqual(ProtocolloConcierge(inv, FirmaQuote(SEGRETO))
+                         .quota(dict(chiesto, party=5)).status, 200)
 
     def test_check_in_UGUALE_a_check_out_non_e_un_soggiorno(self):
         _, _, proto = _setup()

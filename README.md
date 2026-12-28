@@ -61,7 +61,7 @@ competitivo è un **take-rate basso**, reso possibile dall'automazione totale.
 Core_Auto/
 ├── main_casavip.py             avvio del prodotto: legge le variabili d'ambiente e compone il sistema
 ├── fase*.py                    155 moduli del motore (uno per funzione — indice in REGISTRO_INGEGNERIA.md)
-├── test_*.py                   445 file di test (la suite INTERA deve essere verde prima di ogni deploy)
+├── test_*.py                   446 file di test (la suite INTERA deve essere verde prima di ogni deploy)
 ├── deploy/                     ciò che vede il browser: 14 pagine + app.js + configurazioni nginx
 │   ├── index.html              vetrina, ricerca, mappa, checkout (ospite)
 │   ├── host.html               pannello host: pubblica, calendario, incassi, consensi
@@ -415,9 +415,12 @@ L'ospite lo legge nei Termini (`fase185_testi_legali.py:181-182`).
 
 ### 1.5 Quando cancella l'host
 
-L'ospite riprende **tutto**. L'host paga una **penale del 15%** dell'importo
-(`PENALE_HOST_BPS = 1500`, `fase83_server.py:1080`; la funzione è `_host_cancella`, `:7347`),
-tolta dai suoi incassi futuri o scritta come debito (`fase185_testi_legali.py:175-178`).
+L'ospite riprende **tutto**. L'host paga una **penale del 15%** dell'importo, **senza la tassa di
+soggiorno** e **solo se i soldi sono stati incassati**: se la carta era soltanto bloccata, il blocco si
+libera e la penale non c'è (`PENALE_HOST_BPS`, `_host_cancella_sotto_chiave` in `fase83_server.py`).
+La penale è tolta dai suoi incassi futuri o scritta come debito (`fase185_testi_legali.py:175-178`).
+L'ospite lo legge subito in un'email; il gestore ne riceve una che dice quanto c'è da rimborsare, perché
+il rimborso lo esegue una persona dal pannello.
 
 ### 1.6 Il Credito Viaggio («anti-rimpianto»)
 

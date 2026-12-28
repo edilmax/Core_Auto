@@ -48,6 +48,7 @@ import test_paga_struttura_e2e as _tps
 import test_regali_non_superano_la_commissione as _trg
 # PR #315: il banco delle prove del pezzo 3 sul blocco della carta (solo il modulo, come sopra)
 import test_blocco_carta as _tbc
+import test_annulli_capienza_indirizzo as _t408          # voce 408: il suo banco (come sopra)
 from decimal import Decimal
 from fase58_channel_manager import EsitoPrenotazione
 from fase83_server import (
@@ -21184,6 +21185,152 @@ class TestIlServerDelBunkerScriveIlVeroNelRegistro(unittest.TestCase):
         self.assertEqual([(r.levelname, "chiuse=mai_emessa " in r.getMessage()) for r in reg.records
                           if "BUNKER: logout" in r.getMessage()], [("CRITICAL", True)],
                          [r.getMessage() for r in reg.records])
+
+
+class TestVoce408LaPenaleSoloSuSoldiIncassati(_t408._Casa):
+    """Voce 408 (V11, 28/12). Il contratto dice «una prenotazione gia' pagata»: una carta solo
+    bloccata non lo e'. E chi annulla lo fa sapere all'altro (V3)."""
+
+    def test_CARTA_SOLO_BLOCCATA_NIENTE_PENALE(self):
+        rif, _vt = self.prenota()
+        pi = self.paga(rif, bloccato=True)
+        c = self.annulla_host(rif)
+        self.assertEqual(c["penale_host_cents"], 0,
+                         "L'HOST PAGA UNA PENALE su soldi mai incassati: la carta era solo bloccata")
+        self.assertNotIn("nota_debito", c)
+        self.assertNotIn("nota_debito_in_attesa", c)
+        self.assertIn("nessuna penale", c["nota"])
+        self.assertEqual([p for p, _k in self.stripe.annulli], [pi], "il blocco si libera")
+        self.assertEqual([m for m in self.sis.finanza.movimenti(rif)
+                          if "penale" in (m["tipo"] + m["causale"]).lower()], [])
+
+    def test_LA_PENALE_NON_SI_CONTA_SULLA_TASSA(self):
+        rif, _vt = self.prenota()
+        self.paga(rif)
+        c = self.annulla_host(rif)
+        self.assertEqual(self.prezzo % 100, 0, "PREMESSA: conto esatto, senza arrotondamenti")
+        self.assertEqual(c["penale_host_cents"], self.prezzo * 15 // 100,
+                         "la penale e' contata anche sulla tassa di soggiorno, che e' del Comune")
+        self.assertEqual(c["rimborso_cliente_cents"], self.tot, "l'ospite riavra' tutto")
+        self.assertIn("penale a carico", c["nota"])
+        self.assertEqual(len(self.lettere("ospite@x.it", "host ha annullato")), 1,
+                         "l'ospite non sa che ad annullare e' stato l'host")
+
+    def test_CHI_NON_HA_PAGATO_NON_MUOVE_SOLDI(self):
+        rif, _vt = self.prenota()
+        c = self.annulla_host(rif)
+        self.assertEqual(c["penale_host_cents"], 0, "una penale su una prenotazione mai pagata")
+        self.assertEqual(self.sis.finanza.movimenti(rif), [])
+
+    def _il_giro_finisce(self, rif, *quali):
+        """Il programma e' caduto subito dopo la decisione: il giro finisce i passi, e al secondo
+        passaggio non ha niente da rifare ne' da gridare."""
+        self.assertFalse(self.sis.inventario.disponibile("casa", self.ci, self.co),
+                         "PREMESSA: annullo rimasto a meta'")
+        with self.assertLogs("core_auto.server", level="WARNING") as reg:
+            _t408.sweep_hold_una_passata(self.sis, self.r)
+            primo = self.sis.finanza.movimenti(rif)
+            with mock.patch.object(self.sis.finanza, "processa_penale",
+                                   side_effect=AssertionError("penale chiesta due volte")):
+                _t408.sweep_hold_una_passata(self.sis, self.r)
+        self.assertEqual([m for m in reg.output if "ERROR" in m], [])
+        self.assertEqual(len([m for m in reg.output if "riasserzione penale" in m]), len(quali),
+                         "una penale da zero, o gia' riscossa, non si chiede: griderebbe ogni ora")
+        self.assertEqual(self.sis.finanza.movimenti(rif), primo, "il secondo giro ha rifatto i passi")
+        self.assertIsNone(self.sis.payout.info(rif))
+        self.assertTrue(self.sis.inventario.disponibile("casa", self.ci, self.co))
+        self.assertEqual([m["importo_cents"] for m in self.movimenti(rif, "rimborso")], list(quali))
+
+    def test_UN_ANNULLO_INTERROTTO_SU_UN_BLOCCO_SI_FINISCE_LO_STESSO(self):
+        """Il giro capiva «pagata» solo dalla penale: ora che su un blocco e' zero, deve capirlo
+        dal blocco. Soldi mai entrati: nessuna riga di rimborso."""
+        rif, _vt = self.prenota()
+        self.paga(rif, bloccato=True)
+        pp = self.sis.pagamenti_pendenti
+        self.assertTrue(pp.marca_cancellata_host(rif, 0, da_stato="pagato"))
+        self._il_giro_finisce(rif)
+        self.assertEqual(self.sis.garanzia.stato(rif)["stato"], "annullato")
+
+    def test_UN_ANNULLO_INTERROTTO_NON_PAGATO_NON_PROMETTE_SOLDI(self):
+        rif, _vt = self.prenota()
+        pp = self.sis.pagamenti_pendenti
+        self.assertTrue(pp.marca_cancellata_host(rif, 0, da_stato=pp.info(rif)["stato"]))
+        # la riga del rimborso non nasce nemmeno se il giro deve finire solo la garanzia
+        with mock.patch.object(self.r, "_completa_cancellazione_host",
+                               wraps=self.r._completa_cancellazione_host) as passi:
+            fase83_server._riprendi_cancellazione_host(self.sis, self.r, pp.info(rif))
+        self.assertEqual([k.kwargs["pagata"] for k in passi.call_args_list if k.kwargs["pagata"]],
+                         [], "un ospite che non ha pagato risulta da rimborsare")
+        self.assertEqual(self.movimenti(rif, "rimborso"), [])
+
+    def test_UN_ANNULLO_INTERROTTO_PAGATO_RISCUOTE_LA_PENALE(self):
+        """L'altra direzione: coi soldi incassati il giro finisce i passi E la nota di debito."""
+        rif, _vt = self.prenota()
+        self.paga(rif)
+        self.sis.pagamenti_pendenti.marca_cancellata_host(rif, 1234, da_stato="pagato")
+        self._il_giro_finisce(rif, self.tot)
+        self.assertTrue([m for m in self.sis.finanza.movimenti(rif)
+                         if m["importo_cents"] == 1234], "la nota di debito non e' nata")
+
+    def test_L_HOST_LEGGE_NUOVA_E_POI_ANNULLATA(self):
+        prima = _t408.Finta()
+        self.sis.notificatore_prenotazione = _t408.crea_notificatore_prenotazione(
+            email_provider=prima)
+        rif, vt = self.prenota()
+        dopo, self.posta = self.posta, prima
+        nuova = self.lettere("host@x.it")
+        self.assertEqual([o for o, _h in nuova], ["BookinVIP - Nuova prenotazione"])
+        self.assertNotIn("annullat", nuova[0][1].lower())
+        self.posta = dopo
+        self.annulla_ospite(vt)
+        self.assertEqual([o for o, _h in self.lettere("host@x.it")],
+                         ["BookinVIP - Prenotazione annullata dall'ospite"])
+
+    def test_L_OSPITE_CHE_ANNULLA_LEGGE_CONFERMATA(self):
+        """Ha chiesto lui: la lettera gli conferma l'annullo, non gli dice che e' stato l'host."""
+        from fase86_email import oggetto
+        rif, vt = self.prenota()
+        self.paga(rif)
+        self.assertEqual(self.annulla_ospite(vt)["rimborso_cents"], self.tot)
+        lettera = self.lettere("ospite@x.it", "Prenotazione cancellata")
+        self.assertEqual([o for o, _h in lettera], [oggetto("c_ogg", "it")])
+        self.assertNotIn("host ha annullato", lettera[0][1])
+
+    def test_IL_GIORNALE_DICE_SE_LA_RIGA_E_NUOVA(self):
+        """Da quella risposta parte l'avviso «rimborso da fare»: una volta sola, mai a vuoto."""
+        def scrivi(evento, importo=500):
+            return self.r._giornale(tipo="rimborso", riferimento="R1", soggetto="ospite:R1",
+                                    importo_cents=importo, valuta="JPY", causale="prova",
+                                    evento_id=evento)
+        self.assertIs(scrivi("e1"), True)
+        self.assertIs(scrivi("e1"), False, "la stessa riga due volte: il gestore letto due volte")
+        self.assertIs(scrivi("e2", 0), False)
+        self.assertEqual([(m["importo_cents"], m["valuta"]) for m in self.movimenti("R1", "rimborso")],
+                         [(500, "JPY")])
+        with mock.patch.object(self.sis.finanza, "movimento", side_effect=RuntimeError("giu'")), \
+                self.assertLogs("core_auto.server", level="WARNING"):
+            self.assertIs(scrivi("e3"), False)
+        self.sis.finanza = None
+        self.assertIs(scrivi("e4"), False)
+
+
+class TestVoce408InDollari(_t408._Casa):
+    VALUTA = "USD"
+
+    def test_UN_BLOCCO_INCASSATO_DOPO_L_ANNULLO_RESTA_IN_DOLLARI(self):
+        rif, vt = self.prenota()
+        pi = self.paga(rif, bloccato=True)
+        self.stripe.esito_annullo = {"ok": False, "id": "", "motivo": "URLError: rete"}
+        self.stripe.pagamenti.pop(pi)
+        self.annulla_ospite(vt)
+        self.stripe.esito_annullo = None
+        self.stripe.pagamenti[pi] = "succeeded"
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + 3600)
+        righe = self.movimenti(rif, "rimborso")
+        self.assertEqual([m["valuta"] for m in righe], ["USD"], "un rimborso in un'altra moneta")
+        avviso = self.lettere(_t408.GESTORE, "vanno restituiti")
+        self.assertEqual(len(avviso), 1)
+        self.assertIn("%d.%02d USD" % divmod(righe[0]["importo_cents"], 100), avviso[0][1])
 
 
 if __name__ == "__main__":

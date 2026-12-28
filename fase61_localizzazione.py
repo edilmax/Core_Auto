@@ -70,6 +70,9 @@ NOTIFICHE: Dict[str, Dict[str, str]] = {
         "es": "Reserva cancelada: {alloggio} {ci}-{co}.",
         "fr": "Reservation annulee : {alloggio} {ci}-{co}.",
         "de": "Buchung storniert: {alloggio} {ci}-{co}.",
+        "pt": "Reserva anulada: {alloggio} {ci}-{co}.",
+        "ja": "予約がキャンセルされました: {alloggio} {ci}〜{co}。",
+        "zh": "预订已取消：{alloggio} {ci} 至 {co}。",
     },
 }
 

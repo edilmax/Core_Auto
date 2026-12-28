@@ -1120,7 +1120,7 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
         dentro = [True]
         with mock.patch.object(fase83_server, "_entro_ripensamento", side_effect=lambda v: dentro[0]), \
                 mock.patch.object(self.r, "_email_cancellazione",
-                                  side_effect=lambda *a: dentro.__setitem__(0, False)):
+                                  side_effect=lambda *a, **k: dentro.__setitem__(0, False)):
             _s, c = self._cancella(b["voucher_token"])
         self.assertFalse(dentro[0], "premessa: le 48 ore sono scadute a meta'")
         self.assertEqual(c["rimborso_cents"], b["anticipo_online_cents"])
@@ -1192,7 +1192,8 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
         b, _c = self._cancellata()
         with mock.patch.object(self.r, "_email_bg") as posta:
             for credito in (900, None):
-                self.r._email_cancellazione(b["riferimento"], 0, "EUR", credito, "PENALE-X")
+                self.r._email_cancellazione(b["riferimento"], 0, "EUR", credito, "PENALE-X",
+                                            sbloccato=False)
         con, senza = [a.args[2] for a in posta.call_args_list]
         self.assertEqual([("9.00 EUR" in t, "PENALE-X" in t) for t in (con, senza)],
                          [(True, True), (False, True)])

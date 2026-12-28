@@ -829,7 +829,8 @@ async function apri(slug){
       // l'alloggio non era disponibile (bugia che fa perdere la prenotazione). I codici
       // LOGICI (davvero non disponibile, 4xx) continuano a mostrare 'non_disp'.
       const guasto = q.errore && (q._http===0 || q._http>=500 || q.errore==='risposta_non_valida'
-        || q.errore==='casa_non_prenotabile');   // non sono le date: cambiarle non serve
+        || q.errore==='casa_non_prenotabile'     // non sono le date: cambiarle non serve
+        || q.errore==='troppi_ospiti');
       mq.innerHTML=`<div class="msg err">${esc(guasto ? fraseErrore(q.errore) : t('non_disp'))}</div>`;
       document.getElementById('btnPrenota').style.display='none'; }
     document.getElementById('modal').classList.add('open');

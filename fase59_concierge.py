@@ -282,6 +282,13 @@ class ProtocolloConcierge:
             # aperto a calendario si quotava e si prenotava. Guardie: `TestIlPassatoNonSiVende`.
             if self._now() >= self._fine_giorno_arrivo(alloggio, elenco_notti[0]):
                 return RispostaConcierge(422, {"errore": "date_passate"})
+            # Voce 408 (V6, 28/12): piu' persone dei posti della casa = niente prezzo. Prima si
+            # pagava in cinque una casa da quattro, e lo si scopriva alla porta. Posti che non si
+            # leggono: 503 come la valuta qui sotto, mai un preventivo a caso.
+            posti = ((self._cat.dettaglio(alloggio) or {}).get("capacita")
+                     if self._cat is not None else None)
+            if _intero(posti) and party > posti:
+                return RispostaConcierge(422, {"errore": "troppi_ospiti", "capacita": posti})
             if self._inv.disponibile(alloggio, ci, co) is not True:
                 return RispostaConcierge(409, {"errore": "non_disponibile"})
             netto = 0
