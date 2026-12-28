@@ -142,6 +142,15 @@ class TestPolicyItalia(unittest.TestCase):
         self.assertEqual(s, 200, own)
         self.assertEqual(own.get("cin"), CIN_OK)
 
+    def test_il_cin_si_legge_anche_nella_pagina_che_trova_google(self):
+        """Voce 427: la finestra della home lo scriveva, `/alloggio/<slug>` no; e' la pagina della
+        mappa del sito e dei link condivisi. All'estero la riga non c'e'."""
+        from fase83_server import pagina_alloggio_html
+        self.assertEqual(201, self._pub(paese="IT", cin=CIN_OK, slug="casa-it")[0])
+        self.assertEqual(201, self._pub(paese="ES", slug="casa-es")[0])
+        self.assertIn("<p>CIN: %s</p>" % CIN_OK, pagina_alloggio_html(self.sis, "casa-it"))
+        self.assertNotIn("CIN", pagina_alloggio_html(self.sis, "casa-es"))
+
     def test_bozza_italia_senza_cin_ammessa(self):
         s, o = self._pub(paese="IT", stato="bozza", slug="casa-bozza")
         self.assertEqual(s, 201, o)
@@ -176,6 +185,44 @@ class TestPolicyItalia(unittest.TestCase):
                                    (" it ", CIN_OK, None), ("ES", "", None), ("JP", None, None)):
             with self.subTest(regola=(paese, cin)):
                 self.assertEqual(atteso, regola(paese, cin))
+
+    def test_un_paese_che_non_e_nell_elenco_non_va_online(self):
+        """Voce 426: «Italien» o «IT.» non erano nei modi di dire Italia, quindi per il server una
+        casa a Roma era «estero»: in vetrina senza CIN, e senza ritenuta al pagamento. Vale per
+        tutte le strade che mettono online: salvataggio, pulsante dell'host, pulsante admin."""
+        for n, paese in enumerate(("Italien", "Italie", "Itália", "IT.", "I T", "IT\u200b", "ＩＴ",
+                                   "380", "Repubblica Italiana", "Roma", "ZZ", "EU", "Spagna")):
+            with self.subTest(paese=paese):
+                slug = "casa-strana-%d" % n
+                s, o = self._pub(paese=paese, slug=slug)
+                self.assertEqual((422, "paese_obbligatorio"), (s, o.get("errore")), o)
+                self.assertIsNone(self.sis.catalogo.dettaglio(slug), "in vetrina senza CIN")
+                # la bozza si salva come sempre, e da li' nessun pulsante la mette online
+                s, o = self._pub(paese=paese, slug=slug, stato="bozza")
+                self.assertEqual(201, s, o)
+                for rotta, h in (("/api/host/stato", self.tk),
+                                 ("/api/admin/alloggio_stato", {"X-Admin-Key": "ak"})):
+                    s, o = self.g("POST", rotta, {"slug": slug, "stato": "pubblicato"}, h)
+                    self.assertEqual((422, "paese_obbligatorio"), (s, o.get("errore")), (rotta, o))
+                self.assertIsNone(self.sis.catalogo.dettaglio(slug), "in vetrina senza CIN")
+
+    def test_ogni_paese_del_menu_va_online_e_l_elenco_e_uno_solo(self):
+        """L'altra direzione: il server non rifiuta nessun paese che il pannello fa scegliere, e non
+        ne accetta uno che il pannello non ha."""
+        import fase83_server
+        qui = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(qui, "deploy", "host.html"), encoding="utf-8") as f:
+            pagina = f.read()
+        menu = pagina[pagina.index('<select id="p_paese">'):]
+        menu = set(re.findall(r'<option value="([A-Z]{2})"', menu[:menu.index("</select>")]))
+        resto = pagina[pagina.index("getElementById('p_paese'), gia="):]
+        resto = set(re.findall(r"\b[A-Z]{2}\b", resto[resto.index("('AD "):resto.index(".split(")]))
+        self.assertGreater(len(menu), 10, "PREMESSA: il menu del pannello non si legge")
+        self.assertGreater(len(resto), 200, "PREMESSA: l'elenco del pannello non si legge")
+        self.assertEqual(menu | resto, set(getattr(fase83_server, "PAESI_ISO", ())))
+        for paese in sorted((menu | resto) - {"IT"}):
+            with self.subTest(paese=paese):
+                self.assertIsNone(fase83_server._manca_per_pubblicare(paese.lower(), ""))
 
     def test_un_annuncio_importato_arriva_come_bozza(self):
         """17/11, variante: `/api/host/importa` (fase77) costruiva la scheda senza paese ne' CIN

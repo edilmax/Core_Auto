@@ -1144,7 +1144,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         "<link rel=\"canonical\" href=\"%s/alloggio/%s\">"
         "<script type=\"application/ld+json\">%s</script>%s</head><body>"
         "<h1>%s</h1><p><strong>%s</strong>%s</p><p>%s</p>"
-        "<p>Prezzo: %s %s / notte</p>%s<ul>%s</ul>%s"
+        "<p>Prezzo: %s %s / notte</p>%s%s<ul>%s</ul>%s"
         # VOCE 203: la home apre un alloggio con `?apri=` (deploy/index.html), non `?slug=`
         "<p><a href=\"/?apri=%s\">Prenota su BookinVIP</a></p></body></html>"
     ) % (
@@ -1155,6 +1155,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         e(d.get("descrizione", "")),
         e(_importo(d.get("prezzo_notte_cents", 0), d.get("valuta", "EUR"))),
         e(d.get("valuta", "EUR")),
+        "<p>CIN: " + e(d["cin"]) + "</p>" if d.get("cin") else "",   # la legge lo vuole (voce 427)
         recensioni, servizi, faq_html, e(slug),
     )
 
@@ -1404,6 +1405,19 @@ RITENUTA_LOCAZIONI_BREVI_BPS = 2100
 RITENUTA_NOTTI_MAX = 30          # la «locazione breve» per legge: oltre, la ritenuta non c'e'
 # i modi in cui un host scrive «Italia» nel campo paese dell'annuncio (anche l'obbligo del CIN)
 PAESI_ITALIA = ("IT", "ITA", "ITALIA", "ITALY")
+# I paesi che il menu del pannello fa scegliere (codici ISO 3166-1, lo stesso elenco di
+# `deploy/host.html`: li tiene uguali test_cin_italia). Un paese scritto in un altro modo non e'
+# «estero»: poteva essere l'Italia, e la casa andava online senza CIN (voce 426).
+PAESI_ISO = frozenset(
+    "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR "
+    "BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ "
+    "EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW "
+    "GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY "
+    "KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV "
+    "MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY "
+    "QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG "
+    "TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM "
+    "ZW".split())
 
 # Su-richiesta APPROVATA: quanto tempo ha il cliente per pagare (dall'email). ~24h come i
 # colossi (Airbnb request-to-book), dentro il massimo Stripe (sessione <= 24h): 23h55m.
@@ -1463,14 +1477,14 @@ def _manca_per_pubblicare(paese: Any, cin: Any) -> Optional[str]:
     (l'importazione arriva in bozza, fase77). None = si puo'; altrimenti il codice d'errore.
     Guardie: `test_cin_italia.TestPolicyItalia`."""
     p = paese.strip().upper() if isinstance(paese, str) else ""
-    if p in ("", "XX"):
-        return "paese_obbligatorio"
     if p in PAESI_ITALIA:
         if not (isinstance(cin, str) and cin.strip()):
             return "cin_obbligatorio_italia"
         from fase57_vetrina import FORMA_CIN
         if not FORMA_CIN.fullmatch(cin.strip().upper()):    # salvato prima del 27/12
             return "cin_non_valido"
+    elif p not in PAESI_ISO:     # vuoto, 'XX', o scritto in un modo che non si riconosce
+        return "paese_obbligatorio"
     return None
 
 

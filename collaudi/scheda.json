@@ -1009,6 +1009,30 @@
   "motivo": "",
   "quando": "2026-12-24T12:12:57"
  },
+ "a403e7ac58b6": {
+  "blocco": 5,
+  "comando": "python collaudi/esame_cin.py --scrivi",
+  "commit": "ac83a7a",
+  "condizione": "un CIN inventato non va online: il pannello e il server accettano solo un codice con la forma del CIN, e la validita' si verifica a campione sullo sportello ufficiale dello Stato (Reg. UE 2024/1028 art. 7) con l'esito comunicato a host e autorita' -- l'accesso per la piattaforma chiesto al Ministero quando il software funziona",
+  "denominatore": 14,
+  "esito": false,
+  "impronta": "27ee5c0a8a31",
+  "impronte_moduli": {
+   "fase100_dac7": "f587e642ee3b",
+   "fase103_reverse_charge": "5ca652e5af5a",
+   "fase145_contratto_pdf": "070792042938",
+   "fase151_alloggiati_web": "5b6eafbb9654",
+   "fase154_giurisdizioni_marketing": "7edab3faacdd",
+   "fase156_erasure": "066747d5b16a",
+   "fase163_accettazioni": "2a19f989461c",
+   "fase184_marca_temporale": "dd31eb53f86c",
+   "fase185_testi_legali": "8714b4d53a26",
+   "fase205_segnalazioni": "64188a1e6e8a",
+   "fase79_dichiarazione": "fdafb04a19ea"
+  },
+  "motivo": "la validita' si verifica a campione sullo sportello dello Stato",
+  "quando": "2026-12-28T22:22:25"
+ },
  "a5c77ac6c76a": {
   "blocco": 5,
   "comando": "python collaudi/esame_oblio.py --scrivi",
