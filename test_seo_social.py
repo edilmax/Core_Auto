@@ -24,7 +24,7 @@ class _Base(unittest.TestCase):
                              base_url="https://bookinvip.com")
         s, o = self.r.gestisci("POST", "/api/host/pubblica", {}, json.dumps({
             "host_id": "h", "slug": "casa-roma", "titolo": "Attico Roma", "citta": "Roma",
-            "paese": "IT", "cin": "IT058091C2X5V0ABCD", "descrizione": "Vista Colosseo, terrazza",
+            "paese": "IT", "cin": "IT058091C2X5V0ABCD", "descrizione": "Vista Colosseo, caffè",
             "prezzo_notte_cents": 18000, "capacita": 2, "lat_micro": 41902782,
             "lon_micro": 12496366, "servizi": [], "immagini": []}), {"X-Host-Key": "hk"})
         self.assertIn(s, (200, 201), "setup: publish fallita -> %s" % (o,))
@@ -69,6 +69,8 @@ class TestRecensioniSullaPaginaDellAnnuncio(_Base):
             self.assertTrue(self.sis.recensioni.invia(diritto, voto, "bello").ok, "PREMESSA")
         sorgente, testo = self._si_legge()
         self.assertIn('"ratingValue": "4.50"', sorgente, "PREMESSA: la media va a Google")
+        self.assertIn('"description": "Vista Colosseo, caffè"', sorgente,
+                      "i dati per Google tengono gli accenti come li ha scritti l'host")
         self.assertIn("Recensioni: 4.50 / 5 (2)", testo)
         self.assertIn(ETICHETTE_UI["recensioni_verifica"]["it"], testo)
 
