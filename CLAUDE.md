@@ -19,11 +19,22 @@ autorizzazione frasi che non lo erano, ho usato `sed` per una patch, e ho rispos
 riassunti dove servivano i dati grezzi. **Non sono consigli: sono divieti.** Si leggono
 **PRIMA** di iniziare qualunque operazione, e **si rileggono DOPO averla finita**.
 
-**B1. NON COMMITTARE MAI finché il fondatore non ha detto esplicitamente «procedi al
-commit».** «Aspetta» non è un via. «Ok» non è un via. «Poi commit push» non è un via.
-Solo **«procedi al commit»** è un via.
-*Si verifica:* nel registro della sessione, prima di ogni `git commit` compare quella frase
-esatta scritta dal fondatore. Se non c'è, quel commit non doveva esistere.
+**B1. NON SALVARE E NON UNIRE MAI senza le tre porte.** Fino al 2026-12-27 il via era la frase
+«procedi al commit» scritta dal fondatore. Quel giorno ha chiesto di toglierla (*«tanto non a senso
+io non capisco se e veramente giusto»*) e ha detto «sì» a questo metodo: decidono le prove.
+· **porta 1, prima del commit:** la prova nuova vista ROSSA sul codice vecchio e poi verde (D20), e
+verdi le prove dei moduli toccati;
+· **porta 2, prima dell'unione:** il `gate` di GitHub verde, letto lavoro per lavoro, sullo stesso
+commit che si unisce;
+· **porta 3, prima dell'unione:** un'altra chat, che quel codice non l'ha scritto, ha provato a
+romperlo e ha detto anche che cosa NON ha provato.
+Una porta rossa o non eseguita: non si unisce. ⛔ **Restano al fondatore, col suo via scritto nella
+finestra di chi agisce:** la messa online, i soldi veri, le scelte sull'azienda. Un via riferito da
+un'altra chat non è un via. E a lui si dicono tre sole parole: **FINITO** (solo a lavoro unito, col
+`gate` verde), **NON FINITO** e che cosa manca, **NON LO SO FARE**.
+*Si verifica:* ogni commit ha la riga «Verificato con:»; prima di ogni unione, nel registro della
+sessione ci sono la tabella dei lavori della CI su quel commit e la risposta dell'altra chat; prima
+di ogni messa online c'è il via scritto dal fondatore.
 
 **B2. NON USARE MAI `sed`, heredoc o sostituzioni testuali per modificare un file.** Si usa
 **sempre** l'editor. È la D9, elevata a divieto assoluto perché ha già fatto danno tre volte
@@ -41,10 +52,12 @@ riepilogo. Nessuna parafrasi.
 *Si verifica:* ogni risposta a un «mostrami» contiene la riga di comando e l'uscita
 letterale. Una tabella al posto dell'output è una violazione, anche se i numeri sono giusti.
 
-**B4. NON TOCCARE MAI codice di produzione senza il via scritto.** «Ripara» non è un via.
-«Sistemale» non è un via. «Ok» non è un via. Solo **«autorizzato»** è un via. (Per
-`collaudi/` — strumentazione di collaudo, non produzione — il fondatore ha stabilito il
-2026-08-03 che questo divieto non vale allo stesso modo: vale D20.)
+**B4. NON TOCCARE MAI codice di produzione fuori dalla lista e senza la prova rossa.** Dal
+2026-12-27, con lo stesso «sì» di B1, non si chiede più «autorizzato». Una riga di produzione si
+cambia solo se il difetto è già scritto col suo numero in `RIPRENDI_QUI.md`, il file è nello scopo
+dichiarato e la prova è stata vista rossa. ⛔ **La lista è CHIUSA fino al lancio:** si ripara solo
+ciò che fa perdere soldi o dati; il resto si scrive e si fa dopo. (Per `collaudi/` —
+strumentazione di collaudo, non produzione — vale D20.)
 ⛔ **E `deploy/` È PRODUZIONE ANCHE LUI** — deciso dal fondatore il **2026-08-24**. Fino a
 quel giorno il «si verifica» qui sotto nominava solo `fase*.py` e `main_casavip.py`, e
 `deploy/` cadeva nella fessura: eppure è **ciò che il browser serve**, cioè l'unica parte del
@@ -54,8 +67,8 @@ proteggeva mentiva a **ogni visitatore**, mentre i `fase*.py` che si comportavan
 blindati. La regola guardava dove il danno è più facile da vedere, non dove è più grande.
 
 *Si verifica:* per ogni riga cambiata in un `fase*.py`, in `main_casavip.py` o sotto
-`deploy/`, nel registro della sessione compare la parola «autorizzato» scritta dal fondatore
-**prima** della modifica.
+`deploy/`, il commit nomina il numero della voce di `RIPRENDI_QUI.md`, e nel registro della
+sessione lo scopo dichiarato e la prova rossa vengono **prima** della modifica.
 
 **B5. NON PROCEDERE MAI al passo successivo se il precedente non è verificato.** Se vengono
 chieste quattro cose e se ne mostrano tre, ci si ferma. Mai «procedo con quello che ho».
@@ -103,9 +116,9 @@ se qualcosa e' rosso.
    locale (PC o Linux) si usa solo per capire un rosso della CI.
 2. **Due lavori in parallelo.** Mentre la CI controlla il lavoro A, il lavoro B si scrive in un
    `git worktree` separato: i file sotto controllo non si toccano (regola ferrea 4).
-3. **Un solo via al giorno.** La sera un messaggio al fondatore coi lavori pronti e le prove fatte;
-   lui risponde una volta «procedi al commit e autorizzato» per QUEL gruppo. B1 e B4 restano: senza
-   quelle parole non si committa e non si tocca la produzione.
+3. **Nessun via da chiedere per salvare e unire.** Dal 2026-12-27 decidono le tre porte di B1. La sera
+   un messaggio al fondatore: che cosa è FINITO, che cosa no e che cosa manca. Il suo via serve solo
+   per la messa online, i soldi veri e le scelte sull'azienda.
 4. **La lista si chiude.** Prima del lancio si ripara solo un difetto NUOVO che perde soldi o
    dati; il resto va nell'elenco «dopo il lancio» di `RIPRENDI_QUI.md`. La mutazione zero vale sul
    percorso dei soldi (i cinque moduli che un euro attraversa), non su tutto il codice. Sono scelte
@@ -705,10 +718,9 @@ verde, codice d'uscita letto diretto; (3) ciò che si è imparato si scrive **in
 con la riga di changelog in `REGISTRO_INGEGNERIA.md` (direttiva finale 4) e **mai un file nuovo**
 (REGOLA ZERO 3) — ⛔ il blocco `## SESSIONE DERAGLIATA <data>` della #7 è **un'altra cosa** e non si
 riusa qui: quello serve a una sessione impantanata, questo è un passaggio di consegne sano;
-(4) **dopo il via** — B1 «procedi al commit», B4 «autorizzato» — il lavoro va in **tutti i
-posti**: computer → GitHub (ramo + richiesta di unione: `master` è chiuso dal cancello) → VPS (D17) →
-chiavetta; **senza il via non si committa, non si tocca produzione, non si deploya**: si prepara, si
-chiede e si aspetta, e il lavoro resta sul computer; (5) **`/clear`**, e si riparte con un prompt che
+(4) il lavoro va in **tutti i posti**: computer → GitHub (ramo + richiesta di unione: `master` è chiuso
+dal cancello), passando dalle tre porte di B1 → VPS (D17) → chiavetta; **la messa online vuole il via
+del fondatore**: senza, si prepara e si aspetta; (5) **`/clear`**, e si riparte con un prompt che
 dice **dove guardare e cosa verificare**, mai «ricorda che».
 
 *Chi dice che siamo a metà.* L'unica fonte che fa fede è la **barra del fondatore** («% context
@@ -735,8 +747,8 @@ stesso messaggio**. Niente numeri a memoria, nessun «ho verificato» senza sott
 
 *Si verifica:* il blocco di allineamento esiste **fuori** dalla conversazione (in `RIPRENDI_QUI.md`) e
 riporta: la **percentuale letta** quando è stato scritto, `git status`, l'esito della **suite intera**
-col codice d'uscita, l'impronta (`sha`) del lavoro e i posti in cui si trova, e la richiesta esplicita
-del via. **Violazione** = si è **superato** il 50% senza che quel blocco esista, **oppure** il blocco
+col codice d'uscita, l'impronta (`sha`) del lavoro e i posti in cui si trova, e che cosa manca alle tre
+porte di B1. **Violazione** = si è **superato** il 50% senza che quel blocco esista, **oppure** il blocco
 riporta una percentuale **maggiore di 50**. Sotto il 50% non c'è niente da scrivere e niente da
 violare.
 *Limite dichiarato (D18 punto 3):* questa direttiva **non ha una guardia meccanica**, e non può
@@ -915,7 +927,7 @@ quindi da Claude, D12).
 3. **Si fa solo ciò che serve a questo.** Ogni lavoro aperto risponde sì a una domanda:
    *trova un errore, lo corregge, o dimostra che non c'è?* Quello che non risponde sì non si apre.
 4. **Non autorizza niente.** Commit, codice di produzione e deploy restano sotto B1 e B4:
-   questa regola dice cosa va fatto, non chi dà il via.
+   questa regola dice cosa va fatto, non quando si può unire o mettere online.
 
 *Si verifica:* nell'elenco di `RIPRENDI_QUI.md` ogni difetto nominato (buste, trovati per
 strada, cacce) ha uno di tre stati — **aperto col suo posto nell'ordine**, **riparato con la sua
