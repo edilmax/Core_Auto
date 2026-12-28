@@ -10549,6 +10549,45 @@ class TestVoce414NienteBonificoSeLOspiteHaGiaRiavutoISoldi(_BancoDelBonificoLega
         self.assertEqual((200, 17400), (s, c.get("importo_cents")))
         self.assertIn("173.00 EUR", self._nostri_nel_registro(righe)[0])
 
+    def test_con_la_ritenuta_accesa_si_confermano_anche_i_soldi_dello_stato(self):
+        """Porta 3 del 28/12: il bonifico e' gia' al netto della ritenuta, che resta da versare
+        allo Stato. Senza contarla il pannello diceva 1 euro nostro al posto di 43, e con 68 resi
+        pagava senza chiedere niente. La cifra dell'host e' quella intera: se no chi legge la frase
+        (restano, spettano, differenza) fa la sottrazione e non torna."""
+        self.sis.ritenuta = mock.Mock(attivo=lambda: True)
+        rif, quota, pagato = self._rifiutato("casa-t1", "pi_t1")
+        tolta = self.sis.payout.ritenuta_trattenuta(rif)
+        _deve((quota, tolta, pagato) == (13200, 4200, 20000), "PREMESSA: ritenuta operata",
+              quota, tolta, pagato)
+        for reso, nostri in ((6900, 4300), (6800, 4200), (2601, 1)):
+            with self.subTest(reso=reso):
+                self.stripe.reso = reso
+                self._chiede(rif, nostri, pagato - reso, 17400)(*self._premi(rif))
+        with mock.patch.object(self.sis.payout, "ritenuta_trattenuta", side_effect=OSError):
+            self.sis.ritenuta = None                  # interruttore spento dopo averla tolta
+            self.assertEqual((409, "fermato_da_una_guardia"), self._a_mano(rif)[:2],
+                             "NON SA QUANTO VA ALLO STATO E PAGA")
+        self.assertEqual("maturato", self.sis.payout.stato_di(rif))
+        s, c, righe = self._premi(rif, confermo_nostri_cents=1)
+        self.assertEqual((200, 13200), (s, c.get("importo_cents")), "all'host va il netto")
+        self.assertIn("0.01 EUR", self._nostri_nel_registro(righe)[0])
+
+    def test_con_la_ritenuta_accesa_se_i_soldi_bastano_non_si_chiede_niente(self):
+        self.sis.ritenuta = mock.Mock(attivo=lambda: True)
+        rif, quota, pagato = self._rifiutato("casa-t2", "pi_t2")
+        self.stripe.reso = pagato - 17400
+        s, c, righe = self._premi(rif)
+        self.assertEqual((200, quota), (s, c.get("importo_cents")))
+        self.assertEqual([], self._nostri_nel_registro(righe))
+
+    def test_senza_un_pagamento_da_leggere_il_registro_dice_che_i_rimborsi_non_li_ha_visti(self):
+        rif, quota, _p = self._rifiutato("casa-t3", "pi_t3")
+        self._corpo(rif, stripe_pi="")
+        self.stripe.reso = 10 ** 6
+        s, c, righe = self._premi(rif)
+        self.assertEqual((200, quota), (s, c.get("importo_cents")))
+        self.assertTrue(self.avvisi_con(righe, "rimborsi_non_guardati", rif), righe)
+
     def test_la_conferma_vale_solo_al_centesimo_e_solo_se_e_un_intero(self):
         rif, quota, pagato = self._rifiutato("casa-b2", "pi_b2")
         self.stripe.reso = pagato - quota + 1

@@ -10228,6 +10228,10 @@ class RouterHTTP:
         corpo = _leggi_corpo(rec, "ospite_gia_rimborsato")
         pi = self._pagamento_del_bonifico(corpo)
         if not pi.startswith("pi_"):
+            logger.warning("BONIFICO A MANO | RIF: %s | codice: rimborsi_non_guardati | messaggio: "
+                           "la prenotazione non ha un pagamento da leggere su Stripe: prima di "
+                           "pagare, guardare li' se l'ospite ha riavuto i soldi",
+                           _rif_per_registro(rif))
             return None, 0
         letto = sp.rimborsi_di(pi) if hasattr(sp, "rimborsi_di") else {}
         if not letto.get("ok"):
@@ -10240,6 +10244,8 @@ class RouterHTTP:
         pagato = (sum(m["importo_cents"] for m in self._sys.finanza.movimenti(rif)
                       if m["tipo"] == "penale_struttura")
                   if corpo.get("penale_pi") else _pagato_online_cents(corpo))
+        # la quota intera: il bonifico e' gia' al netto della ritenuta, che va versata allo Stato
+        importo_cents += self._sys.payout.ritenuta_trattenuta(rif)
         nostri = reso + importo_cents - pagato
         if not reso or nostri <= 0:
             return None, 0
