@@ -6169,6 +6169,312 @@ class TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic(_OraVeraPerIlPreventivo, _Ba
         self.assertEqual(0, r._finisci_cancellazioni_a_meta())
 
 
+class _MacchinaSpenta(BaseException):
+    """Il programma muore QUI: come una spina staccata, nessun `except Exception` la ferma."""
+
+
+class TestLaMacchinaSpentaAMetaDiUnGestoSuiSoldi(_OraVeraPerIlPreventivo, _BancoDelBlocco):
+    """VOCE 410 (28/12): spegnendo il programma dopo OGNI scrittura, quattro gesti restavano a
+    meta' per sempre, perche' il segno «fatto» si scriveva prima dei conti e alla riaccensione
+    nessuno li finiva piu'. La regola: prima i conti (ripetibili senza doppioni), per ultimo il
+    segno. ORACOLO: una prenotazione gemella, stesso gesto senza spegnere niente."""
+
+    _ts = TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic._ts
+    _il_giorno = TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic._il_giorno
+    _prenota_m = TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic._prenota_m
+    _paga = TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic._paga
+    _conti = TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic._conti
+    _gemelle = TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic._gemelle
+    _clic = TestFB2bLaRipresaTieneLaDecisioneDelPrimoClic._clic
+
+    def setUp(self):
+        super().setUp()
+
+        class _Connect:
+            """Come quello vero: prima di pagare rilegge, e un riferimento si paga una volta."""
+            def __init__(self):
+                self.bonifici = {}
+
+            def trasferisci(self, acct, importo, valuta, rif, **_k):
+                self.bonifici.setdefault(rif, importo)
+                return "tr_" + rif
+        self.connect = self.sis.connect = _Connect()
+        self.sis.registro_host.info_host = lambda h: {"stripe_account_id": "acct_finto"}
+
+    def _spegni_dopo(self, oggetto, metodo, quando=lambda *a, **k: True):
+        """Il metodo scrive davvero e subito dopo la macchina si spegne (una volta sola)."""
+        vero = getattr(oggetto, metodo)
+        spenta = []
+
+        def scrive_e_muore(*a, **k):
+            esito = vero(*a, **k)
+            if not spenta and quando(*a, **k):
+                spenta.append(1)
+                raise _MacchinaSpenta(metodo)
+            return esito
+        return mock.patch.object(oggetto, metodo, scrive_e_muore)
+
+    def _tutto(self, rif):
+        """Lo stato della prenotazione piu' le righe del giornale e i soldi partiti."""
+        return dict(self._conti(rif), partito=self.connect.bonifici.get(rif), giornale=sorted(
+            (m["tipo"], int(m["importo_cents"])) for m in self.sis.finanza.movimenti(rif)))
+
+    # ── (A) l'ospite annulla ──
+    def _annullo_a_meta(self, giorno_oracolo, oggetto, metodo, quando):
+        rif, vt, arrivo, primo, _c = self._gemelle(giorno_oracolo)
+        oracolo = [r["riferimento"] for r in self._pendenti() if r["riferimento"] != rif]
+        self.assertEqual(1, len(oracolo), "PREMESSA: una gemella sola")
+        with self._spegni_dopo(oggetto, metodo, quando):
+            with self._il_giorno(primo), self.assertRaises(_MacchinaSpenta):
+                self._clic(vt)
+        with self._il_giorno(primo):
+            self.r._finisci_cancellazioni_a_meta()
+            self.r._ritenta_bonifici_fermi()
+        atteso = self._tutto(oracolo[0])
+        self.assertTrue(atteso["rimborsi"], "ORACOLO: all'ospite e' dovuto un rimborso")
+        self.assertEqual(atteso, self._tutto(rif))
+        return atteso
+
+    def _pendenti(self):
+        con = sqlite3.connect(self.dir + "/p.db")
+        try:
+            con.row_factory = sqlite3.Row
+            return [dict(r) for r in con.execute("SELECT riferimento FROM pendenti")]
+        finally:
+            con.close()
+
+    def test_410_annullo_pieno_spento_dopo_il_segno_rimborsato(self):
+        self._annullo_a_meta(datetime.date.today(), self.sis.pagamenti_pendenti,
+                             "marca_da_rimborsare", lambda *a, **k: True)
+
+    def test_410_annullo_pieno_spento_dopo_la_riga_del_rimborso(self):
+        self._annullo_a_meta(datetime.date.today(), self.sis.finanza, "movimento",
+                             lambda *a, **k: k.get("tipo") == "rimborso")
+
+    def test_410_annullo_con_penale_spento_dopo_il_segno_rimborsato(self):
+        atteso = self._annullo_a_meta(None, self.sis.pagamenti_pendenti,
+                                      "marca_da_rimborsare", lambda *a, **k: True)
+        self.assertGreater(atteso["partito"] or 0, 0, "ORACOLO: la penale va all'host")
+
+    def test_410_annullo_col_pagamento_gia_tolto_dall_archivio_non_segna_e_non_grida(self):
+        """La pulizia toglie i pagamenti vecchi: li' non c'e' niente da segnare, e l'allarme «il
+        link di pagamento resta vivo» sarebbe falso."""
+        rif, vt, _tot = self.prenota("2027-04-10", "2027-04-12")
+        con = sqlite3.connect(self.dir + "/p.db")
+        try:
+            with con:
+                self.assertEqual(1, con.execute("DELETE FROM pendenti WHERE riferimento=?",
+                                                (rif,)).rowcount, "PREMESSA")
+        finally:
+            con.close()
+        with mock.patch.object(self.sis.pagamenti_pendenti, "marca_da_rimborsare") as segna, \
+                mock.patch.object(fase83_server.logger, "error") as grida:
+            s, c = self._clic(vt)
+        self.assertEqual((200, "cancellata"), (s, c.get("stato")), c)
+        segna.assert_not_called()
+        self.assertEqual([], [x for x in grida.call_args_list
+                              if "PENDENTE NON INVALIDATO" in str(x)])
+
+    # ── (B) il bonifico all'host ──
+    def test_410_bonifico_spento_dopo_il_segno_in_transito(self):
+        atteso = self._annullo_a_meta(None, self.sis.payout, "aggiorna_stato",
+                                      lambda _r, s, **k: s == "in_transito")
+        self.assertIn("payout_host", [t for t, _i in atteso["giornale"]])
+
+    def test_410_bonifico_spento_dopo_la_riga_del_giornale(self):
+        self._annullo_a_meta(None, self.sis.finanza, "movimento",
+                             lambda *a, **k: k.get("tipo") == "payout_host")
+
+    # ── (C) la decisione dell'arbitro ──
+    def _contestate(self):
+        """Due prenotazioni uguali, pagate e contestate dall'ospite, col bonifico fermato."""
+        rifs = []
+        for n, (ci, co) in enumerate((("2027-04-10", "2027-04-12"),
+                                      ("2027-04-14", "2027-04-16")), start=1):
+            rif, _vt, _tot = self.prenota(ci, co)
+            self._paga(rif, n)
+            self.assertTrue(self.sis.garanzia.contesta(rif, "non corrisponde").get("ok"))
+            self.assertTrue(self.sis.payout.aggiorna_stato(rif, "trattenuto"))
+            rifs.append(rif)
+        return rifs
+
+    def _arbitro(self, rif, **decisione):
+        return self.g("POST", "/api/admin/controversia/risolvi",
+                      dict(decisione, riferimento=rif), _AK_BLOCCO)
+
+    def _arbitro_a_meta(self, pct, oggetto, metodo, quando=lambda *a, **k: True):
+        """La gemella si divide senza guasti; l'altra si spegne, e l'arbitro (che la vede ancora
+        nella sua lista) ripreme. Se la lista non ce l'ha piu', la decisione e' gia' completa."""
+        rif, gemella = self._contestate()
+        s, c = self._arbitro(gemella, percentuale_ospite=pct)
+        self.assertEqual(200, s, "ORACOLO: %r" % (c,))
+        with self._spegni_dopo(oggetto, metodo, quando):
+            with self.assertRaises(_MacchinaSpenta):
+                self._arbitro(rif, percentuale_ospite=pct)
+        ancora = [x["prenotazione_id"] for x in self.sis.garanzia.contestate()]
+        if rif in ancora:
+            s, c2 = self._arbitro(rif, percentuale_ospite=pct)
+            self.assertEqual((200, c["rimborso_cliente_cents"], c["va_all_host_cents"], c["nota"]),
+                             (s, c2.get("rimborso_cliente_cents"), c2.get("va_all_host_cents"),
+                              c2.get("nota")))
+        self.r._ritenta_bonifici_fermi()
+        self.assertEqual(self._tutto(gemella), self._tutto(rif))
+
+    def test_410_arbitro_spento_dopo_la_chiusura_della_garanzia(self):
+        for pct in (50, 100):
+            with self.subTest(percentuale_ospite=pct):
+                self.tearDown()
+                self.setUp()
+                self._arbitro_a_meta(pct, self.sis.garanzia, "risolvi")
+
+    def test_410_arbitro_spento_dopo_la_riga_del_rimborso(self):
+        for pct in (50, 100):
+            with self.subTest(percentuale_ospite=pct):
+                self.tearDown()
+                self.setUp()
+                self._arbitro_a_meta(pct, self.sis.finanza, "movimento",
+                                     lambda *a, **k: k.get("tipo") == "rimborso")
+
+    def test_410_arbitro_spento_dopo_la_riga_del_bonifico(self):
+        self._arbitro_a_meta(50, self.sis.payout, "riallinea_maturato")
+
+    def test_410_arbitro_tutto_all_ospite_spento_dopo_aver_tolto_il_bonifico(self):
+        self._arbitro_a_meta(100, self.sis.payout, "rimuovi")
+
+    def test_410_arbitro_che_ripreme_con_un_altra_cifra_finisce_la_prima_decisione(self):
+        """La riga del rimborso e' gia' nel giornale, che non si riscrive: vale quella cifra, e la
+        risposta dice quella, non quella chiesta la seconda volta."""
+        rif, gemella = self._contestate()
+        s, c = self._arbitro(gemella, percentuale_ospite=50)
+        self.assertEqual(200, s, "ORACOLO: %r" % (c,))
+        with self._spegni_dopo(self.sis.finanza, "movimento",
+                               lambda *a, **k: k.get("tipo") == "rimborso"):
+            with self.assertRaises(_MacchinaSpenta):
+                self._arbitro(rif, percentuale_ospite=50)
+        with self.assertLogs("core_auto.server", level="WARNING") as reg:
+            s, c2 = self._arbitro(rif, percentuale_ospite=20)
+        self.assertEqual((200, c["rimborso_cliente_cents"], c["va_all_host_cents"]),
+                         (s, c2.get("rimborso_cliente_cents"), c2.get("va_all_host_cents")), c2)
+        self.assertIn("decisione gia' presa", c2["nota"])
+        self.assertNotIn("decisione gia' presa", c["nota"], "la prima volta non si dice")
+        self.assertTrue(any("decisione_gia_presa" in t for t in reg.output), reg.output)
+        self.assertEqual(self._tutto(gemella), self._tutto(rif))
+
+    def test_410_finche_l_arbitro_non_ha_chiuso_all_host_non_parte_niente(self):
+        rif, _gemella = self._contestate()
+        with self._spegni_dopo(self.sis.payout, "riallinea_maturato"):
+            with self.assertRaises(_MacchinaSpenta):
+                self._arbitro(rif, percentuale_ospite=50)
+        self.assertEqual("contestato", self.sis.garanzia.stato(rif)["stato"])
+        self.r._ritenta_bonifici_fermi()
+        self.assertEqual({}, self.connect.bonifici)
+
+    def test_410_l_arbitro_che_ripreme_col_giornale_illeggibile_non_divide_e_poi_finisce(self):
+        """Senza giornale non si sa se la decisione era gia' presa a meta': la quota gia' riscritta
+        sembrava la riga intera, e all'host si toglieva due volte la parte dell'ospite."""
+        rif, gemella = self._contestate()
+        self.assertEqual(200, self._arbitro(gemella, percentuale_ospite=50)[0], "ORACOLO")
+        with self._spegni_dopo(self.sis.payout, "riallinea_maturato"):
+            with self.assertRaises(_MacchinaSpenta):
+                self._arbitro(rif, percentuale_ospite=50)
+        prima = (self.sis.payout.info(rif)["minori"], self.sis.garanzia.stato(rif)["stato"])
+        with mock.patch.object(self.sis.finanza, "movimenti",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertLogs("core_auto.server", level="ERROR") as reg:
+                s, c = self._arbitro(rif, percentuale_ospite=50)
+        self.assertEqual((503, "service_unavailable"), (s, c.get("errore")), c)
+        self.assertTrue([r for r in reg.records if "giornale_illeggibile" in r.getMessage()
+                         and rif[:8] in r.getMessage()
+                         and r.exc_info and r.exc_info[0] is sqlite3.OperationalError], reg.output)
+        self.assertEqual(prima, (self.sis.payout.info(rif)["minori"],
+                                 self.sis.garanzia.stato(rif)["stato"]), "non si tocca niente")
+        self.assertEqual(200, self._arbitro(rif, percentuale_ospite=50)[0])
+        self.r._ritenta_bonifici_fermi()
+        self.assertEqual(self._tutto(gemella), self._tutto(rif))
+
+    def test_410_l_arbitro_che_ripreme_tiene_conto_della_penale_gia_presa_dalla_riga(self):
+        self._ripreme_con_una_penale_gia_presa(1500, 50)
+
+    def test_410_l_arbitro_che_ripreme_con_una_penale_piu_grande_del_rimborso(self):
+        """Qui la riga e' gia' sotto la quota SOLO per la penale: non vuol dire che era stata
+        riscritta, e all'ospite va tolta lo stesso la sua parte."""
+        self._ripreme_con_una_penale_gia_presa(5000, 5)
+
+    def _ripreme_con_una_penale_gia_presa(self, presa, pct):
+        """Una penale dell'host ha gia' usato una parte della riga (fase177: la riga cala e il
+        giornale lo ricorda): alla ripresa la quota resta quota meno penale, ne' piu' ne' meno."""
+        rif, gemella = self._contestate()
+        for n, r in enumerate((rif, gemella)):
+            self.assertTrue(self.sis.payout.imposta_importo(
+                r, self.sis.payout.info(r)["minori"] - presa), "PREMESSA: la riga cala")
+            self.assertTrue(self.sis.finanza.registra(
+                evento_id="offset:nota%d:%s" % (n, r), tipo="penale_offset",
+                riferimento="altra%d" % n, soggetto="host:demo",
+                conto_dare="debiti_vs_host_payout", conto_avere="crediti_vs_host",
+                importo_cents=presa, valuta="EUR", causale="penale", emittente="prova"),
+                "PREMESSA: il giornale la ricorda")
+        s, c = self._arbitro(gemella, percentuale_ospite=pct)
+        self.assertEqual(200, s, "ORACOLO: %r" % (c,))
+        self.assertEqual(c["va_all_host_cents"] - presa, self.connect.bonifici.get(gemella),
+                         "ORACOLO: quota meno penale")
+        for passo in ((self.sis.finanza, "movimento"), (self.sis.payout, "riallinea_maturato")):
+            with self._spegni_dopo(*passo), self.assertRaises(_MacchinaSpenta):
+                self._arbitro(rif, percentuale_ospite=pct)
+        self.assertEqual(200, self._arbitro(rif, percentuale_ospite=pct)[0])
+        self.assertEqual(self._tutto(gemella), self._tutto(rif))
+
+    def test_410_la_chiusura_che_esplode_risponde_503_e_ripremendo_si_finisce(self):
+        rif, gemella = self._contestate()
+        self.assertEqual(200, self._arbitro(gemella, percentuale_ospite=50)[0], "ORACOLO")
+        with mock.patch.object(self.sis.garanzia, "risolvi",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            s, c = self._arbitro(rif, percentuale_ospite=50)
+        self.assertEqual((503, "service_unavailable"), (s, c.get("errore")), c)
+        self.assertNotIn(rif, self.connect.bonifici, "a controversia aperta non parte niente")
+        self.assertEqual(200, self._arbitro(rif, percentuale_ospite=50)[0])
+        self.assertEqual(self._tutto(gemella), self._tutto(rif))
+
+    def test_410_la_garanzia_che_non_si_chiude_piu_si_grida_e_non_paga(self):
+        rif, _gemella = self._contestate()
+        with mock.patch.object(self.sis.garanzia, "risolvi",
+                               return_value={"ok": False, "motivo": "stato_non_valido"}):
+            with self.assertLogs("core_auto.server", level="ERROR") as reg:
+                s, c = self._arbitro(rif, percentuale_ospite=50)
+        self.assertEqual((409, "stato_non_valido"), (s, c.get("motivo")), c)
+        self.assertTrue([t for t in reg.output if "CONTROVERSIA NON CHIUSA" in t
+                         and "stato_non_valido" in t and rif[:8] in t], reg.output)
+        self.assertEqual({}, self.connect.bonifici)
+
+    # ── (D) l'incasso del blocco sulla carta ──
+    def _incasso_a_meta(self, gesto):
+        """La gemella incassa senza guasti; l'altra si spegne appena scritto «incassato»."""
+        rif, _vt, tot = self.prenota("2027-04-10", "2027-04-12")
+        gemella, _vt, tot_g = self.prenota("2027-04-14", "2027-04-16")
+        _s, _c, pi = self.paga_bloccato(rif, tot, n=1)
+        _s, _c, pi_g = self.paga_bloccato(gemella, tot_g, n=2)
+        self.assertEqual("incassato", self.r._incassa_blocco(gemella, pi_g))
+        with self._spegni_dopo(self.sis.pagamenti_pendenti, "segna_blocco",
+                               lambda *a, **k: "blocco_incassato_ts" in k):
+            with self.assertRaises(_MacchinaSpenta):
+                gesto(rif, pi)
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + fase83_server.SECONDI_RIPENSAMENTO + 60)
+        atteso = self._tutto(gemella)
+        self.assertEqual({"incasso", "commissione", "tassa_incassata"},
+                         {t for t, _i in atteso["giornale"]}, "ORACOLO: i conti dell'incasso")
+        self.assertEqual("maturato", atteso["bonifico"], "ORACOLO: il bonifico dell'host")
+        self.assertEqual(atteso, self._tutto(rif))
+        self.assertTrue(self.corpo(rif).get("blocco_incassato_ts"), "e il segno alla fine c'e'")
+
+    def test_410_incasso_del_blocco_spento_dopo_il_segno(self):
+        self._incasso_a_meta(self.r._incassa_blocco)
+
+    def test_410_blocco_gia_incassato_trovato_dall_annullo_spento_dopo_il_segno(self):
+        def annulla(rif, pi):
+            self.stripe.pagamenti[pi] = "succeeded"      # incassato un istante prima
+            return self.r._annulla_blocco(rif, pi)
+        self._incasso_a_meta(annulla)
+
+
 class TestIlRimborsoDellAdminColBloccoIncassatoDopo(_OraVeraPerIlPreventivo, _SpieDelBlocco):
     """Limite 8a della voce 143 (voce 179, PROTON 26/10), SPOSTATA qui da test_blocco_carta
     `TestIlRimborsoDellAdminColBlocco` (27/10): la riga che guarda sta in fase83
@@ -7245,6 +7551,39 @@ class TestUnaControversiaApertaFermaISoldi(_BancoDeiSoldiDelServer):
                 rif = self._persa("casa-persa%d" % p, "pi_persa%d" % p, "dp_persa%d" % p)
                 s, c = self._arbitro(rif, p)
                 self._nessun_soldo_mosso_dopo_la_persa(rif, s, c, "arbitro %d%%" % p)
+
+    def test_410_PERSA_dopo_una_decisione_a_meta_non_si_finisce_quella(self):
+        """L'arbitro si era fermato a meta' (macchina spenta), poi la banca ha dato ragione
+        all'ospite: la prima decisione non si riprende, niente soldi a nessuno."""
+        b = self._pagata("casa-persa-meta", 2, "pi_persa_meta")
+        rif = b["riferimento"]
+        self._segnalata(rif)
+        vera = self.sis.payout.riallinea_maturato
+
+        def scrive_e_muore(*a, **k):
+            vera(*a, **k)
+            raise _MacchinaSpenta("riallinea_maturato")
+        with mock.patch.object(self.sis.payout, "riallinea_maturato", scrive_e_muore):
+            with self.assertRaises(_MacchinaSpenta):
+                self._arbitro(rif, 50)
+        a_meta = self._fotografia(rif)["rimborsi"]
+        self.assertEqual(1, len(a_meta), "PREMESSA: la prima decisione era arrivata al giornale")
+        self.contestazione("pi_persa_meta", dp="dp_persa_meta")
+        s, c = self._chiusura("pi_persa_meta", "dp_persa_meta", "lost")
+        _deve(s == 200, "PREMESSA: la banca chiude PERSA", s, c)
+        with self.ascolta() as righe:
+            s, c = self._arbitro(rif, 50)
+        self.assertEqual((200, 0, 0), (s, c.get("rimborso_cliente_cents"),
+                                       c.get("va_all_host_cents")), c)
+        self.assertFalse([r for r in righe if "CONTROVERSIA RIPRESA" in r], righe)
+        fot = self._fotografia(rif)
+        self.assertEqual([], fot["bonificati"], "UN BONIFICO DOPO UNA CONTESTAZIONE PERSA")
+        self.assertNotIn(fot["bonifico"], ("in_attesa", "maturato", "in_transito", "pagato"), fot)
+        # LIMITE scritto alla voce 410: la riga della prima decisione resta nel giornale (non si
+        # cancella mai), ma dal pannello non si paga
+        self.assertEqual(a_meta, fot["rimborsi"])
+        riga, _ok = self.r._rimborso_dovuto_scheda(rif)
+        self.assertTrue((riga or {}).get("manca"), "IL PULSANTE RIMBORSA DUE VOLTE: %r" % (riga,))
 
     def test_PERSA_il_bonifico_gia_partito_si_dice_da_recuperare_dall_host(self):
         b = self._pagata("casa-persa-partito", 2, "pi_persa_partito")
@@ -8610,12 +8949,17 @@ class TestUnaControversiaApertaFermaISoldi(_BancoDeiSoldiDelServer):
     def test_A2_6b_il_giornale_che_esplode_nella_verifica_del_rimborso_lo_grida(self):
         """Il ramo `except` della verifica della voce 147 da solo (D19; mutante su
         `_scritta = False`): se il giornale non si rilegge non si sa se la riga del rimborso
-        c'e', e si grida."""
+        c'e', e si grida. Voce 410 (28/12): il giornale si legge anche PRIMA di dividere, e li' il
+        guasto ferma tutto (503); qui si rompe dopo quella lettura, nella verifica."""
         b = self._pagata("casa-a26b", 2, "pi_a26b")
         rif = b["riferimento"]
         self._segnalata(rif)
+        vera, letture = self.sis.finanza.movimenti, []
 
         def esplode(*a, **k):
+            letture.append(1)
+            if len(letture) == 1:
+                return vera(*a, **k)
             raise sqlite3.OperationalError("database is locked")
         with mock.patch.object(self.sis.finanza, "movimenti", esplode):
             with self.ascolta() as righe:
