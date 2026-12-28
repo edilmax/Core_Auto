@@ -216,7 +216,7 @@ class ProtocolloConcierge:
                 "quota": {"input": ["alloggio_id", "check_in", "check_out", "party?"],
                           "output": ["quote_token", "prezzo_guest_cents", "scade_a"]},
                 "prenota": {"input": ["quote_token", "email", "ospite_nome?",
-                                      "ospite_telefono?"],
+                                      "ospite_telefono?", "modo_pagamento?"],
                             "output": ["stato", "riferimento", "payment_url?"]},
             },
         }

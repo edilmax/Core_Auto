@@ -47,6 +47,16 @@ def setUpModule():
 def tearDownModule():
     _PREVENTIVO_PRIMA.stop()
 
+
+def _oggi():
+    """Il giorno a Roma, dove stanno le case di questo file: il programma conta i giorni
+    all'arrivo nel fuso della casa. Preso dal computer (la CI e' in UTC), a Roma passata la
+    mezzanotte era ancora ieri, e «tre giorni esatti» diventavano due (28/12)."""
+    import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.datetime.now(ZoneInfo("Europe/Rome")).date()
+
+
 WH = "whsec_ps"
 _BODIES = []
 _FAIL_ANTICIPO = [False]   # se True, il link ANTICIPO (in_struttura) fallisce -> Stripe giu'
@@ -396,7 +406,7 @@ class TestPagaStrutturaE2E(unittest.TestCase):
         # arrivo VICINO (< 3 giorni) -> niente ripensamento 48h -> l'anticipo NON e' rimborsabile
         # -> rimborso 0 (l'anticipo, fee di servizio, resta nostro). Date dinamiche da oggi.
         import datetime
-        oggi = datetime.date.today()
+        oggi = _oggi()
         d_in = (oggi + datetime.timedelta(days=1)).isoformat()
         d_out = (oggi + datetime.timedelta(days=3)).isoformat()
         self.g("POST", "/api/host/disponibilita_range",
@@ -415,7 +425,7 @@ class TestPagaStrutturaE2E(unittest.TestCase):
     # ── VA2 e AT8 (8/11): cancellazione dell'ospite interrotta dopo la liberazione delle date ──
     def _online_pagata(self):
         import datetime
-        oggi = datetime.date.today()
+        oggi = _oggi()
         d_in = (oggi + datetime.timedelta(days=10)).isoformat()
         d_out = (oggi + datetime.timedelta(days=12)).isoformat()
         self.g("POST", "/api/host/disponibilita_range",
@@ -482,7 +492,7 @@ class TestPagaStrutturaE2E(unittest.TestCase):
 
     def _pagata_in_ritardo(self):
         import datetime
-        oggi = datetime.date.today()
+        oggi = _oggi()
         d_in = (oggi + datetime.timedelta(days=20)).isoformat()
         d_out = (oggi + datetime.timedelta(days=22)).isoformat()
         self.g("POST", "/api/host/disponibilita_range",
@@ -539,7 +549,7 @@ class TestPagaStrutturaE2E(unittest.TestCase):
     # ── CAMPAGNA SOLDI 8/11 (CP1 e CP2): guardie scritte PRIMA della riparazione (D20) ──
     def _prenota_con_tassa_vicina(self):
         import datetime
-        oggi = datetime.date.today()
+        oggi = _oggi()
         d_in = (oggi + datetime.timedelta(days=1)).isoformat()
         d_out = (oggi + datetime.timedelta(days=3)).isoformat()
         self.g("POST", "/api/host/pubblica",
@@ -592,7 +602,7 @@ class TestPagaStrutturaE2E(unittest.TestCase):
     def test_AT1_online_la_tassa_resa_all_ospite_non_va_anche_all_host(self):
         # Soggiorno non rimborsabile pagato online: all'ospite torna la tassa, all'host il soggiorno.
         import datetime
-        oggi = datetime.date.today()
+        oggi = _oggi()
         d_in = (oggi + datetime.timedelta(days=1)).isoformat()
         d_out = (oggi + datetime.timedelta(days=3)).isoformat()
         self.g("POST", "/api/host/pubblica",
@@ -711,7 +721,7 @@ class _BancoPenaleStruttura(unittest.TestCase):
 
     def _pubblica(self, slug, politica, prezzo):
         import datetime
-        oggi = datetime.date.today()
+        oggi = _oggi()
         self.g("POST", "/api/host/pubblica",
                {"slug": slug, "titolo": "Casa", "citta": "Roma", "prezzo_notte_cents": prezzo,
                 "paese": "IT", "cin": "IT012034B4ABC1DEFG",
@@ -752,7 +762,7 @@ class _BancoPenaleStruttura(unittest.TestCase):
 
     def _dates(self, giorni_da_oggi, notti=1):
         import datetime
-        oggi = datetime.date.today()
+        oggi = _oggi()
         ci = oggi + datetime.timedelta(days=giorni_da_oggi)
         return ci.isoformat(), (ci + datetime.timedelta(days=notti)).isoformat()
 
@@ -1773,6 +1783,42 @@ class TestLAnticipoEntraNeiConti(_BancoSoldiStruttura):
         self._giro(PS.ATTESA_PENALE_GIORNI + 1)
         anno = datetime.datetime.now().year
         self.assertEqual(self.sys.finanza.aggrega_dac7(anno), {})
+
+
+class TestLHostPrivatoSiPrenotaSoloInStruttura(_BancoPenaleStruttura):
+    """Voce 316: l'host di questo banco non ha una partita IVA. Con la regola accesa, come in
+    produzione, in struttura si prenota e online no. Il resto sta in test_privati_solo_struttura."""
+
+    TARIFFA = {"psp_bps": 0, "privati_solo_struttura": True}
+
+    def test_in_struttura_si_online_e_su_richiesta_no(self):
+        ci, co = self._dates(5, 2)
+
+        def preventivo():
+            return self.g("POST", "/api/concierge/quote", {
+                "alloggio_id": "casa", "check_in": ci, "check_out": co, "party": 2})
+
+        def prenota(modo):
+            s, c = self.g("POST", "/api/concierge/book", {
+                "quote_token": q["quote_token"], "email": "cli@ps.it", "modo_pagamento": modo})
+            return s, c.get("errore")
+
+        def modalita(quale):
+            s, c = self.g("POST", "/api/host/pubblica", {
+                "slug": "casa", "titolo": "Casa", "citta": "Roma", "prezzo_notte_cents": 30000,
+                "paese": "IT", "cin": "IT012034B4ABC1DEFG", "capacita": 4,
+                "politica_cancellazione": "flessibile", "modalita_prenotazione": quale},
+                {"X-Host-Token": self.tok})
+            self.assertIn(s, (200, 201), c)
+
+        s, q = preventivo()
+        self.assertEqual((s, q.get("solo_in_struttura")), (200, True), q)
+        self.assertEqual(prenota("online"), (409, "solo_in_struttura"))
+        modalita("su_richiesta")
+        self.assertEqual(prenota("in_struttura"), (409, "solo_in_struttura"))
+        self.assertEqual(preventivo(), (409, {"errore": "casa_non_prenotabile"}))
+        modalita("immediata")
+        self.assertEqual(prenota("in_struttura"), (201, None))
 
 
 if __name__ == "__main__":

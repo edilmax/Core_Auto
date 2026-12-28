@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 # Bump questa versione a OGNI modifica sostanziale del testo -> gli host dovranno ri-accettare.
-CONTRATTO_HOST_VERSIONE = "2026-12-25"   # art. 6-QUATER: il paga in struttura, prezzo e penale (voce 316)
+CONTRATTO_HOST_VERSIONE = "2026-12-27"   # art. 6-QUATER: senza partita IVA validata solo in struttura (voce 316)
 
 # ── TESTO DEL CONTRATTO (it = lingua che fa fede) ─────────────────────────────
 _IT = """CONTRATTO HOST BOOKINVIP — Versione {VER}
@@ -157,6 +157,12 @@ mancano almeno 3 giorni all'arrivo, qualunque sia la politica, l'anticipo gli e'
 intero e non e' dovuta alcuna penale.
 Il saldo e la tassa di soggiorno pagati di persona non sono incassati da BookinVIP: ricevuta,
 versamento della tassa ed eventuali restituzioni all'Ospite sono a cura dell'Host.
+Finche' BookinVIP non opera la ritenuta di cui all'art. 4, gli Annunci di un Host che non sia
+un'impresa con partita IVA validata presso il sistema comunitario si prenotano soltanto con
+pagamento in struttura: se tale Host non lo accetta, o chiede di approvare ogni prenotazione, i
+suoi Annunci non sono prenotabili. Se la partita IVA cessa di essere valida dopo una prenotazione
+pagata online, il relativo Payout e' sospeso finche' l'Host non ne fornisce una valida o BookinVIP
+non opera la ritenuta.
 
 ART. 7 — DIVIETO DI DISINTERMEDIAZIONE (ANTI-CIRCONVENZIONE).
 E' vietato all'Host dirottare fuori dalla Piattaforma prenotazioni originate su di essa, o
@@ -337,6 +343,11 @@ bank reverses it. If the Guest cancels within 48 hours of booking and at least 3
 arrival, whatever the policy, the deposit is returned to them in full and no penalty is due. The
 balance and the tourist tax paid in person are not collected by BookinVIP: the receipt, the
 payment of the tax and any refund of those amounts to the Guest are the Host's responsibility.
+Until BookinVIP operates the withholding under Art. 4, the Listings of a Host that is not a business
+with a VAT number validated by the EU system can be booked only with payment at the property: if
+that Host does not accept it, or asks to approve each booking, their Listings cannot be booked. If
+the VAT number ceases to be valid after a booking paid online, the related Payout is suspended
+until the Host provides a valid one or BookinVIP operates the withholding.
 
 ART. 7 — ANTI-CIRCUMVENTION. The Host may not divert off-Platform any booking originated on it,
 solicit the Guest to book elsewhere, or exchange contacts/payments to avoid the Commission.

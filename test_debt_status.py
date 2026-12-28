@@ -640,7 +640,10 @@ class TestDebtStatus(unittest.TestCase):
 
     def test_373_la_pagina_mostra_la_regola_del_preventivo_e_non_ne_inventa_una(self):
         """«Prenotando accetti la politica di cancellazione mostrata sopra»: sopra ci deve essere
-        quella firmata. La funzione vera della pagina si ESEGUE (node) con risposte finte."""
+        quella firmata. La funzione vera della pagina si ESEGUE (node) con risposte finte.
+        Voce 316: se la casa si paga solo in struttura l'anticipo non torna e il saldo l'host lo
+        prende all'arrivo, quindi spariscono «cancellazione gratuita» e «pagato solo DOPO»; alla
+        casa aperta subito dopo tornano."""
         node = shutil.which("node")
         if not node:
             self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
@@ -661,21 +664,27 @@ const api = async u => u.startsWith('/api/catalogo/') ? annuncio
 %s
 (async () => {
   const visti = [], ok = {quote_token: 'q', prezzo_guest_cents: 1, scade_a: 9e9};
-  for (const [a, q] of [
+  for (const [a, q, solo] of [
       ['flessibile', {...ok, politica_cancellazione: 'non_rimborsabile'}],
       ['non_rimborsabile', {...ok, politica_cancellazione: 'moderata'}],
+      ['flessibile', {...ok, politica_cancellazione: 'flessibile', solo_in_struttura: true}, true],
       ['rigida', {errore: 'non_disponibile', _http: 409}],
+      ['flessibile', {errore: 'casa_non_prenotabile', _http: 409}, true],
       [undefined, {errore: 'service_unavailable', _http: 503}]]) {
-    annuncio = {titolo: 'x', politica_cancellazione: a}; preventivo = q;
-    await apri('x'); visti.push(pezzi.mPolitica.textContent);
+    annuncio = {titolo: 'x', politica_cancellazione: a, solo_in_struttura: solo === true};
+    preventivo = q;
+    await apri('x');
+    visti.push(pezzi.mPolitica.textContent + '|' + ((pezzi.mGaranzia || {style: {}}).style.display || ''));
   }
   console.log(JSON.stringify([visti, errori]));
 })();
 """ % sorgente[inizio:sorgente.index("async function prenota(){", inizio)]
         esito = subprocess.run([node, "-e", prova], capture_output=True, text=True,  # nosec B603  # noqa: S603
                                encoding="utf-8", timeout=60)
-        self.assertEqual([["pol_non_rimborsabile", "pol_moderata", "pol_rigida", ""], []],
+        self.assertEqual([["pol_non_rimborsabile|", "pol_moderata|", "|none", "pol_rigida|", "|none",
+                           "|"], []],
                          json.loads(esito.stdout or "null"), esito.stderr[-600:])
+        self.assertRegex(sorgente, r'<div id="mGaranzia">[^<]*<span data-t="regola_garanzia">')
 
     def test_373_anche_su_richiesta_vale_la_regola_del_preventivo(self):
         for prima, dopo in (("flessibile", "non_rimborsabile"), ("non_rimborsabile", "flessibile")):

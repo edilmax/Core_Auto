@@ -1134,6 +1134,30 @@ class TestI52PuntiSopravvissutiDellaNotteDel7Settembre(unittest.TestCase):
                          "cancella_host ha risposto un conteggio negativo")
 
 
+class TestIlViesMutoNonToglieLaConferma(unittest.TestCase):
+    """Voce 316: online incassa solo chi ha la partita IVA «valida». Se il VIES non risponde
+    mentre l'host risalva i suoi dati, «errore» non deve coprire quella conferma; una risposta
+    vera (qui «non_valida») invece la copre, e «errore» si scrive su chi conferma non ne ha."""
+
+    def test_errore_copre_tutto_tranne_una_conferma(self):
+        numero = "IT01234567890"
+        for prima, dopo, resta in (("valida", "errore", "valida"),
+                                   ("valida", "non_valida", "non_valida"),
+                                   ("valida", "valida", "valida"),
+                                   ("non_valida", "errore", "errore")):
+            with self.subTest(prima=prima, dopo=dopo):
+                reg = crea_registro_host(":memory:", SEG)
+                chi = reg.registra("h@m.it", "passwordlunga", accetta_termini=True).host_id
+                self.assertTrue(reg.imposta_dati_fiscali(chi, {"partita_iva": numero}))
+                self.assertTrue(reg.registra_verifica_piva(chi, numero, prima, "P1", "ROSSI"))
+                scritto = reg.registra_verifica_piva(chi, numero, dopo, "P2", "BIANCHI")
+                info = reg.info_host(chi)
+                self.assertIs(scritto, resta == dopo)
+                self.assertEqual(
+                    (info["piva_vies_esito"], info["piva_vies_prova"], info["piva_vies_nome"]),
+                    (dopo, "P2", "BIANCHI") if scritto else (prima, "P1", "ROSSI"))
+
+
 class TestIlCambioPasswordChiudeIGettoniDiPrima(unittest.TestCase):
     """D3 (busta 6): il gettone d'accesso dell'host restava valido fino alla scadenza (30
     giorni) anche dopo il cambio o il ripristino della password. Chi aveva rubato un gettone

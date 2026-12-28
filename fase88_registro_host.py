@@ -521,7 +521,10 @@ class RegistroHost:
     def registra_verifica_piva(self, host_id: Any, partita_iva: Any, esito: Any,
                                prova: Any = "", nome: Any = "") -> bool:
         """Scrive l'esito del VIES (D23) SOLO se la partita IVA verificata e' ancora quella
-        dell'host: una risposta arrivata dopo un cambio di numero non vale per il nuovo."""
+        dell'host: una risposta arrivata dopo un cambio di numero non vale per il nuovo.
+        «errore» (il VIES non ha risposto) non copre un «valida» dello stesso numero: un host in
+        regola che risalva i suoi dati perdeva l'incasso online (voce 316). In quel caso torna
+        False: non ha scritto niente."""
         # l'host si cerca nell'UPDATE (host e numero devono coincidere): qui solo cio' che
         # l'UPDATE non puo' controllare da se'
         if esito not in ("valida", "non_valida", "errore", "non_verificabile") \
@@ -532,9 +535,10 @@ class RegistroHost:
             with con:
                 cur = con.execute(
                     "UPDATE host SET piva_vies_esito=?, piva_vies_ts=?, piva_vies_prova=?, "
-                    "piva_vies_nome=? WHERE host_id=? AND partita_iva=?",
+                    "piva_vies_nome=? WHERE host_id=? AND partita_iva=? "
+                    "AND NOT (?='errore' AND piva_vies_esito='valida')",
                     (esito, str(int(self._now())), str(prova or "")[:64],
-                     str(nome or "")[:200], host_id, partita_iva.strip()[:200]))
+                     str(nome or "")[:200], host_id, partita_iva.strip()[:200], esito))
             return bool(cur.rowcount)
         except Exception:
             logger.warning("registra_verifica_piva fallita (ISOLATA)", exc_info=True)

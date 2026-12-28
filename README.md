@@ -61,7 +61,7 @@ competitivo è un **take-rate basso**, reso possibile dall'automazione totale.
 Core_Auto/
 ├── main_casavip.py             avvio del prodotto: legge le variabili d'ambiente e compone il sistema
 ├── fase*.py                    155 moduli del motore (uno per funzione — indice in REGISTRO_INGEGNERIA.md)
-├── test_*.py                   444 file di test (la suite INTERA deve essere verde prima di ogni deploy)
+├── test_*.py                   445 file di test (la suite INTERA deve essere verde prima di ogni deploy)
 ├── deploy/                     ciò che vede il browser: 14 pagine + app.js + configurazioni nginx
 │   ├── index.html              vetrina, ricerca, mappa, checkout (ospite)
 │   ├── host.html               pannello host: pubblica, calendario, incassi, consensi
@@ -445,6 +445,7 @@ In struttura, online paga solo un **anticipo**, che teniamo noi: la nostra commi
 del **3% del soggiorno** (tassa di soggiorno esclusa) e il costo della carta sul solo anticipo. Li
 paga l'**host**, al posto della tariffa tecnica: il resto del prezzo lo prende lui di persona
 (`calcola`, `fase188_paga_struttura.py`; D-17).
+- **Chi non è un'impresa si prenota solo così**: online incassa solo un host «Società / impresa» con la partita IVA confermata dal VIES (`_piva_confermata`, `_online_vietato`, `fase83_server.py`; D-19). Se l'host non accetta «paga in struttura», o approva le richieste a mano, la sua casa non si prenota, e il pannello glielo dice.
 - L'anticipo **non si rende**, tranne nelle 48 ore (se mancano almeno 3 giorni) o se cancella l'host.
 - La **penale** è quella della politica scelta dall'host, **mai più di una notte**; nelle 48 ore non c'è. L'ospite legge la cifra massima prima di pagare (`penale_cents`, `fase188_paga_struttura.py`).
 - La penale va all'**host**, tolta la tariffa tecnica, **7 giorni** dopo la cancellazione, se la banca non la contesta (`_penale_all_host` e `_matura_penali_struttura`, `fase83_server.py`).
@@ -588,6 +589,13 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 - *Perché:* con l'host a commissione zero lo sconto veniva tagliato a zero, mentre l'email lo prometteva.
 - *Quanto ci costa:* a commissione zero, su 200 € online, prima delle tasse, ci restano 1,82 € con una carta europea comune; con la carta più cara ne perdiamo 1,59.
 - *Fonte:* voci 317 (c) e 334 di `RIPRENDI_QUI.md`; costanti in `fase158_domanda.py`.
+
+**D-19 · 2026-12-27 · Gli host privati incassano solo di persona** — ✅ VALIDA
+- *Chi:* il fondatore il 24/12 («gli host privati solo «paga in struttura»; online solo gli host con partita IVA valida nel VIES»).
+- *Decisione:* finché la ritenuta è spenta, online incassa solo un host che si dichiara impresa e ha la partita IVA confermata dal VIES. La regola si riguarda al preventivo, alla prenotazione, all'approvazione di una richiesta e al bonifico. Se la conferma cade dopo un pagamento online, il bonifico aspetta: riparte quando la partita IVA torna valida, oppure accendendo la ritenuta, che trattiene il 21%. Nemmeno a mano si paga intero.
+- *Perché:* chi incassa il canone di un privato deve trattenere il 21% e versarlo allo Stato. Con la ritenuta spenta il bonifico partiva intero e il 21% lo avremmo dovuto noi.
+- *Limite dichiarato:* chi si dichiara impresa e scrive la partita IVA di un altro passa. Il pannello mostra all'admin il nome che il VIES dà a quel numero, ma nessuno lo confronta da solo. Se il 21% tocchi anche l'anticipo che in struttura teniamo noi non è deciso: è una domanda per il commercialista (voce 316).
+- *Fonte:* D.L. 50/2017 art. 4; circolare dell'Agenzia delle Entrate 24/E del 12/10/2017 (la verità dei dati è responsabilità di chi affitta, l'intermediario non deve verificarne l'autenticità); voce 316 di `RIPRENDI_QUI.md`; guardie in `test_privati_solo_struttura.py`.
 
 ### Domande aperte — le decide il fondatore (soldi e strategia)
 

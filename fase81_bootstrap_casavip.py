@@ -72,6 +72,9 @@ class ConfigCasaVIP:
     oxr_app_id: str = ""                # gated: Open Exchange Rates (display indicativo valuta ospite)
     vies_richiedente: str = ""          # gated (D23): la NOSTRA partita IVA; se c'e', la partita
                                         # IVA dell'host si chiede al VIES (fase100) al salvataggio
+    privati_solo_struttura: bool = False  # voce 316: senza partita IVA valida nel VIES l'ospite paga
+                                        # solo in struttura (fase83 `_online_vietato`); la PROD lo
+                                        # accende da main, i banchi di prova lo dichiarano
     con_mcp: bool = True
     con_recensioni: bool = True
     con_smartpass: bool = True

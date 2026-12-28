@@ -715,6 +715,7 @@ async function verDettaglio(hid){
     if(!r.ok){ box.innerHTML='<span class="sr-hint">❌ '+esc(fraseErrore(d.errore||'')||r.status)+'</span>'; return; }
     const righe=[];
     righe.push('<div style="font-weight:700;margin-bottom:.3rem">📋 '+esc(d.ragione_sociale||d.email)+' <span class="sr-hint">'+esc(d.host_id)+' · '+esc(d.tipo_soggetto||'privato')+'</span></div>');
+    if((d.vies||{}).esito) righe.push(auRiga('🇪🇺 VIES', esc(d.vies.esito)+' · '+esc(d.vies.nome||'—')));
     (d.contratto_prove||[]).forEach(p=>righe.push(auRiga('📜 '+T('ky_contr'),
       // data, IP e impronta il server non li manda qui apposta (dal 21/7): stanno nel Bunker (voce 237)
       esc(p.versione||'')+' · '+(p.integra?'✅ '+T('ky_integra'):'🔴 '+T('ky_manomessa')))));

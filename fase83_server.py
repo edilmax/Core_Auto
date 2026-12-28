@@ -1305,8 +1305,12 @@ def openapi_agent_spec(base_url: str = "") -> Dict[str, Any]:
                 "summary": "Prenota col quote_token (prezzo gia' firmato, non alterabile)",
                 "requestBody": {"required": True, "content": {"application/json": {"schema": {
                     "type": "object", "required": ["quote_token", "email"],
-                    "properties": {"quote_token": {"type": "string"}, "email": {"type": "string"}}}}}},
-                "responses": {"201": {"description": "confermata + voucher_token"}}}},
+                    "properties": {"quote_token": {"type": "string"}, "email": {"type": "string"},
+                                   "modo_pagamento": {"type": "string",
+                                                      "enum": ["online", "in_struttura"]}}}}}},
+                "responses": {"201": {"description": "confermata + voucher_token"},
+                              "409": {"description": "date non piu' libere, o solo_in_struttura: la "
+                                                     "casa accetta solo modo_pagamento in_struttura"}}}},
             "/api/i18n": {"get": {"operationId": "traduzioni",
                 "summary": "Dizionario UI per lingua",
                 "parameters": [_q("lang", "string", "it,en,es,fr,de,pt,ja,zh")],
@@ -1413,6 +1417,19 @@ def _in_italia(d: Any) -> bool:
     (la stessa regola della ritenuta). Lo usano il modulo del check-in e la sua rotta."""
     return isinstance(d, dict) and (
         str(d.get("paese") or "").strip().upper() in PAESI_ITALIA or bool(d.get("cin")))
+
+
+def _piva_confermata(info: Any) -> bool:
+    """D23: l'host e' un'impresa CONFERMATA: si dichiara «societa' / impresa» nei dati fiscali E il
+    VIES ha detto valida la sua partita IVA. Dichiararsi impresa non basta (un numero falso non
+    scavalca la ritenuta); un numero valido con «privato» nemmeno: chi affitta fuori dall'impresa
+    resta soggetto alla ritenuta, e quel numero puo' essere di un altro. La stessa domanda per la
+    ritenuta (`_opera_ritenuta`) e per l'incasso online (`_online_vietato`).
+    ⛔ NON ferma chi mente due volte (impresa + numero di un altro): il VIES non dice a chi
+    appartiene il conto. Il nome che risponde resta in `piva_vies_nome` per chi controlla."""
+    i = info or {}
+    return (i.get("tipo_soggetto") == "societa" and bool(i.get("partita_iva"))
+            and i.get("piva_vies_esito") == "valida")
 
 
 def _manca_per_pubblicare(paese: Any, cin: Any) -> Optional[str]:
@@ -2233,6 +2250,13 @@ def pagina_azione_html(esito: Dict[str, Any]) -> str:
             h1 = "Approvazione non registrata"
             p1 = ("Per un nostro problema tecnico non siamo riusciti a registrarla: la richiesta "
                   "è chiusa, le date sono libere e il cliente è stato avvisato (nessun addebito).")
+        elif motivo == "solo_in_struttura":
+            # voce 316: il link e' buono, manca la partita IVA; la richiesta resta in attesa
+            h1 = "Manca la partita IVA confermata"
+            p1 = ("Una richiesta approvata si paga online, e per incassare online serve una "
+                  "partita IVA confermata dal VIES. Scrivila nei dati fiscali e riprova: la "
+                  "richiesta è ancora lì. Senza partita IVA la tua casa si prenota subito e si "
+                  "paga in struttura.")
         elif motivo == "richiesta_non_trovata":
             h1, p1 = "Richiesta già gestita", "Questa richiesta è già stata approvata, rifiutata o è scaduta."
         elif motivo == "non_tua":
@@ -4184,6 +4208,10 @@ class RouterHTTP:
         return 200, {"host_id": hid, "email": info.get("email", ""),
                      "ragione_sociale": info.get("ragione_sociale", ""),
                      "tipo_soggetto": info.get("tipo_soggetto", ""),
+                     # di chi e' la partita IVA secondo il VIES: la macchina non puo' sapere se e'
+                     # dell'host, chi approva lo vede accanto al suo nome (voce 316)
+                     "vies": {"esito": info.get("piva_vies_esito", ""),
+                              "nome": info.get("piva_vies_nome", "")},
                      "documenti": self._stato_documenti_host(h),
                      "contratto_prove": prove,
                      "fiscale": {"mancanti": self._dac7_mancanti(info),
@@ -4577,6 +4605,8 @@ class RouterHTTP:
                     fermi = None        # non si sa: l'avviso resta, senza una cifra (voce 329)
         return 200, {"mancanti": manca, "payout_bloccati": bool(bloccato),
                      "payout_fermi_cents": fermi,
+                     # voce 316: l'host legge qui perche' non incassa online
+                     "solo_in_struttura": self._host_solo_struttura(hid),
                      "dati": {c: info.get(c, "") for c in
                               ("codice_fiscale", "partita_iva", "indirizzo_fiscale",
                                "paese", "iban", "tipo_soggetto")}}
@@ -7465,7 +7495,9 @@ class RouterHTTP:
                 logger.warning("ricerca: regola di cancellazione non letta", exc_info=True)
                 pol = ""
             card["politica_cancellazione"] = pol
-            card["cancellazione_gratuita"] = pol in ("flessibile", "moderata")
+            # voce 316: dove si paga solo in struttura l'anticipo non torna, quindi non e' gratuita
+            card["cancellazione_gratuita"] = (pol in ("flessibile", "moderata")
+                                              and not self._online_vietato(card.get("slug")))
             # distanza dal CENTRO città (automatica, cache-first): la mostrano card+dettaglio
             dc = self._distanza_centro(card.get("citta"), card.get("lat_micro"),
                                        card.get("lon_micro"), _memo_centro)
@@ -7713,6 +7745,7 @@ class RouterHTTP:
         # se l'alloggio ha un calendario esterno collegato e l'ultima lettura ha piu' di un
         # minuto, il feed si rilegge ADESSO: le notti appena vendute sull'OTA vengono bloccate
         # e `blocca` rifiuta da solo. ISOLATO e fail-open: un'OTA giu' non ferma una prenotazione.
+        casa = None
         try:
             from fase203_ical_orologio import prima_di_confermare
             firma = getattr(self._sys, "firma", None)
@@ -7720,10 +7753,19 @@ class RouterHTTP:
             # `prima_di_confermare` rifiuta da se' un alloggio non testuale: nessun controllo
             # doppio qui, cosi' ogni guasto e' visibile al Giudice (equivalenti zero).
             d_qt = firma.decodifica(dati.get("quote_token")) if firma is not None else None
-            prima_di_confermare(self._sys, d_qt.get("alloggio_id") if isinstance(d_qt, dict)
-                                else None)
+            casa = d_qt.get("alloggio_id") if isinstance(d_qt, dict) else None
+            prima_di_confermare(self._sys, casa)
         except Exception:
             logger.error("ical: rilettura prima della conferma fallita (ISOLATA)", exc_info=True)
+        # voce 316: il rifiuto viene PRIMA di toccare le date e di aprire pagine su Stripe. Una
+        # richiesta all'host si paga online quando lui approva, quindi conta come online. Senza
+        # la casa (preventivo illeggibile) rifiuta fase59; se passasse, decide la porta in fondo.
+        if casa and self._online_vietato(casa) and (
+                dati.get("modo_pagamento") != "in_struttura"
+                or self._modalita_alloggio(casa) == "su_richiesta"):
+            return 409, {"stato": "rifiutata", "errore": "solo_in_struttura",
+                         "messaggio": "Per questa casa il pagamento online non e' attivo: si "
+                                      "prenota solo con modo_pagamento \"in_struttura\"."}
         r = self._sys.concierge.prenota(dati)
         status = int(getattr(r, "status", 200))
         corpo = dict(getattr(r, "corpo", {}) or {})
@@ -7802,8 +7844,10 @@ class RouterHTTP:
                 return status, corpo
             # PAGA IN STRUTTURA (FASE 2): solo instant-book. Se l'ospite ha scelto "in struttura"
             # e le condizioni valgono, sostituisce il link col Checkout dell'ANTICIPO. Fail-safe:
-            # se qualcosa non va, resta il flusso ONLINE (nessuna prenotazione persa).
-            self._forse_paga_struttura(corpo, dati)
+            # se qualcosa non va, resta il flusso ONLINE (nessuna prenotazione persa) -- ma non
+            # per chi online non puo' incassare (voce 316): niente prenotazione, date libere.
+            if not self._forse_paga_struttura(corpo, dati) and self._online_vietato(allog):
+                return self._niente_prenotazione(dati, corpo)
             corpo = self._finalizza_prenotazione(corpo, dati)
             if corpo.get("_non_registrata"):
                 return 503, corpo["_non_registrata"]                   # g11
@@ -8000,6 +8044,46 @@ class RouterHTTP:
             return m if m in ("immediata", "su_richiesta") else "immediata"
         except Exception:
             return "immediata"
+
+    def _regola_privati_accesa(self):
+        """Voce 316: accesa in produzione, sospesa finche' l'interruttore `ritenuta` e' acceso."""
+        interruttore = getattr(self._sys, "ritenuta", None)
+        return self._sys.config.privati_solo_struttura and not (
+            interruttore is not None and interruttore.attivo())
+
+    def _host_solo_struttura(self, host_id):
+        """Voce 316, per un host: True se le sue case si prenotano solo «paga in struttura»."""
+        return self._regola_privati_accesa() and not _piva_confermata(
+            self._sys.registro_host.info_host(host_id))
+
+    def _online_vietato(self, alloggio_id):
+        """Voce 316 (fondatore, 24/12): «gli host privati solo «paga in struttura»; online solo gli
+        host con partita IVA valida nel VIES». Online il canone lo incassiamo noi, e la ritenuta
+        sulle locazioni brevi la dovremmo allo Stato noi: a interruttore `ritenuta` spento il
+        bonifico partiva intero. Vale per ogni annuncio, non solo in Italia: il paese lo scrive
+        l'host. A `ritenuta` accesa l'online si riapre da solo. FAIL-CLOSED: se non si sa chi e'
+        l'host, online non si incassa (riga ERROR). True = vietato.
+        Guardie: test_privati_solo_struttura."""
+        try:
+            # prima la regola, poi l'host: a regola sospesa un archivio che inciampa non deve
+            # togliere la casa dalla vendita
+            return self._regola_privati_accesa() and self._host_solo_struttura(
+                self._sys.catalogo.host_di_alloggio(alloggio_id))
+        except Exception:
+            logger.error("INCASSO ONLINE | codice: host_non_leggibile | alloggio: %s | messaggio: "
+                         "non si sa se l'host ha la partita IVA confermata, per ora si prenota "
+                         "solo in struttura", _testo_per_registro(alloggio_id), exc_info=True)
+            return True
+
+    def _prenotabile(self, scheda):
+        """Voce 316: un ospite puo' prenotare questa casa? Lo dice la risposta del salvataggio,
+        perche' l'host senza partita IVA confermata deve tenere acceso «paga in struttura» e la
+        prenotazione immediata, o la sua casa resta in vetrina e nessuno la prenota."""
+        import os as _os
+        return not self._online_vietato(scheda.slug) or (
+            _os.environ.get("PAGA_STRUTTURA_ATTIVO", "0") == "1"
+            and bool(scheda.paga_in_struttura)
+            and scheda.modalita_prenotazione != "su_richiesta")
 
     def _valuta_estera(self, corpo):
         """Vero se l'ANNUNCIO non e' nella valuta in cui INCASSIAMO: in quel caso Stripe deve
@@ -8495,6 +8579,11 @@ class RouterHTTP:
         if host_id_atteso and owner != host_id_atteso:
             return muto if (muto is not None and owner is None) else (403, {"errore": "non_tua"})
         if approva:
+            # voce 316: una richiesta approvata si paga online. La richiesta resta in attesa.
+            if self._online_vietato(rec.get("alloggio_id", "")):
+                return 409, {"errore": "solo_in_struttura",
+                             "messaggio": "Per incassare online serve una partita IVA confermata "
+                                          "dal VIES: scrivila nei dati fiscali, poi approva."}
             try:
                 corpo = _leggi_corpo(rec, "decidi_richiesta")
             except Exception:
@@ -9078,15 +9167,16 @@ class RouterHTTP:
         """LA RITENUTA SULLE LOCAZIONI BREVI, al momento del bonifico -- SOLO a interruttore
         acceso. Ritorna True se il bonifico puo' proseguire, False se deve FERMARSI.
 
-        Spenta (di serie) non tocca niente. Accesa, trattiene `RITENUTA_LOCAZIONI_BREVI_BPS`
+        Spenta (di serie) non trattiene niente, ma con `privati_solo_struttura` ferma il canone
+        incassato online per chi non e' un'impresa confermata. Accesa, trattiene `RITENUTA_LOCAZIONI_BREVI_BPS`
         della base dal bonifico (registro dei bonifici ridotto: vale anche per chi paga a
         mano da `da_pagare`) e scrive la riga `ritenuta` nel giornale, verso l'Erario. UNA
         volta sola per prenotazione: la chiave e' l'evento `ritenuta:<rif>` del giornale.
 
         NON si opera (e il bonifico prosegue intero) su: penale di una cancellazione (la
         guida AdE esclude le somme «a titolo di deposito cauzionale o penale»), «paga in
-        struttura» (il canone non passa da noi), host con una partita IVA che il VIES ha detto
-        valida (D23), soggiorno oltre `RITENUTA_NOTTI_MAX`, casa fuori Italia (`PAESI_ITALIA`,
+        struttura» (il canone non passa da noi), host impresa con la partita IVA che il VIES ha
+        detto valida (D23), soggiorno oltre `RITENUTA_NOTTI_MAX`, casa fuori Italia (`PAESI_ITALIA`,
         o un CIN).
         Base: il prezzo del soggiorno pagato dall'ospite (commissione compresa, tassa di
         soggiorno esclusa) meno cio' che l'arbitro gli ha restituito.
@@ -9096,7 +9186,28 @@ class RouterHTTP:
         trattenuta la dobbiamo allo Stato noi: pagata all'host, non torna."""
         interruttore = getattr(self._sys, "ritenuta", None)
         if interruttore is None or not interruttore.attivo():
-            return True
+            # voce 316: la regola «online solo le imprese» si riguarda anche qui. Fra la
+            # prenotazione e il bonifico la partita IVA puo' cadere: il canone aspetta
+            if not self._sys.config.privati_solo_struttura or penale or _piva_confermata(info):
+                return True
+            try:
+                corpo = _leggi_corpo(rec, "canone_solo_imprese")
+            except Exception:
+                logger.error("BONIFICO FERMATO | codice: corpo_illeggibile | RIF: %s | messaggio: "
+                             "non so se il canone e' passato da noi: il corpo della prenotazione "
+                             "va sistemato a mano", _rif_per_registro(rif), exc_info=True)
+                return False
+            # tolta la ritenuta e poi spento l'interruttore, il resto e' dell'host
+            if (corpo.get("modo_pagamento") == "in_struttura"
+                    or self._sys.payout.ritenuta_trattenuta(rif) > 0):
+                return True
+            # un avviso, come per i dati fiscali mancanti: il giro orario lo riscrive ogni ora, e
+            # se il bonifico resta fermo giorni grida il Guardiano
+            logger.warning("BONIFICO FERMATO | codice: host_non_impresa | RIF: %s | messaggio: "
+                           "canone incassato online per un host senza partita IVA confermata: la "
+                           "ritenuta sarebbe nostra. Riparte da solo quando l'host la conferma",
+                           _rif_per_registro(rif))
+            return False
         try:
             fc = getattr(self._sys, "finanza", None)
             pd = getattr(self._sys, "payout", None)
@@ -9108,9 +9219,7 @@ class RouterHTTP:
             corpo = _leggi_corpo(rec, "opera_ritenuta")
             if penale or corpo.get("modo_pagamento") == "in_struttura":
                 return True
-            # D23: esenta SOLO una partita IVA che il VIES ha detto valida -- dichiararla (o
-            # dichiararsi «societa'») non basta: chi scrive un numero falso non scavalca la ritenuta
-            if (info or {}).get("partita_iva") and (info or {}).get("piva_vies_esito") == "valida":
+            if _piva_confermata(info):
                 return True
             notti = _notti_count(rec.get("check_in", ""), rec.get("check_out", ""))
             if notti > RITENUTA_NOTTI_MAX:
@@ -9306,7 +9415,7 @@ class RouterHTTP:
                     else:
                         ris = fc_.riscuoti_debiti(
                             host_id=host_id, payout=pd,
-                            salta_se=lambda r: _non_sono_dell_host(self._sys, r))
+                            salta_se=lambda r: _non_sono_dell_host(self._sys, r, in_corso=rif))
                     if ris.get("riscossi_cents"):
                         logger.warning("DEBT_COLLECTED | HOST_ID: %s | RISCOSSI: %d cents "
                                        "| SALDATI: %d | ANCORA APERTI: %d",
@@ -12131,6 +12240,7 @@ class RouterHTTP:
         dc = self._distanza_centro(d.get("citta"), d.get("lat_micro"), d.get("lon_micro"))
         if dc is not None:
             d["centro_distanza_m"] = dc
+        d["solo_in_struttura"] = self._online_vietato(slug)
         return 200, d
 
     def _contratto(self, body):
@@ -12304,6 +12414,13 @@ class RouterHTTP:
                     corpo["paga_in_struttura"] = {"accettato": False}
             except Exception:
                 logger.warning("paga-in-struttura quote fallito (ignorato)", exc_info=True)
+            # voce 316: la pagina lo sa prima di chiedere i soldi, e una casa che nessuno puo'
+            # prenotare non da' un prezzo
+            casa = corpo.get("alloggio_id")
+            corpo["solo_in_struttura"] = self._online_vietato(casa)
+            if corpo["solo_in_struttura"] and (not corpo["paga_in_struttura"]["accettato"]
+                                               or self._modalita_alloggio(casa) == "su_richiesta"):
+                return 409, {"errore": "casa_non_prenotabile"}
         return status, corpo
 
     def _fmt_importo(self, cents, valuta):
@@ -14672,13 +14789,16 @@ class RouterHTTP:
             body = json.dumps(msg)                   # gestisci_raw lo rilegge: gia' ripulito
         except (ValueError, TypeError, RecursionError):
             msg, body = None, ""                     # illeggibile: gestisci_raw risponde -32700
+        # Voce 316: lo stesso per il preventivo. L'agente non sapeva che la casa si paga solo in
+        # struttura, e riceveva un prezzo per una casa che nessuno puo' prenotare.
         par = msg.get("params") if isinstance(msg, dict) else None
         if (isinstance(msg, dict) and msg.get("jsonrpc") == "2.0"
                 and msg.get("method") == "tools/call" and isinstance(par, dict)
-                and par.get("name") == "prenota"):
+                and par.get("name") in ("prenota", "ottieni_preventivo")):
             arg = par.get("arguments")
-            status, corpo = self._risposta_ospite(
-                *self._book(json.dumps(arg if isinstance(arg, dict) else {}), headers))
+            arg = json.dumps(arg if isinstance(arg, dict) else {})
+            status, corpo = (self._risposta_ospite(*self._book(arg, headers))
+                             if par["name"] == "prenota" else self._concierge_quote(arg))
             return 200, {"jsonrpc": "2.0", "id": msg.get("id"), "result": {
                 "content": [{"type": "text", "text": json.dumps(corpo, ensure_ascii=False)}],
                 "structuredContent": corpo, "isError": int(status) >= 400}}
@@ -15552,7 +15672,7 @@ class RouterHTTP:
         except Exception:
             logger.warning("avviso domanda ospiti su publish fallito (ISOLATO)", exc_info=True)
         return 201, {"stato": "pubblicato", "slug": scheda.slug, "id": id_num,
-                     "calendario": calendario}
+                     "calendario": calendario, "prenotabile": self._prenotabile(scheda)}
 
     def _seo_su_pubblicazione(self, det, slug, chi):
         """Il motore SEO del salvataggio, nel suo filo: poi le schede che lo stesso host ha
@@ -17848,17 +17968,33 @@ def _bonifici_forse_partiti(connect: Any, acct: str, host_id: str, pd: Any) -> b
                for x in letture)
 
 
-def _non_sono_dell_host(sistema: Any, r: Dict[str, Any]) -> bool:
+def _aspetta_la_ritenuta(sistema: Any, r: Dict[str, Any]) -> bool:
+    """Voce 316 (28/12): vero se dal canone della riga `r` la ritenuta puo' ancora doversi togliere.
+    La decide `_opera_ritenuta` quando tocca al SUO bonifico, che puo' aspettare mesi; un debito
+    preso prima la lasciava senza capienza («RITENUTA NON OPERATA» per sempre), o consumava la
+    riga e la ritenuta restava a noi senza un allarme."""
+    interruttore = getattr(sistema, "ritenuta", None)
+    return ((sistema.config.privati_solo_struttura
+             or (interruttore is not None and interruttore.attivo()))
+            and not _piva_confermata(sistema.registro_host.info_host(r["host_id"]))
+            and sistema.payout.ritenuta_trattenuta(r["prenotazione_id"]) == 0)
+
+
+def _non_sono_dell_host(sistema: Any, r: Dict[str, Any], in_corso: str = "") -> bool:
     """Voce 372 (27/12): vero se la riga `r` del registro dei bonifici non sono soldi dell'host,
     perche' la sua prenotazione non e' piu' pagata e la riga e' rimasta (un passo del rimborso
     fallito). Un debito saldato li' non lo paga nessuno. Sono dell'host la penale di chi ha
-    cancellato (`quota_dell_host`) e le righe senza prenotazione (una penale stornata). Non si sa
-    -> vero: il debito resta aperto e ci riprova il prossimo bonifico."""
+    cancellato (`quota_dell_host`) e le righe senza prenotazione (una penale stornata). Non lo e'
+    ancora il canone che aspetta la ritenuta, tranne quello del bonifico `in_corso`: li'
+    `_opera_ritenuta` ha appena deciso, e saltarlo farebbe sparire il debito dove la ritenuta non
+    e' dovuta (casa all'estero, soggiorno lungo). Non si sa -> vero: il debito resta aperto e ci
+    riprova il prossimo bonifico."""
     from fase186_guardiano import quota_dell_host
     try:
         rec = sistema.pagamenti_pendenti.info(r["prenotazione_id"])
-        return (rec is not None and rec["stato"] != "pagato"
-                and not quota_dell_host(sistema.garanzia, r, rec["stato"]))
+        if rec is not None and rec["stato"] == "pagato":
+            return r["prenotazione_id"] != in_corso and _aspetta_la_ritenuta(sistema, r)
+        return rec is not None and not quota_dell_host(sistema.garanzia, r, rec["stato"])
     except Exception:
         logger.error("DEBITO NON SALDATO SU QUESTA RIGA | RIF: %s | codice: compensazione_rinviata "
                      "| messaggio: non si legge se la prenotazione e' ancora pagata",
