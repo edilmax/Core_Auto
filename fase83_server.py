@@ -7187,14 +7187,37 @@ class RouterHTTP:
             return 409, {"errore": "pagamento_non_incassato", "riferimento": rif,
                          "nota": "i soldi dell'ospite non sono mai stati incassati (autorizzazione "
                                  "sulla carta scaduta): non c'e' niente da dividere"}
-        try:
-            out = (g.chiudi_contestazione_persa(rif, motivo="chargeback_persa:" + str(dp))
-                   if persa else g.risolvi(rif, rimborso_ospite_cents=rimborso))
-        except Exception:
-            logger.error("admin controversia risolvi: eccezione ISOLATA", exc_info=True)
-            return 503, {"errore": "service_unavailable"}
-        if not out.get("ok"):
-            return 409, out
+        # ⛔ VOCE 410 (28/12): PRIMA i conti e il bonifico, PER ULTIMO la chiusura della garanzia.
+        # Chiusa per prima, la macchina che si spegneva un istante dopo lasciava la controversia
+        # «risolta» (l'arbitro non la vede piu' e ripetere risponde 409) con l'ospite senza la riga
+        # del suo rimborso e l'host col bonifico fermo. Cosi' invece resta 'contestato': l'arbitro
+        # ripreme e i passi qui sotto si ripetono senza doppioni. Finche' e' 'contestato' nessun
+        # giro paga l'host, quindi la sua riga si puo' riscrivere prima.
+        # Se la riga del rimborso c'e' gia', la decisione e' quella: il giornale non si riscrive, e
+        # un'altra cifra adesso lascerebbe garanzia e giornale in disaccordo (come FB2b: la ripresa
+        # tiene la decisione del primo clic).
+        ripresa = altra_cifra = False
+        _fc = getattr(self._sys, "finanza", None)
+        if _fc is not None and not persa:
+            try:
+                _decisa = [int(m["importo_cents"]) for m in _fc.movimenti(str(rif))
+                           if m.get("evento_id") == "rimborso_controversia:" + str(rif)]
+            except Exception:
+                # non si sa se era gia' decisa a meta': dividere di nuovo toglierebbe all'host due
+                # volte la parte dell'ospite
+                logger.error("CONTROVERSIA NON DIVISA | codice: giornale_illeggibile | riferimento: "
+                             "%s | messaggio: non si legge se una decisione era gia' presa: niente "
+                             "diviso, niente scritto; si ripete", _rif_per_registro(rif),
+                             exc_info=True)
+                return 503, {"errore": "service_unavailable"}
+            if _decisa:
+                ripresa, altra_cifra = True, _decisa[0] != rimborso
+                if altra_cifra:
+                    logger.warning("CONTROVERSIA RIPRESA | codice: decisione_gia_presa | "
+                                   "riferimento: %s | messaggio: la prima decisione si era fermata a "
+                                   "meta' con %d centesimi all'ospite: si finisce quella, non i %d "
+                                   "chiesti adesso", _rif_per_registro(rif), _decisa[0], rimborso)
+                rimborso = _decisa[0]
         # SCATOLA NERA DEL RIMBORSO. Senza questa riga la decisione dell'arbitro vive solo
         # nella risposta HTTP di questo istante, e il cliente non entra nella lista di chi
         # aspetta i suoi soldi: esiste solo nella memoria di chi ha arbitrato.
@@ -7203,9 +7226,8 @@ class RouterHTTP:
         # freno «date liberate» — che qui non puo' passare, il soggiorno c'e' stato — con
         # l'aritmetica «quota host + rimborso <= pagato». Fino a quel giorno la riga era senza
         # pulsante e la cifra andava riscritta a mano su Stripe (limite dichiarato allora).
-        # Voce 146 (27/10): la riga si scrive SUBITO dopo il CAS, prima del bonifico. Dopo,
-        # un'interruzione fra il CAS e la riga lasciava la decisione senza riga, e ripetere
-        # risponde 409 (la garanzia e' gia' 'risolto'). L'evento e' stabile: non si raddoppia.
+        # Voce 146 (27/10): la riga si scrive prima del bonifico. L'evento e' stabile: non si
+        # raddoppia.
         try:
             _pp = getattr(self._sys, "pagamenti_pendenti", None)
             _dj = _leggi_corpo((_pp.info(rif) if _pp is not None else None) or {},
@@ -7213,7 +7235,7 @@ class RouterHTTP:
         except Exception:
             _dj = {}
         _valuta = _dj.get("valuta") or "EUR"
-        _rimb = int(out.get("ospite_rimborso_cents", rimborso) or 0)
+        _rimb = int(rimborso)
         self._giornale(tipo="rimborso", riferimento=rif, soggetto="ospite:" + str(rif),
                        importo_cents=_rimb, valuta=_valuta,
                        evento_id="rimborso_controversia:" + str(rif),
@@ -7223,7 +7245,6 @@ class RouterHTTP:
         # in silenzio lasciava la risposta «decisione registrata» senza la riga.
         if _rimb > 0:
             try:
-                _fc = getattr(self._sys, "finanza", None)
                 # g3-v2a-v1 (6/12, «autorizzato»): la riga di QUESTA scrittura, non un rimborso qualsiasi
                 _scritta = _fc is not None and any(
                     m.get("evento_id") == "rimborso_controversia:" + str(rif)
@@ -7282,7 +7303,7 @@ class RouterHTTP:
             # bonifico. Senza, il record restava all'importo PIENO: dashboard host gonfiata
             # e, per chi paga a mano da `da_pagare`, all'host arrivava ANCHE la quota
             # appena rimborsata all'ospite (perdita reale, stessa classe del bug #90).
-            quota_host = out.get("host_riceve_cents", importo - rimborso)
+            quota_host = importo - rimborso
             quota_riga = int(quota_host)
             pd = getattr(self._sys, "payout", None)
             riallineato = consumata = False
@@ -7305,7 +7326,12 @@ class RouterHTTP:
                     # oltre la quota, e si scrive solo se e' ancora quella letta (una penale
                     # arrivata nel mezzo fa fallire la scrittura).
                     gia = int(riga.get("minori") or 0)
-                    quota_riga = min(int(quota_host), gia - (importo - int(quota_host)))
+                    # Voce 410: alla ripresa la riga puo' essere GIA' stata riscritta con la quota.
+                    # Toglierle di nuovo la parte dell'ospite la farebbe perdere all'host.
+                    if ripresa and gia <= int(quota_host) - self._compensato_dalle_penali(rif):
+                        quota_riga = gia
+                    else:
+                        quota_riga = min(int(quota_host), gia - (importo - int(quota_host)))
                     riallineato = quota_riga > 0 and pd.riallinea_maturato(
                         rif, quota_riga, se_minori=gia) is True
                 else:
@@ -7317,17 +7343,14 @@ class RouterHTTP:
                     consumata = _preso > 0
                     if consumata:
                         quota_riga = int(quota_host) - _preso
-            if riallineato:
-                # la parte che spetta all'host parte da sola verso il suo conto (Connect)
-                self._trasferisci_all_host(rif, quota_riga)
-            else:
+            if not riallineato:
                 # Prova A4_1: la riga non riscritta non resta pagabile (il giro orario paga ogni
                 # 'maturato' con la garanzia 'risolto'), e se non si ferma lo si dice.
                 # Busta A4, punto (b): una riga gia' partita non diventa 'trattenuto' (fase131 lo
                 # ammette da 'in_transito'): i soldi sono gia' all'host, e lo dice l'ERROR qui
                 # sotto. La riga che la penale ha tolto non c'e' piu': niente da fermare.
                 # Voce 351 (26/12): registro illeggibile = non so se e' partito ne' se e' fermo; la
-                # decisione dell'arbitro e' gia' scritta, quindi non si esplode: lo dice l'ERROR.
+                # riga del rimborso e' gia' scritta, quindi non si esplode: lo dice l'ERROR.
                 try:
                     partito = pd is not None and pd.stato_di(rif) in ("in_transito", "pagato")
                 except Exception:
@@ -7374,6 +7397,23 @@ class RouterHTTP:
                                  "la lettura): la quota NON parte da sola, la paga una persona "
                                  "dopo il controllo%s", _rif_per_registro(rif),
                                  self._fmt_importo(int(quota_host), _valuta), avviso)
+        # Voce 410: la chiusura, per ultima (il perche' e' scritto sopra, prima dei conti). Se non
+        # riesce, conti e bonifico sono pronti e la controversia resta all'arbitro: ripreme.
+        try:
+            out = (g.chiudi_contestazione_persa(rif, motivo="chargeback_persa:" + str(dp))
+                   if persa else g.risolvi(rif, rimborso_ospite_cents=rimborso))
+        except Exception:
+            logger.error("admin controversia risolvi: eccezione ISOLATA", exc_info=True)
+            return 503, {"errore": "service_unavailable"}
+        if not out.get("ok"):
+            logger.error("CONTROVERSIA NON CHIUSA | codice: %s | riferimento: %s | messaggio: conti "
+                         "e bonifico erano gia' scritti per questa decisione, ma la garanzia non e' "
+                         "piu' contestata: guardare la prenotazione a mano",
+                         _testo_per_registro(str(out.get("motivo"))), _rif_per_registro(rif))
+            return 409, out
+        if riallineato:
+            # la parte che spetta all'host parte da sola verso il suo conto (Connect)
+            self._trasferisci_all_host(rif, quota_riga)
         if not persa:
             # con la PERSA niente email «ti rimborsiamo 0»: l'esito all'ospite l'ha gia' dato la
             # sua banca, che gli ha ridato i soldi
@@ -7417,7 +7457,9 @@ class RouterHTTP:
         return 200, {"stato": "risolta", "riferimento": rif,
                      "rimborso_cliente_cents": out.get("ospite_rimborso_cents", rimborso),
                      "va_all_host_cents": out.get("host_riceve_cents", importo - rimborso),
-                     "nota": ("decisione registrata + garanzia sbloccata; "
+                     "nota": (("decisione gia' presa la prima volta e finita adesso: valgono le cifre "
+                               "di quella, non quelle chieste ora; " if altra_cifra else "")
+                              + "decisione registrata + garanzia sbloccata; "
                               + ("la quota dell'host parte da sola; " if riallineato else
                                  "ATTENZIONE: il bonifico dell'host e' gia' partito, NON pagarlo "
                                  "di nuovo; " if partito else
@@ -9579,17 +9621,20 @@ class RouterHTTP:
                              self._fmt_importo(int(importo_cents), valuta), acct)
                 return
             if tid:
-                if pd is not None:
-                    pd.aggiorna_stato(rif, "in_transito")     # soldi partiti verso l'host
                 logger.info("Connect: transfer %s -> host %s (%s) per %s",
                             tid, _testo_per_registro(host_id),
                             self._fmt_importo(int(importo_cents), valuta),
                             _rif_per_registro(rif))
                 # SCATOLA NERA: il bonifico e' partito -> riga immutabile e datata (risponde
                 # per sempre a "ma il bonifico e' stato inviato?", anche dopo N deploy).
+                # VOCE 410 (28/12): PRIMA la riga, poi 'in_transito', che toglie il bonifico dai
+                # giri. Spenta la macchina in mezzo, il giro lo riprende da 'maturato': Stripe
+                # riletto da' lo stesso bonifico (fase101) e la riga, idempotente, non si raddoppia.
                 self._giornale(tipo="payout_host", riferimento=rif,
                                soggetto="host:" + str(host_id), importo_cents=int(importo_cents),
                                valuta=valuta, causale="bonifico Connect %s all'host" % tid)
+                if pd is not None:
+                    pd.aggiorna_stato(rif, "in_transito")     # soldi partiti verso l'host
                 try:                            # C3: l'host sa di essere stato pagato
                     from fase59_concierge import codice_prenotazione as _cp
                     from fase86_email import corpo_payout_host_html, oggetto
@@ -11116,21 +11161,6 @@ class RouterHTTP:
         # tombstone la tassa risorgeva su una prenotazione rimborsata (BUG di concorrenza).
         self._storna_tassa(rif)                # tassa fuori dal ledger citta' + tombstone anti-race
         self._revoca_checkin(rif)              # smart-pass revocato (no sblocco su cancellata)
-        try:
-            if _pp is not None and _rec is not None and _rec.get("stato") != "rimborsato":
-                # invalida il pendente (stato 'rimborsato'): se era pagata = rimborso manuale
-                # in corso; se NON pagata = il link morto non potrà mai più confermarla.
-                _pp.marca_da_rimborsare(rif)
-                if not pagato_davvero:
-                    self._libera_credito(_rec)      # non scadra' piu': il buono torna adesso
-        except Exception:
-            # ERROR: senza questa marcatura il LINK DI PAGAMENTO resta VIVO (lo dice il
-            # commento qui sopra) e un pagamento tardivo puo' confermare una prenotazione
-            # GIA' CANCELLATA -> soldi incassati per una stanza che abbiamo liberato.
-            logger.error("PENDENTE NON INVALIDATO sulla cancellazione di %s: il link di "
-                         "pagamento resta VIVO e un pagamento tardivo puo' resuscitare la "
-                         "prenotazione -> invalidarlo a mano",
-                         _rif_per_registro(rif), exc_info=True)
         # CREDITO VIAGGIO ANTI-RIMPIANTO: se hai perso qualcosa, una parte torna come credito
         # (non-cashabile, riscattabile su una prossima prenotazione; ci costa solo margine futuro).
         # la tassa di soggiorno (pass-through) si rimborsa SEMPRE per intero: niente soggiorno = niente tassa
@@ -11194,6 +11224,24 @@ class RouterHTTP:
                              "risultano INCASSATI, registrare il rimborso A MANO",
                              _rif_per_registro(rif),
                              self._fmt_importo(int(rimborso_totale), v.get("valuta", "EUR")))
+        # ⛔ VOCE 410 (28/12): per ULTIMO, dopo i conti. Scritto prima, una macchina spenta qui in
+        # mezzo lasciava 'rimborsato' senza la riga del rimborso, e `_finisci_cancellazioni_a_meta`
+        # (che riprende solo le 'pagato') non la finiva piu': l'ospite restava senza i suoi soldi.
+        try:
+            if _pp is not None and _rec is not None and _rec.get("stato") != "rimborsato":
+                # invalida il pendente (stato 'rimborsato'): se era pagata = rimborso manuale
+                # in corso; se NON pagata = il link morto non potrà mai più confermarla.
+                _pp.marca_da_rimborsare(rif)
+                if not pagato_davvero:
+                    self._libera_credito(_rec)      # non scadra' piu': il buono torna adesso
+        except Exception:
+            # ERROR: senza questa marcatura il LINK DI PAGAMENTO resta VIVO (lo dice il
+            # commento qui sopra) e un pagamento tardivo puo' confermare una prenotazione
+            # GIA' CANCELLATA -> soldi incassati per una stanza che abbiamo liberato.
+            logger.error("PENDENTE NON INVALIDATO sulla cancellazione di %s: il link di "
+                         "pagamento resta VIVO e un pagamento tardivo puo' resuscitare la "
+                         "prenotazione -> invalidarlo a mano",
+                         _rif_per_registro(rif), exc_info=True)
         return {"r": r, "pagato_davvero": pagato_davvero, "senza_incasso": _senza_incasso,
                 "rec": _rec,
                 "tratt_originale": tratt_originale, "tassa": tassa,
@@ -13827,32 +13875,44 @@ class RouterHTTP:
         return str(esito.get("stato") or "") if isinstance(esito, dict) and esito.get("ok") \
             else ""
 
-    def _registra_incasso_del_blocco(self, rif, pi, segnato):
-        """Stripe ha INCASSATO il blocco: si scrivono i conti (`_riasserisci_incasso`).
+    def _registra_incasso_del_blocco(self, rif, pi):
+        """Stripe ha INCASSATO il blocco: si scrivono i conti (`_riasserisci_incasso`) e, per
+        ULTIMO, il segno «incassato» sulla prenotazione.
+        ⛔ VOCE 410 (28/12): il segno prima toglieva il blocco dal giro orario, e una macchina
+        spenta li' in mezzo lasciava per sempre soldi entrati senza incasso, commissione, tassa e
+        bonifico dell'host. Adesso il blocco resta «aperto» finche' i conti non ci sono: il giro
+        rilegge Stripe e li rifa'. I passi sono ripetibili: niente doppioni.
         M1 (revisione del pezzo 7, «autorizzato M1» del fondatore il 16/11): col corpo salvato
         illeggibile il libro non scrive niente, e solo qui si sa che i soldi sono GIA' entrati:
         lo si dice col suo nome. Il False del bonifico rimasto fermo a corpo sano ha gia' la sua
-        riga, e qui tace. M1-b (17/11): `segnato` e' il ritorno di `segna_blocco`; se la scrittura
-        e' fallita il blocco risulterebbe «aperto» e il libro non scriverebbe niente, con un INFO.
-        I soldi CI SONO: il libro si scrive ADESSO, nell'ordine di sempre -- prima che chi chiama
-        scriva un rimborso, il cui storno legge la commissione dal libro -- e il segno lo ritenta
-        il giro orario, che rilegge il pagamento. I passi sono ripetibili: niente doppioni."""
-        rec = self._sys.pagamenti_pendenti.info(rif)
-        if segnato is False and isinstance(rec, dict):
+        riga, e qui tace. M1-b (17/11): i conti leggono il segno IN MEMORIA (con quello
+        dell'archivio, ancora «aperto», il libro non scriverebbe niente), nell'ordine di sempre --
+        prima che chi chiama scriva un rimborso, il cui storno legge la commissione dal libro. Se
+        poi il segno non si scrive lo si grida, e lo ritenta il giro orario."""
+        import time as _t
+        pp = self._sys.pagamenti_pendenti
+        rec, dj, ora = pp.info(rif), None, int(_t.time())
+        if isinstance(rec, dict):
             try:
-                dj = _leggi_corpo(rec, "blocco_non_segnato")
-            except Exception:
-                dj = None   # corpo rotto: anche la scrittura fallisce, e' il caso M1 qui sotto
-            if dj is not None:
-                logger.error("BLOCCO NON SEGNATO | codice: blocco_non_segnato | riferimento: %s | "
-                             "pi: %s | messaggio: Stripe ha incassato i soldi dell'ospite e il "
-                             "libro li registra adesso, ma la prenotazione non si e' potuta "
-                             "segnare come incassata: il giro orario la rilegge e ritenta",
-                             _rif_per_registro(rif), pi)
-                import time as _t
-                dj["blocco_incassato_ts"] = int(_t.time())
+                dj = _leggi_corpo(rec, "blocco_incassato")
+                dj["blocco_incassato_ts"] = ora
                 rec = dict(rec, corpo_json=json.dumps(dj))
-        if self._riasserisci_incasso(rec, rif) is not False or not isinstance(rec, dict):
+            except Exception:
+                dj = None   # corpo rotto: anche il segno non si scrive, e' il caso M1 qui sotto
+        try:
+            registrato = self._riasserisci_incasso(rec, rif)
+        except Exception:
+            # F4: il programma e' vivo e chi chiama rilegge il segno per sapere che i soldi SONO
+            # entrati (l'annullo scrive subito il rimborso, non promette un blocco sciolto)
+            pp.segna_blocco(rif, blocco_incassato_ts=ora)
+            raise
+        if pp.segna_blocco(rif, blocco_incassato_ts=ora) is False and dj is not None:
+            logger.error("BLOCCO NON SEGNATO | codice: blocco_non_segnato | riferimento: %s | "
+                         "pi: %s | messaggio: Stripe ha incassato i soldi dell'ospite e il "
+                         "libro li ha registrati, ma la prenotazione non si e' potuta "
+                         "segnare come incassata: il giro orario la rilegge e ritenta",
+                         _rif_per_registro(rif), pi)
+        if registrato is not False or not isinstance(rec, dict):
             return
         try:
             _leggi_corpo(rec, "incasso_del_blocco")
@@ -13901,8 +13961,7 @@ class RouterHTTP:
         ok = isinstance(esito, dict) and esito.get("ok")
         stato = "succeeded" if ok else self._stato_pi(pi)
         if stato == "succeeded":
-            self._registra_incasso_del_blocco(
-                rif, pi, pp.segna_blocco(rif, blocco_incassato_ts=int(_t.time())))
+            self._registra_incasso_del_blocco(rif, pi)
             self._credito_host_al_pagamento(rif, pp.info(rif))
             # V-b (10/11): il bonifico e' appena diventato 'maturato': solo ora conta per il premio
             self._forse_qualifica_referral((pp.info(rif) or {}).get("host_id"),
@@ -13958,8 +14017,7 @@ class RouterHTTP:
                         "nessun rimborso, nessuna commissione", _rif_per_registro(rif), pi)
             return "annullato"
         if stato == "succeeded":
-            self._registra_incasso_del_blocco(
-                rif, pi, pp.segna_blocco(rif, blocco_incassato_ts=int(_t.time())))
+            self._registra_incasso_del_blocco(rif, pi)
             logger.warning("BLOCCO SULLA CARTA | gia' INCASSATO quando si e' chiesto l'annullo "
                            "| rif %s | pi %s: si restituisce col rimborso di sempre",
                            _rif_per_registro(rif), pi)
