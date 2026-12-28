@@ -189,7 +189,7 @@
     <h2>✖️ <span data-i18n="hc_h">Annulla una prenotazione</span></h2>
     <p class="hint" style="font-size:.9rem" data-i18n="hc_p">Se annulli una prenotazione già pagata, il cliente viene rimborsato al 100% e a te viene addebitata una penale del 15% (come Booking/Airbnb): accettare una prenotazione significa onorarla.</p>
     <div style="display:flex;gap:.5rem;margin-top:.6rem;flex-wrap:wrap">
-      <input id="hc_ref" placeholder="Riferimento prenotazione (es. a5d6...)" style="flex:1;min-width:180px">
+      <input id="hc_ref" placeholder="BVIP-XXXX-XXXX" style="flex:1;min-width:180px">
       <button id="btnHostCanc" style="margin-top:0;background:var(--rosso)" data-i18n="hc_btn">Annulla (paghi penale)</button>
     </div>
     <div id="hc_msg" style="margin-top:.6rem;font-size:.9rem"></div>
@@ -1371,8 +1371,7 @@ document.getElementById('btnHostCanc').onclick = async ()=>{
   if(!confirm(T('hc_conferma'))) return;
   const r = await post('/api/host/cancella', {riferimento:ref});
   if(r.status===200){ m.className='msg ok';
-    const eur=(c)=>'€'+((c||0)/100).toFixed(2);
-    m.textContent='✅ '+T('hc_fatto')+' '+T('hc_rimborso')+' '+eur(r.data.rimborso_cliente_cents)+' · '+T('hc_penale')+' '+eur(r.data.penale_host_cents);
+    m.textContent='✅ '+T('hc_fatto')+' '+T('hc_rimborso')+' '+fmt(r.data.rimborso_cliente_cents, r.data.valuta)+' · '+T('hc_penale')+' '+fmt(r.data.penale_host_cents, r.data.valuta);
   } else { m.className='msg err'; m.textContent='❌ '+(r.data.errore?fraseErrore(r.data.errore):r.status); }
 };
 document.getElementById('btnRange').onclick = async ()=>{

@@ -103,11 +103,17 @@ class _Casa(unittest.TestCase):
         return b["riferimento"], b["voucher_token"]
 
     def paga(self, rif, bloccato=False):
+        pi = self.arriva_il_pagamento(rif, bloccato)
+        self.assertEqual(self.stato(rif), "pagato", "PREMESSA: la prenotazione e' pagata")
+        return pi
+
+    def arriva_il_pagamento(self, rif, bloccato=False, avviso=1):
+        """L'avviso firmato di Stripe, che la prenotazione sia ancora valida o no."""
         cs, pi = "cs_" + rif, "pi_" + re.sub(r"\W", "", rif)
         self.stripe.sessioni[cs] = ("unpaid" if bloccato else "paid", pi)
         self.stripe.pagamenti[pi] = "requires_capture" if bloccato else "succeeded"
         self.stripe.importi[pi] = self.tot
-        corpo = json.dumps({"id": "evt_" + rif, "type": "checkout.session.completed",
+        corpo = json.dumps({"id": "evt_%s_%d" % (rif, avviso), "type": "checkout.session.completed",
                             "data": {"object": {"id": cs, "payment_intent": pi,
                                                 "payment_status": "paid",
                                                 "metadata": {"riferimento": rif}}}})
@@ -116,7 +122,6 @@ class _Casa(unittest.TestCase):
         s, c = self.r.gestisci("POST", "/api/payments/webhook", {}, corpo,
                                {"Stripe-Signature": "t=%s,v1=%s" % (ts, mac)})
         self.assertEqual(s, 200, c)
-        self.assertEqual(self.stato(rif), "pagato", "PREMESSA: la prenotazione e' pagata")
         return pi
 
     def stato(self, rif):
@@ -314,8 +319,26 @@ class TestLeParoleDellAvviso(unittest.TestCase):
         from fase86_email import T, corpo_cancellazione_html
         corpo = corpo_cancellazione_html("Casa", 0, "EUR", lingua="it")
         self.assertIn(T("c_no_rimborso", "it"), corpo)
-        for chiave in ("c_sbloccato", "c_mai_pagato", "c_host"):
+        for chiave in ("c_sbloccato", "c_mai_pagato", "c_host", "v_codice"):
             self.assertNotIn(T(chiave, "it"), corpo)
+
+    def test_LA_LETTERA_DICE_QUALE_IN_OGNI_LINGUA(self):
+        from fase86_email import T, corpo_cancellazione_html
+        for lang in LINGUE:
+            corpo = corpo_cancellazione_html("Casa", 0, "EUR", lingua=lang, codice="BVIP-<1>",
+                                             check_in="2027-01-<10", check_out="2027-01-12")
+            self.assertIn("%s: <strong>BVIP-&lt;1&gt;</strong>" % T("v_codice", lang), corpo)
+            self.assertIn("2027-01-&lt;10 → 2027-01-12", corpo)
+
+    def test_IL_PANNELLO_CHIEDE_IL_CODICE_CHE_MOSTRA(self):
+        """L'host legge «BVIP-…» accanto a ogni prenotazione, e il riquadro voleva un riferimento
+        che non gli mostriamo. E gli importi: nella moneta della prenotazione, non sempre in euro."""
+        with open(os.path.join(QUI, "deploy", "host.html"), encoding="utf-8") as f:
+            pagina = f.read()
+        self.assertRegex(pagina, r'<input id="hc_ref" placeholder="BVIP-')
+        gesto = pagina.split("getElementById('btnHostCanc').onclick")[1].split("\n};")[0]
+        self.assertNotIn("€", gesto)
+        self.assertEqual(gesto.count("r.data.valuta"), 2)
 
 
 class TestNonSiVendeUnLettoCheNonCe(_Casa):

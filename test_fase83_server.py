@@ -21331,6 +21331,258 @@ class TestVoce408InDollari(_t408._Casa):
         avviso = self.lettere(_t408.GESTORE, "vanno restituiti")
         self.assertEqual(len(avviso), 1)
         self.assertIn("%d.%02d USD" % divmod(righe[0]["importo_cents"], 100), avviso[0][1])
+        # e lo sa anche l'ospite, a cui era stato scritto «soldi solo bloccati»
+        self.assertEqual(len(self.lettere("ospite@x.it", "Rimborso: <strong>%d.%02d USD"
+                                          % divmod(righe[0]["importo_cents"], 100))), 1)
+
+
+class TestVoce408LaPorta3(_t408._Casa):
+    """I difetti trovati dall'altra chat sul primo commit della voce 408 (28/12)."""
+
+    # 1. l'indirizzo
+    def test_LA_CITTA_SI_LEGGE_ANCHE_SE_LA_VIA_LE_SOMIGLIA(self):
+        for citta, via, atteso in (
+                ("Pisa", "Via Carlo Pisacane 12", "Via Carlo Pisacane 12, Pisa"),
+                ("Roma", "Via Roma, 5", "Via Roma, 5, Roma"),
+                ("Roma", "Via Appia 9, 00179 Roma", "Via Appia 9, 00179 Roma"),
+                ("Roma", "via appia 9,roma", "via appia 9,roma"),
+                ("", "Via Appia 9", "Via Appia 9"),
+                ("Roma", "", "")):
+            with self.subTest(via=via), mock.patch.object(
+                    self.sis.catalogo, "dettaglio_owner",
+                    return_value={"citta": citta, "indirizzo": via}):
+                self.assertEqual(fase83_server._indirizzo_esatto(self.sis, "casa"), atteso)
+
+    def test_UN_INDIRIZZO_LUNGO_NON_ESCE_DAL_RIQUADRO(self):
+        rif, vt = self.prenota()
+        self.paga(rif)
+        pagina = fase83_server.pagina_voucher_html(self.sis, vt, "it")
+        self.assertRegex(pagina, r"overflow-wrap:anywhere[^>]*>" + re.escape(_t408.VIA))
+
+    # 2. la prenotazione scaduta, e quale prenotazione
+    def test_CHI_NON_HA_MAI_PAGATO_NON_LEGGE_CHE_L_HOST_HA_ANNULLATO(self):
+        rif, _vt = self.prenota()
+        self.assertTrue(self.sis.pagamenti_pendenti.scadi(rif))
+        self.annulla_host(rif)
+        self.posta_ferma()
+        self.assertEqual(self.lettere("ospite@x.it", n=0), [],
+                         "un annullo per una prenotazione gia' scaduta")
+
+    def test_LA_LETTERA_DICE_QUALE_PRENOTAZIONE(self):
+        for chi in (self.annulla_host, self.annulla_ospite):
+            with self.subTest(chi=chi.__name__):
+                rif, vt = self.prenota()
+                self.paga(rif)
+                chi(rif if chi == self.annulla_host else vt)
+                lettera = self.lettere("ospite@x.it", _t408.codice_prenotazione(rif))
+                self.assertEqual(len(lettera), 1, "due prenotazioni nella stessa casa: quale?")
+                self.assertIn("%s → %s" % (self.ci, self.co), lettera[0][1])
+
+    # 3. il blocco che su Stripe risulta gia' incassato
+    def _il_vero(self, rif):
+        """L'ospite legge quanto gli torna, il gestore che c'e' da rimborsare: una volta sola."""
+        self.assertEqual([m["importo_cents"] for m in self.movimenti(rif, "rimborso")], [self.tot])
+        torna = "Rimborso: <strong>%d.%02d EUR" % divmod(self.tot, 100)
+        self.lettere("ospite@x.it", torna)
+        self.posta_ferma()
+        lettere = self.lettere("ospite@x.it", torna)
+        self.assertEqual(len(lettere), 1, "l'ospite non sa che i suoi soldi, presi, gli tornano")
+        self.assertNotIn("solo bloccato", lettere[0][1])
+        self.assertEqual(len(self.lettere(_t408.GESTORE, "vanno restituiti")), 1)
+
+    def test_BLOCCO_GIA_INCASSATO_SU_STRIPE_L_OSPITE_LEGGE_IL_VERO(self):
+        rif, _vt = self.prenota()
+        self.stripe.pagamenti[self.paga(rif, bloccato=True)] = "succeeded"
+        c = self.annulla_host(rif)
+        self._il_vero(rif)
+        self.assertEqual(self.lettere("ospite@x.it", "solo bloccato", n=0), [])
+        self.assertEqual(c["penale_host_cents"], 0, "da noi risultava solo bloccata")
+        self.assertIn("rimborsato al 100%", c["nota"])
+        self.assertIn("nessuna penale", c["nota"])
+
+    def test_BLOCCO_INCASSATO_DOPO_L_OSPITE_LEGGE_IL_VERO(self):
+        """L'annullo non riesce, la lettera dice «solo bloccati»; poi risultano incassati."""
+        for chi in (self.annulla_host, self.annulla_ospite):
+            with self.subTest(chi=chi.__name__):
+                rif, vt = self.prenota()
+                pi = self.paga(rif, bloccato=True)
+                self.stripe.esito_annullo = {"ok": False, "id": "", "motivo": "URLError: rete"}
+                self.stripe.pagamenti.pop(pi)
+                chi(rif if chi == self.annulla_host else vt)
+                self.assertEqual(len(self.lettere("ospite@x.it", "solo bloccato")), 1)
+                self.stripe.esito_annullo = None
+                self.stripe.pagamenti[pi] = "succeeded"
+                for _giro in range(2):
+                    self.r._incassa_blocchi(ora_ts=int(time.time()) + 3600)
+                    _t408.sweep_hold_una_passata(self.sis, self.r)
+                self._il_vero(rif)
+                self.assertEqual(bool(self.lettere("ospite@x.it", "host ha annullato", n=0)),
+                                 chi == self.annulla_host, "chi ha annullato")
+
+    def test_STRIPE_CHE_ESPLODE_NON_FERMA_L_ANNULLO(self):
+        rif, _vt = self.prenota()
+        pi = self.paga(rif, bloccato=True)
+        with mock.patch.object(self.r, "_annulla_blocco", side_effect=RuntimeError("giu'")), \
+                self.assertLogs("core_auto.server", level="ERROR") as reg:
+            self.annulla_host(rif)
+        grida = [r for r in reg.records if "blocco_non_chiuso" in r.getMessage()]
+        self.assertEqual(len(grida), 1, reg.output)
+        self.assertIs(grida[0].exc_info[0], RuntimeError)
+        self.assertEqual(len(self.lettere("ospite@x.it", "solo bloccato")), 1)
+        self.assertEqual(self.movimenti(rif, "rimborso"), [], "soldi non ancora entrati")
+        self.assertTrue(self.sis.inventario.disponibile("casa", self.ci, self.co))
+        self.r._incassa_blocchi(ora_ts=int(time.time()) + 3600)
+        self.assertEqual(self.stripe.pagamenti[pi], "canceled", "il giro dopo libera la carta")
+
+    def test_IL_PROGRAMMA_CADE_DOPO_LA_DECISIONE_L_OSPITE_LO_SA_LO_STESSO(self):
+        rif, _vt = self.prenota()
+        self.paga(rif)
+        self.sis.pagamenti_pendenti.marca_cancellata_host(rif, 1234, da_stato="pagato")
+        for _giro in range(2):
+            _t408.sweep_hold_una_passata(self.sis, self.r)
+        self._il_vero(rif)
+        self.assertEqual(len(self.lettere("ospite@x.it", "host ha annullato")), 1)
+
+    # 4. la casa «su richiesta»
+    def _richiesta(self, lang):
+        s, c = self.g("POST", "/api/host/pubblica",
+                      {"slug": "ric", "titolo": "Casa Verde", "citta": "Roma", "paese": "IT",
+                       "cin": "IT012034B4ABC1DEFG", "prezzo_notte_cents": 10000, "capacita": 4,
+                       "modalita_prenotazione": "su_richiesta"}, self.tk)
+        self.assertIn(s, (200, 201), c)
+        self.g("POST", "/api/host/disponibilita_range",
+               {"alloggio_id": "ric", "da": self.ci, "a": self.co, "unita_totali": 9,
+                "prezzo_netto_cents": 10000}, self.tk)
+        s, q = self.g("POST", "/api/concierge/quote", {"alloggio_id": "ric", "check_in": self.ci,
+                                                       "check_out": self.co, "party": 2})
+        self.assertEqual(s, 200, q)
+        s, b = self.g("POST", "/api/concierge/book",
+                      {"quote_token": q["quote_token"], "email": "ospite@x.it", "lang": lang})
+        self.assertEqual((s, b.get("stato")), (201, "in_attesa_host"), b)
+        self.posta = self.sis.email_provider = _t408.Finta()
+        return b["riferimento"]
+
+    def test_RICHIESTA_ANNULLATA_LA_LETTERA_E_NELLA_SUA_LINGUA(self):
+        from fase86_email import T
+        for lang in ("it", "de"):
+            with self.subTest(lang=lang):
+                self.annulla_host(self._richiesta(lang))
+                lettera = self.lettere("ospite@x.it", T("c_mai_pagato", lang))
+                self.assertEqual(len(lettera), 1, self.posta.inviate)
+                self.assertIn("Casa Verde", lettera[0][1], "al posto del nome c'e' un codice")
+
+    def test_RICHIESTA_APPROVATA_TUTTO_NELLA_SUA_LINGUA(self):
+        from fase86_email import oggetto
+        chiesti = []
+
+        def crea_link(dati):
+            chiesti.append(dati.get("totale_cents"))
+            return "https://pay/approvata"
+
+        self.stripe.crea_link = crea_link
+        for lang in ("it", "de"):
+            with self.subTest(lang=lang):
+                rif = self._richiesta(lang)
+                salvato = json.loads(self.sis.pagamenti_pendenti.info(rif)["corpo_json"])
+                self.assertNotIn("stripe_cs", salvato)
+                chiesti.clear()
+                s, c = self.g("POST", "/api/host/richieste/approva", {"riferimento": rif}, self.tk)
+                self.assertEqual(s, 200, c)
+                self.assertEqual(chiesti, [20000], "la richiesta salvata ha perso il prezzo")
+                vt = c["prenotazione"]["voucher_token"]
+                self.assertEqual(self.r._lang_da_voucher(vt), lang)
+                self.assertEqual([o for o, _h in self.lettere("ospite@x.it", "https://pay/")],
+                                 [oggetto("v_ogg_pay", lang)])
+
+    # 5. il codice che l'host legge nel pannello
+    def _gemella(self, rif, nuovo, email):
+        pp = self.sis.pagamenti_pendenti
+        self.assertTrue(pp.registra(nuovo, alloggio_id="casa", check_in=self.ci, check_out=self.co,
+                                    idem_key="k" + nuovo, host_id=pp.info(rif)["host_id"],
+                                    email=email, scadenza_ts=int(time.time()) + 900))
+
+    def test_DUE_SUE_COL_CODICE_UGUALE_NESSUNA_A_CASO(self):
+        rif, _vt = self.prenota()
+        self._gemella(rif, rif[:8] + "0" * 16, "altro@x.it")
+        s, c = self.g("POST", "/api/host/cancella",
+                      {"riferimento": _t408.codice_prenotazione(rif)}, self.tk)
+        self.assertEqual((s, c.get("errore")), (404, "prenotazione_non_trovata"))
+        self.assertEqual([self.stato(r) for r in (rif, rif[:8] + "0" * 16)], ["in_attesa"] * 2)
+
+    def test_L_HOST_ANNULLA_COL_CODICE_CHE_LEGGE(self):
+        for scrivi in (str, str.lower):
+            with self.subTest(scrivi=scrivi):
+                rif, _vt = self.prenota()
+                # la ricerca guarda anche le email: questa contiene le stesse otto cifre
+                self._gemella(rif, scrivi("F" * 24), rif[:8] + "@x.it")
+                codice = scrivi(_t408.codice_prenotazione(rif))
+                s, c = self.g("POST", "/api/host/cancella", {"riferimento": codice}, self.tk)
+                self.assertEqual((s, c.get("stato"), c.get("riferimento")),
+                                 (200, "cancellata_host", rif), c)
+                self.assertEqual(self.stato(rif), "cancellata_host")
+
+    def test_IL_CODICE_DI_UN_ALTRO_HOST_NON_ESISTE(self):
+        rif, _vt = self.prenota()
+        codice = _t408.codice_prenotazione(rif)
+        prima = self.stato(rif)
+        for chiave, corpo in (({"X-Host-Key": "hk"}, {"host_id": "un-altro"}),
+                              ({"X-Host-Key": "hk"}, {}),
+                              (self.tk, {"riferimento": "BVIP-0000-0000"})):
+            with self.subTest(corpo=corpo):
+                s, c = self.g("POST", "/api/host/cancella", dict({"riferimento": codice}, **corpo),
+                              chiave)
+                self.assertEqual((s, c.get("errore")), (404, "prenotazione_non_trovata"))
+        self.assertEqual(self.stato(rif), prima)
+
+
+class TestVoce408SoldiArrivatiTardi(_t408._Casa):
+    """7. Soldi arrivati su una prenotazione che non vale piu': il gestore li rende a mano, quindi
+    lo deve sapere, una volta, con l'importo e la moneta giusti."""
+
+    def _il_gestore_lo_sa_una_volta(self, rif, importo):
+        avviso = self.lettere(_t408.GESTORE, "vanno restituiti")
+        self.posta_ferma()
+        self.assertEqual(len(self.lettere(_t408.GESTORE, "vanno restituiti")), 1,
+                         "SOLDI DA RENDERE E NESSUNO LO SA")
+        self.assertIn("%d.%02d %s" % (divmod(importo, 100) + (self.VALUTA,)), avviso[0][1])
+        self.assertIn("non e' piu' valida", avviso[0][1], "non sempre e' stata annullata")
+        self.assertIn(_t408.codice_prenotazione(rif), avviso[0][1])
+        self.assertEqual([(m["importo_cents"], m["valuta"])
+                          for m in self.movimenti(rif, "rimborso")], [(importo, self.VALUTA)])
+
+    def test_PAGA_DOPO_CHE_L_HOST_HA_ANNULLATO(self):
+        rif, _vt = self.prenota()
+        self.annulla_host(rif)
+        for avviso in (1, 2):
+            self.arriva_il_pagamento(rif, avviso=avviso)
+        self._il_gestore_lo_sa_una_volta(rif, self.tot)
+
+    def test_PAGA_TARDI_E_LA_STANZA_E_DI_UN_ALTRO(self):
+        rif, _vt = self.prenota()
+        self.assertTrue(self.sis.pagamenti_pendenti.scadi(rif))
+        _t408.sweep_hold_una_passata(self.sis, self.r)
+        altro, _vt = self.prenota()
+        self.assertNotEqual(rif, altro)
+        self.paga(altro)
+        for avviso in (1, 2):
+            self.arriva_il_pagamento(rif, avviso=avviso)
+        self._il_gestore_lo_sa_una_volta(rif, self.tot)
+        self.assertEqual(self.stato(altro), "pagato")
+
+    def test_L_ANTICIPO_ARRIVA_TARDI_E_LA_STANZA_E_DI_UN_ALTRO(self):
+        rif, _vt = self.prenota()
+        rec = self.sis.pagamenti_pendenti.info(rif)
+        rec["corpo_json"] = json.dumps(dict(json.loads(rec["corpo_json"]),
+                                            modo_pagamento="in_struttura",
+                                            anticipo_online_cents=2744))
+        with mock.patch.object(self.r, "_riblocca_tardivo", return_value=None):
+            for _avviso in (1, 2):
+                self.r._conferma_struttura(rec, rif, "scaduto")
+        self._il_gestore_lo_sa_una_volta(rif, 2744)
+
+
+class TestVoce408SoldiArrivatiTardiInDollari(TestVoce408SoldiArrivatiTardi):
+    VALUTA = "USD"
 
 
 if __name__ == "__main__":

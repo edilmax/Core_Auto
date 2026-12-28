@@ -926,12 +926,14 @@ def corpo_pagamento_confermato_html(titolo: str, voucher_url: str, importo_cents
 def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,
                              credito_cents: int = 0, lingua: Any = "en",
                              penale_testo: str = "", sbloccato: bool = False,
-                             dall_host: bool = False) -> str:
+                             dall_host: bool = False, codice: str = "", check_in: str = "",
+                             check_out: str = "") -> str:
     """Email di conferma CANCELLAZIONE con l'importo del rimborso nero su bianco.
     LOCALIZZATA. `penale_testo` (paga in struttura): la frase della penale addebitata, gia' nella
     lingua dell'ospite, la stessa che legge nella pagina del voucher. `sbloccato`: i soldi erano
     solo bloccati sulla carta, nessun accredito da aspettare. `dall_host` (voce 408): ha annullato
-    l'host; senza rimborso vuol dire che non era stato pagato niente, non la politica."""
+    l'host; senza rimborso vuol dire che non era stato pagato niente, non la politica. `codice` e
+    le date: QUALE prenotazione, per chi ne ha due nella stessa casa."""
     e = _html.escape
     lg = _lingua(lingua)
     if sbloccato:
@@ -949,9 +951,11 @@ def corpo_cancellazione_html(titolo: str, rimborso_cents: int, valuta: str,
     credito = ("<p>%s</p>" % (T("c_credito", lg) % e(_soldi(credito_cents, valuta)))
                ) if credito_cents > 0 else ""
     penale = "<p><strong>%s</strong></p>" % e(penale_testo) if penale_testo else ""
+    quale = ("<p>%s: <strong>%s</strong><br>%s → %s</p>"
+             % (e(T("v_codice", lg)), e(codice), e(check_in), e(check_out))) if codice else ""
     return _wrap("#0f4c3a", T("c_titolo", lg),
                  "<p>%s</p>" % (T("c_host" if dall_host else "c_liberata", lg) % e(titolo)),
-                 riga, penale, credito,
+                 quale, riga, penale, credito,
                  _nota(T("c_arrivederci", lg)))
 
 
