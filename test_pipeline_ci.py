@@ -17047,9 +17047,34 @@ class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     OTA (Blocco 4), riscritta il 23/12/2026: niente risparmi inventati, niente aggiunte al prezzo
     dell'host, controllo a campione nel pannello admin.
 
-    Il controllo a campione non c'e' ancora: questa guardia pretende che la casella NON possa
-    diventare verde finche' la relazione P5 manca, e che con tutto sano lo diventi.
+    La casella NON puo' diventare verde se la relazione P5 (il controllo a campione) manca, e ogni
+    pezzo rotto del controllo a campione deve far diventare rossa P5 nominando il passo caduto.
     """
+
+    PASSI_ROTTI = {
+        "mai-guardata-a-posto": "mai controllata",
+        "vale-per-sempre": "un controllo vecchio",
+        "prezzo-inventato": "quello del preventivo dell'ospite",
+        "confronto-qualunque": "a condizioni diverse",
+        "nessun-avviso": "riceve l'email",
+        "un-altro-sito-copre": "un altro sito a posto",
+        "punisce-l-host": "resta in vetrina",
+        "chiunque-lo-legge": "solo chi e' amministratore",
+        "muore-col-riavvio": "dopo un riavvio",
+    }
+
+    def test_IL_CONTROLLO_A_CAMPIONE_GIRA_E_OGNI_PEZZO_ROTTO_SI_VEDE(self):
+        self.assertEqual(set(self.PASSI_ROTTI), set(self._esame().GUASTI_P5))
+        uscite = self._esame_sano_e_guasto("esame_parita.py", self.PASSI_ROTTI)
+        testo, codice = uscite.pop("")
+        self.assertEqual(codice, 0, testo[-3000:])
+        self.assertRegex(testo, r"OK    P5 [^\n]*\(12 casi\)")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                motivo = testo.rsplit("perche': ", 1)[-1].splitlines()[0]
+                self.assertTrue(motivo.startswith("P5 "), motivo)
+                self.assertIn(self.PASSI_ROTTI[guasto], motivo)
 
     def _esame(self):
         return self._carica("esame_parita.py", "_esame_parita_sotto_guardia")
@@ -17085,19 +17110,24 @@ class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
 
     def test_I_FATTI_SI_LEGGONO_DAI_FILE_E_UN_FILE_CHE_MANCA_NON_E_UN_SI(self):
         esame = self._esame()
-        self.assertEqual([ok for _n, ok, _d in esame.misurabilita(self.RADICE)], [True, True],
+        self.assertEqual([ok for _n, ok, _d in esame.misurabilita(self.RADICE)], [True, True, True],
                          esame.misurabilita(self.RADICE))
         with tempfile.TemporaryDirectory() as vuota:
-            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(vuota)], [False, False])
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(vuota)], [False, False, False])
         with tempfile.TemporaryDirectory() as finta:
             os.mkdir(os.path.join(finta, "deploy"))
             for nome, testo in (("fase83_server.py", "from fase125_confronto_guest import confronta_guest"),
-                                (os.path.join("deploy", "index.html"), "<html>"),
+                                (os.path.join("deploy", "index.html"),
+                                 "b1:'Da noi costa il 15% meno che su Booking.'"),
                                 (os.path.join("deploy", "commissioni.html"), "l'ospite paga €105–117"),
                                 ("fase163_accettazioni.py", "L'Host garantisce la parità dei prezzi")):
                 with open(os.path.join(finta, nome), "w", encoding="utf-8") as h:
                     h.write(testo)
-            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(finta)], [False, False])
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(finta)], [False, False, False])
+            # un commento non e' una frase che l'ospite legge, e «booking» in inglese e' una parola comune
+            with open(os.path.join(finta, "deploy", "index.html"), "w", encoding="utf-8") as h:
+                h.write("// barrette stile Booking e Airbnb\nb1:'Find your booking: booking code'")
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(finta)], [False, True, False])
 
     def test_LE_RELAZIONI_DICONO_ROSSO_SOLO_DOVE_C_E_IL_GUASTO(self):
         esame = self._esame()
@@ -17118,10 +17148,22 @@ class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         scritture = []
         try:
             esame.scheda.registra = lambda *a, **k: scritture.append((a, k))
-            self.assertEqual(esame.main(["--con-guasto", "--scrivi"]), 2)
+            for guasto in (["--con-guasto"], ["--guasto", "nessun-avviso"], ["--guasto", "mai-visto"],
+                           ["--guasto"]):
+                self.assertEqual(esame.main(guasto + ["--scrivi"]), 2, guasto)
             self.assertEqual(scritture, [])
         finally:
             esame.scheda.registra = vera_registra
+
+    def test_SENZA_PREMESSA_P5_NON_E_VERDE(self):
+        from unittest import mock
+        esame = self._esame()
+        import esame_contatti
+        with mock.patch.object(esame, "_giro_a_campione",
+                               side_effect=esame_contatti.PremessaMancante("nessuna casa")):
+            relazione = esame.controllo_a_campione()
+        self.assertEqual(relazione[1:], (0, ["PREMESSA MANCANTE: nessuna casa"]))
+        self.assertFalse(esame.giudica(self.SANE[:3] + [relazione], self.SI)[0])
 
 
 class TestLEsameDelleCifrePubblicheNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
@@ -18083,6 +18125,7 @@ class TestLEsameDelleCateneAdminNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "CATENA_12": ("muta", "onesta"),  # il rapporto conta usciti anche i messaggi mai partiti
         "CATENA_13": ("obblighi",),       # si cancella un host con un ospite pagato in arrivo
         "CATENA_14": ("vede", "ferma"),   # elenco vuoto col guasto dentro · «accolta» che non sospende
+        "CATENA_15": ("vede", "scrive"),  # ogni casa risulta a posto, qualunque prezzo si scriva
     }
 
     def test_COL_GUASTO_DENTRO_NON_SCRIVE_MAI(self):
@@ -19611,6 +19654,8 @@ class TestOgniCancellazioneDichiaraSeAzzeraIByte(unittest.TestCase):
         "fase86_email.py": (True, "la coda delle email fallite: indirizzo, oggetto e testo "
                                   "dell'email (voucher, PIN di check-in, link)"),
         "fase205_segnalazioni.py": (True, "nome, email e racconto di chi segnala un annuncio"),
+        "fase190_rate_parity.py": (True, "la casa dell'host che si cancella e i prezzi che "
+                                         "faceva altrove; la tabella ha posto per un'email"),
     }
 
     def _censimento(self):

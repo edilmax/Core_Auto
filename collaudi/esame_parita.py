@@ -7,6 +7,7 @@ aggiunta al prezzo dell'host, e un controllo a campione che si accorge di chi da
     python collaudi/esame_parita.py --casi N        casi generati per relazione (di serie 300)
     python collaudi/esame_parita.py --con-guasto    aggiunge un centesimo al prezzo dell'host: deve
                                                     gridare, e NON scrive mai
+    python collaudi/esame_parita.py --guasto NOME   rompe un pezzo del controllo a campione, idem
     python collaudi/esame_parita.py --autoprova     si vede gridare e tacere su moduli finti (D18 punto 2)
 
 ⛔ IL TESTO DELLA CASELLA NON SI RICOPIA: si legge da `collaudi/piano.py` (Blocco 4) cercando la
@@ -26,20 +27,27 @@ COSA MISURA (con Hypothesis; denominatore = casi):
   P3  il gestore fase190 (in memoria): una segnalazione con OTA piu' basso oltre tolleranza nasce
       «aperto», una infondata nasce «respinto»; l'annuncio con una violazione verificata perde il badge
       e la penalita' scatta, chi non ne ha prende il bonus; il punteggio non scende mai sotto 0;
-  P4  due fatti letti dai file: il sito non calcola ne' mostra un prezzo OTA stimato, e il contratto
-      dell'host non impone la parita' (sarebbe nulla: L. 124/2017 art. 1 c. 166);
-  P5  il controllo a campione del pannello admin (sceglie annunci e date, confronta col prezzo che una
-      persona ha visto, avvisa, e un annuncio mai controllato non risulta a posto). ⛔ NON C'E' ANCORA:
-      finche' nessuno scrive la relazione P5 la casella resta ROSSA col motivo «NON ESEGUITA».
+  P4  tre fatti letti dai file: il sito non calcola ne' mostra un prezzo OTA stimato, la pagina
+      dell'ospite non nomina gli altri siti (quindi non puo' dire di costare meno di loro), e il
+      contratto dell'host non impone la parita' (sarebbe nulla: L. 124/2017 art. 1 c. 166);
+  P5  il controllo a campione del pannello admin, sul server VERO acceso su questo computer: sceglie
+      annunci e date, mostra il prezzo che pagherebbe l'ospite, confronta col prezzo che una persona ha
+      visto, avvisa il fondatore, e un annuncio mai controllato (o controllato troppo tempo fa) non
+      risulta a posto. `--guasto NOME` rompe un pezzo in memoria (`GUASTI_P5`): deve diventare rossa P5.
 
-⛔ D18: precondizioni; --autoprova su moduli finti (sani e storti); NON_GUARDA; --con-guasto non scrive;
-   guardia `TestLEsameDellaParitaNonPuoBARARE` in test_pipeline_ci.py.
+⛔ D18: precondizioni; --autoprova su moduli finti (sani e storti); NON_GUARDA; --con-guasto e --guasto
+   non scrivono; guardia `TestLEsameDellaParitaNonPuoBARARE` in test_pipeline_ci.py.
 """
 import io
+import json
+import logging
 import os
 import re
+import shutil
 import sqlite3
 import sys
+import tempfile
+import time
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 RADICE = os.path.dirname(QUI)
@@ -62,17 +70,31 @@ CASI_DI_SERIE = 300
 FILE_DEL_SITO = ("fase83_server.py", "deploy/index.html", "deploy/commissioni.html")
 FILE_CONTRATTO = ("fase163_accettazioni.py",)
 RELAZIONI_RICHIESTE = ("P1", "P2", "P3", "P5")
+GUASTI_P5 = {
+    "mai-guardata-a-posto": "una casa che nessuno ha mai controllato risulta a posto",
+    "vale-per-sempre": "un controllo vecchio non scade piu'",
+    "prezzo-inventato": "il prezzo mostrato per il confronto non e' quello che paga l'ospite",
+    "confronto-qualunque": "si salva anche un prezzo visto a condizioni diverse",
+    "nessun-avviso": "da noi costa di piu' e nessuno lo sa",
+    "un-altro-sito-copre": "un sito a posto fa sparire quello dove la casa costa meno",
+    "punisce-l-host": "chi da noi costa di piu' viene tolto dalla vetrina",
+    "chiunque-lo-legge": "il controllo lo apre anche chi non e' amministratore",
+    "muore-col-riavvio": "i controlli fatti spariscono quando il server si riavvia",
+}
 
 NON_GUARDA = (
+    "il pulsante del pannello: il controllo a campione si prova chiamando le stesse porte, il giro coi "
+    "pulsanti lo fa `esame_catene_admin.py` (catena 15)",
+    "se la persona ha letto bene il prezzo sull'altro sito: quel numero lo scrive lei",
     "il prezzo VERO sulle OTA: nessun modulo lo legge, quindi questo esame non dice se da noi costa meno; "
     "a parita' di prezzo dell'host, per l'ospite costa UGUALE",
-    "«paga in struttura»: li' l'ospite paga anche la quota di servizio a notte, mostrata nel preventivo "
-    "(la guardano le prove di fase188 e la schermata di riferimento)",
+    "«paga in struttura»: l'ospite spende la stessa cifra, il servizio e' a carico dell'host (lo guardano "
+    "le prove di fase188 e `TestLaCasaDiUnPrivato` di fase190)",
     "la tassa di soggiorno: in P1 vale zero, i suoi conti li fa `esame_prezzi.py`",
     "il ranking: `punteggio_visibilita` e' un segnale puro che nessun motore di ricerca legge oggi, e "
     "penalizzare chi non fa la parita' sarebbe un obbligo indiretto (Reg. UE 2022/720 art. 5)",
-    "le frasi pubbliche scritte con altre parole («conviene», «meno caro»): qui si cercano i nomi del "
-    "vecchio confronto; i testi li guardano test_fase83_server e audit_millimetrico",
+    "le frasi che non nominano nessun sito («conviene», «meno caro») e le pagine per l'host, che parlano "
+    "delle commissioni altrui: i testi li guardano test_fase83_server e audit_millimetrico",
 )
 
 
@@ -161,9 +183,151 @@ def relazioni(quota, e_violazione, punteggio, crea_gestore, *, casi=CASI_DI_SERI
     return esiti
 
 
+def _applica(guasto):
+    """Rompe UN pezzo del controllo a campione in memoria; torna la funzione che lo rimette com'era."""
+    import fase190_rate_parity as modulo
+    from fase83_server import RouterHTTP as router
+    gestore = modulo.GestoreRateParity
+    if guasto == "mai-guardata-a-posto":
+        dove, nome, vero = gestore, "esito", gestore.esito
+
+        def rotto(s, *a):
+            e = vero(s, *a)
+            return dict(e, esito="a_posto") if e["esito"] == "da_controllare" else e
+    elif guasto == "vale-per-sempre":
+        dove, nome, rotto = modulo, "GIORNI_VALIDITA", 10 ** 6
+    elif guasto == "prezzo-inventato":
+        dove, nome, vero = router, "_casa_da_confrontare", router._casa_da_confrontare
+
+        def rotto(s, *a):
+            c = vero(s, *a)
+            return c and dict(c, nostro_prezzo_cents=c["nostro_prezzo_cents"] - 1)
+    elif guasto == "confronto-qualunque":
+        dove, nome, vero = router, "_admin_parita_scrivi", router._admin_parita_scrivi
+
+        def rotto(s, body, headers):
+            return vero(s, json.dumps(dict(json.loads(body), alla_pari=True)), headers)
+    elif guasto == "nessun-avviso":
+        dove, nome, rotto = router, "_parita_avvisa", lambda *_a: True
+    elif guasto == "un-altro-sito-copre":
+        dove, nome, vero = gestore, "controlli", gestore.controlli
+
+        def rotto(s):
+            return {casa: visti[-1:] for casa, visti in vero(s).items()}
+    elif guasto == "punisce-l-host":
+        dove, nome, vero = router, "_parita_avvisa", router._parita_avvisa
+
+        def rotto(s, casa, *a):
+            s._sys.catalogo.imposta_stato(casa["slug"], "sospeso")
+            return vero(s, casa, *a)
+    elif guasto == "chiunque-lo-legge":
+        dove, nome, vero = router, "_admin_parita", router._admin_parita
+
+        def rotto(s, _headers):
+            return vero(s, {"X-Admin-Key": "ak"})
+    elif guasto == "muore-col-riavvio":
+        dove, nome, vero = modulo, "crea_gestore_rate_parity", modulo.crea_gestore_rate_parity
+
+        def rotto(percorso, **k):
+            return vero(percorso + "-%d" % time.monotonic_ns(), **k)
+    else:
+        return lambda: None
+    originale = getattr(dove, nome)
+    setattr(dove, nome, rotto)
+    return lambda: setattr(dove, nome, originale)
+
+
+def _giro_a_campione(cartella):
+    """[(che cosa si pretende, vero o falso)]: una casa vera, dal primo sguardo al riavvio."""
+    import esame_contatti as banco
+    admin, porta, passi = {"X-Admin-Key": "ak"}, "/api/admin/parita", []
+    sistema = banco._sistema(cartella)
+    posta = sistema.email_provider = banco.Posta()
+    sito = banco.Sito(sistema)
+    banco._pubblica(sito)
+
+    def guarda(dal=None):
+        stato, o = (dal or sito).json(porta, None, admin)
+        banco._pretendi(stato == 200, "il controllo a campione non si apre: %s %s" % (stato, o))
+        return o
+
+    def scrivi(ota, prezzo, **altro):
+        return sito.json(porta, {
+            "slug": casa["slug"], "ota": ota, "ota_prezzo_cents": prezzo, "alla_pari": True,
+            "check_in": casa["check_in"], "check_out": casa["check_out"], "ospiti": casa["ospiti"],
+            "valuta": casa["valuta"], **altro}, admin)
+
+    o = guarda()
+    passi.append(("una casa mai controllata non risulta a posto",
+                  (o["conta"]["da_controllare"], o["conta"]["a_posto"]) == (1, 0)))
+    banco._pretendi([c["slug"] for c in o["campione"]] in ([], [banco.SLUG]), "campione strano")
+    passi.append(("il campione propone la casa, le notti e dove guardare", bool(o["campione"])
+                  and o["campione"][0]["check_in"] in o["campione"][0]["link"]["booking"]))
+    if not o["campione"]:
+        return passi
+    casa = o["campione"][0]
+    _s, q = sito.json("/api/concierge/quote", {
+        "alloggio_id": casa["slug"], "check_in": casa["check_in"], "check_out": casa["check_out"],
+        "party": casa["ospiti"]})
+    nostro = q.get("totale_cents")
+    banco._pretendi(nostro, "niente preventivo: %s" % q)
+    passi.append(("il nostro prezzo e' quello del preventivo dell'ospite",
+                  casa["nostro_prezzo_cents"] == nostro))
+    vetrina = sito.json("/api/catalogo")
+    banco._pretendi(vetrina[1].get("totale"), "la vetrina e' vuota: %s" % (vetrina,))
+    passi.append(("solo chi e' amministratore lo apre e ci scrive",
+                  [sito.json(porta, corpo, {"X-Admin-Key": "sbagliata"})[0]
+                   for corpo in (None, {"slug": casa["slug"]})] == [401, 401]))
+    passi.append(("un prezzo visto a condizioni diverse non si salva",
+                  scrivi("airbnb", nostro - 3000, alla_pari=False)[0] == 422
+                  and not sistema.parita.segnalazioni()))
+    s, e = scrivi("airbnb", nostro - 3000)
+    passi.append(("da noi costa di piu': lo dice, con la differenza",
+                  (s, e.get("esito"), e.get("differenza_cents")) == (201, "costa_di_piu", 3000)))
+    passi.append(("il fondatore riceve l'email con la casa e il sito",
+                  posta.arrivata(banco.NOI, casa["slug"], "airbnb")))
+    s, e = scrivi("booking", nostro)
+    passi.append(("un altro sito a posto non copre quello dove costa meno",
+                  (s, e.get("esito")) == (201, "costa_di_piu")
+                  and [c["slug"] for c in guarda()["da_chiamare"]] == [casa["slug"]]))
+    passi.append(("chi costa di piu' da noi resta in vetrina com'era", sito.json("/api/catalogo") == vetrina))
+    riacceso = banco.Sito(banco._sistema(cartella))
+    passi.append(("dopo un riavvio la casa e' ancora fra quelle da chiamare",
+                  [c["slug"] for c in guarda(riacceso)["da_chiamare"]] == [casa["slug"]]))
+    s, e = scrivi("airbnb", nostro)
+    passi.append(("riguardato quel sito, la casa torna a posto", (s, e.get("esito")) == (201, "a_posto")))
+    sistema.parita._ora = lambda: time.time() + 400 * 86400
+    passi.append(("un controllo vecchio non vale piu'", guarda()["conta"]["da_controllare"] == 1))
+    return passi
+
+
+def controllo_a_campione(guasto=""):
+    """P5 come le altre relazioni: (nome, casi, contro_esempi). Senza banco: zero casi, mai verde."""
+    from unittest import mock
+    import fase182_riconciliazione
+    from esame_contatti import PremessaMancante, _stripe_finto
+    from fase85_pagamenti_stripe import ProviderStripe
+    nome = "P5 il controllo a campione del pannello, sul server vero"
+    cartella, rimetti = tempfile.mkdtemp(prefix="esame_parita_"), _applica(guasto)
+    logging.disable(logging.CRITICAL)
+    try:                     # niente esce dal computer: ne' Stripe, ne' chi mette le marche temporali
+        with mock.patch.object(ProviderStripe, "_fetch_reale", staticmethod(_stripe_finto)), \
+                mock.patch.object(fase182_riconciliazione, "_fetch_reale",
+                                  lambda *_a: {"data": [], "has_more": False}), \
+                mock.patch.dict(os.environ, {"MARCA_TEMPORALE": "0"}):
+            passi = _giro_a_campione(cartella)
+    except PremessaMancante as e:
+        return nome, 0, ["PREMESSA MANCANTE: %s" % e]
+    finally:
+        rimetti()
+        logging.disable(logging.NOTSET)
+        shutil.rmtree(cartella, ignore_errors=True)
+    return nome, len(passi), [cosa for cosa, vero in passi if not vero]
+
+
 def misurabilita(radice=RADICE):
-    """P4: i due fatti letti dai file. Un file che non si legge vale NO: zero trovati in un file mai
-    aperto non e' «non c'e'» (sbaglio S1)."""
+    """P4: i tre fatti letti dai file, saltando i commenti. Un file che non si legge vale NO: zero
+    trovati in un file mai aperto non e' «non c'e'» (sbaglio S1)."""
     def fatto(nome, files, pattern):
         trovati = 0
         for f in files:
@@ -174,12 +338,15 @@ def misurabilita(radice=RADICE):
                 return nome, False, "non letto: %s (%s)" % (f, type(e).__name__)
             if not testo.strip():
                 return nome, False, "vuoto: %s" % f
-            trovati += len(re.findall(pattern, testo, flags=re.IGNORECASE))
+            trovati += len(re.findall(pattern, re.sub(r"(?m)^\s*//.*$", "", testo)))
         return nome, trovati == 0, "%d occorrenze in %s" % (trovati, ", ".join(files))
     return [fatto("il sito non calcola ne' mostra un prezzo OTA stimato", FILE_DEL_SITO,
-                  r"confronta_guest|confronto_ota|ota_pre\b|€\s?1\d\d\s?[–〜~-]\s?1\d\d"),
+                  r"(?i)confronta_guest|confronto_ota|ota_pre\b|€\s?1\d\d\s?[–〜~-]\s?1\d\d"),
+            # nessun nome, nessun confronto: vale per qualunque giro di parole, in ogni lingua
+            fatto("la pagina dell'ospite non nomina gli altri siti", FILE_DEL_SITO[1:2],
+                  r"\bBooking\b|(?i:booking\.com|airbnb|vrbo|expedia|agoda)|\bOTAs?\b"),
             fatto("il contratto dell'host non impone la parita' (sarebbe nulla)", FILE_CONTRATTO,
-                  r"parit[aà]\b")]
+                  r"(?i)parit[aà]\b")]
 
 
 def giudica(esiti, misure):
@@ -192,8 +359,7 @@ def giudica(esiti, misure):
                       ("; ".join(contro)[:300]) if contro else ("" if n > 0 else "ZERO casi")))
     for r in RELAZIONI_RICHIESTE:
         if r not in [nome.split(" ")[0] for nome, _n, _c in esiti]:
-            passi.append((r + " NON ESEGUITA", False, "il controllo a campione nel pannello admin non c'e' ancora"
-                          if r == "P5" else "la relazione manca dall'esame"))
+            passi.append((r + " NON ESEGUITA", False, "la relazione manca dall'esame"))
     if not misure:
         passi.append(("P4 NON ESEGUITA", False, "nessun fatto letto"))
     for nome, ok, dett in misure:
@@ -314,7 +480,7 @@ def autoprova():
     si = [("a", True, ""), ("b", True, "")]
     pannello = [("P5 finto", 1, [])]
     casi = (("tutto sano, col controllo a campione", None, si, pannello, set()),
-            ("manca il controllo a campione (com'e' oggi)", None, si, [], {"P5"}),
+            ("manca il controllo a campione", None, si, [], {"P5"}),
             ("il sito mostra ancora un prezzo OTA stimato", None, [("a", False, "1"), ("b", True, "")], pannello, {"P4"}),
             ("nessun fatto letto dai file", None, [], pannello, {"P4"}),
             ("un centesimo sopra il prezzo dell'host", "prezzo_gonfiato", si, pannello, {"P1"}),
@@ -349,8 +515,12 @@ def main(argv=None):
         print("VERDETTO: %s" % ("✅ l'esame grida sui moduli storti e tace su quelli sani"
                                 if riuscita else "⛔ L'ESAME NON E' AFFIDABILE"))
         return 0 if riuscita else 1
-    if "--con-guasto" in argv and "--scrivi" in argv:
-        print("⛔ FERMO: `--con-guasto` non scrive.")
+    guasto = argv[argv.index("--guasto") + 1] if "--guasto" in argv[:-1] else ""
+    if "--guasto" in argv and guasto not in GUASTI_P5:
+        print("⛔ FERMO: `--guasto` vuole uno di questi nomi: %s" % ", ".join(sorted(GUASTI_P5)))
+        return 2
+    if ("--con-guasto" in argv or guasto) and "--scrivi" in argv:
+        print("⛔ FERMO: con un guasto dentro non si scrive.")
         return 2
     tutte_ok, righe = precondizioni()
     print("PRIMA DI MISURARE, L'ESAME MISURA SE STESSO (D18 punto 1)")
@@ -369,7 +539,9 @@ def main(argv=None):
             r["prezzo_guest_cents"] += 1
             r["totale_cents"] += 1
             return r
-    esiti = relazioni(c, v, p, g, casi=casi)
+    if guasto:
+        print("⚠️  GUASTO INIETTATO: %s" % GUASTI_P5[guasto])
+    esiti = relazioni(c, v, p, g, casi=casi) + [controllo_a_campione(guasto)]
     verde, passi, motivi, den = giudica(esiti, misurabilita())
     print("")
     for nome, ok, dettaglio in passi:

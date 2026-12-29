@@ -318,6 +318,12 @@ def cancella_attivita_host(sistema: Any, host_id: Any, *, forza: bool = False) -
         rep["impronte_depositate"] = _safe(lambda h: reg.deposita_impronte(h, extra=cin), host_id)
 
     # --- cancella in ordine sicuro ---
+    # I confronti coi prezzi degli altri siti (voce 434) per PRIMI e SENZA `_safe`: portano solo il
+    # nome della casa, e tolte le case non li trova piu' nessuno. Se non si cancellano ci si ferma
+    # qui, con tutto il resto ancora al suo posto, e si riprova.
+    parita = getattr(sistema, "parita", None)
+    if hasattr(parita, "cancella_alloggio"):
+        rep["cancellati"]["parita"] = sum(parita.cancella_alloggio(s) for s in slugs)
     if inv is not None and hasattr(inv, "cancella_alloggio"):
         rep["cancellati"]["inventario"] = sum(_safe(inv.cancella_alloggio, s) for s in slugs)
     if cat is not None and hasattr(cat, "cancella_alloggi_host"):
