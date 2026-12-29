@@ -12200,7 +12200,8 @@ class RouterHTTP:
         except Exception:
             return self._parita_ko("nuovo")
         logger.info("ADMIN_ACTION | OGGETTO: %s | AZIONE: Prezzo visto su %s: %s | IP: %s",
-                    casa["slug"], sito, "non c'e'" if assente else altrui, self._client_ip(headers))
+                    casa["slug"], _rif_per_registro(sito),
+                    "non c'e'" if assente else _rif_per_registro(altrui), self._client_ip(headers))
         piu_alto = not assente and e_violazione(nostro, altrui)
         return 201, {"ok": True, "esito": esito, "piu_alto": piu_alto, "valuta": prezzo["valuta"],
                      "nostro_prezzo_cents": nostro, "ota_prezzo_cents": altrui,
@@ -12211,7 +12212,8 @@ class RouterHTTP:
         """Da noi costa di piu': email al fondatore, che chiama l'host. True se e' partita."""
         import html
         logger.warning("PREZZO PIU' ALTO DA NOI | alloggio: %s | sito: %s | nostro: %s | altrove: %s",
-                       casa["slug"], sito, prezzo["nostro_prezzo_cents"], altrui)
+                       casa["slug"], _rif_per_registro(sito), prezzo["nostro_prezzo_cents"],
+                       _rif_per_registro(altrui))
         prov, cfg = getattr(self._sys, "email_provider", None), getattr(self._sys, "config", None)
         if prov is None:
             logger.error("PREZZI ALTROVE | codice: email_spenta | alloggio: %s | messaggio: nessun "

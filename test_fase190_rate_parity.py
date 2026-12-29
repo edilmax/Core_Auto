@@ -645,6 +645,13 @@ salvaPrezzo(0, %s).then(() => console.log(JSON.stringify([corpo, detto[0], Objec
         self.assertEqual(1, len(righe), reg.output)
         for cosa in ("casa-mare", "vrbo", "203.0.113.9"):
             self.assertIn(cosa, righe[0])
+        # CodeQL sulla PR #461 (py/log-injection): se un giorno il controllo del sito cede, un a-capo
+        # non deve fabbricare nel giornale una riga finta. Il cedimento si costruisce a mano (D19).
+        with mock.patch.object(RP, "OTA", (*RP.OTA, "vrbo\nFINTA")), \
+                self.assertLogs("core_auto", "INFO") as reg:
+            self.assertEqual(201, self.scrivi(casa, ota="vrbo\nFINTA", ota_prezzo_cents=100)[0])
+        righe = [m for m in (r.getMessage() for r in reg.records) if "FINTA" in m]
+        self.assertEqual((2, []), (len(righe), [m for m in righe if "\n" in m]), righe)
 
     def test_cancellato_l_host_non_resta_niente(self):
         self.scrivi(self.campione()["campione"][0])
