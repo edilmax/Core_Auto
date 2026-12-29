@@ -1147,7 +1147,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         "<link rel=\"canonical\" href=\"%s/alloggio/%s\">"
         "<script type=\"application/ld+json\">%s</script>%s</head><body>"
         "<h1>%s</h1><p><strong>%s</strong>%s</p><p>%s</p>"
-        "<p>Prezzo: %s %s / notte</p>%s<ul>%s</ul>%s"
+        "<p>Prezzo: %s %s / notte</p>%s%s<ul>%s</ul>%s"
         # VOCE 203: la home apre un alloggio con `?apri=` (deploy/index.html), non `?slug=`
         "<p><a href=\"/?apri=%s\">Prenota su BookinVIP</a></p></body></html>"
     ) % (
@@ -1158,6 +1158,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         e(d.get("descrizione", "")),
         e(_importo(d.get("prezzo_notte_cents", 0), d.get("valuta", "EUR"))),
         e(d.get("valuta", "EUR")),
+        "<p>CIN: " + e(d["cin"]) + "</p>" if d.get("cin") else "",   # la legge lo vuole (voce 427)
         recensioni, servizi, faq_html, e(slug),
     )
 
@@ -1183,11 +1184,12 @@ def feed_rss_xml(sistema: Any, base_url: str = "") -> str:
                 link = _x("%s/alloggio/%s" % (base, slug))
                 img = _x(_og_image_url(r))
                 prezzo = _x(_importo(r.get("prezzo_notte_cents", 0), r.get("valuta", "EUR")))
+                cin = " · CIN: " + _x(r["cin"]) if r.get("cin") else ""     # voce 427
                 items.append(
                     "<item><title>%s — %s</title><link>%s</link><guid isPermaLink=\"true\">%s</guid>"
-                    "<description>%s (da %s a notte)</description>"
+                    "<description>%s (da %s a notte)%s</description>"
                     "<enclosure url=\"%s\" type=\"image/jpeg\"/></item>"
-                    % (titolo, citta, link, link, desc, prezzo, img))
+                    % (titolo, citta, link, link, desc, prezzo, cin, img))
             except Exception:
                 continue
     except Exception:
@@ -1407,6 +1409,19 @@ RITENUTA_LOCAZIONI_BREVI_BPS = 2100
 RITENUTA_NOTTI_MAX = 30          # la «locazione breve» per legge: oltre, la ritenuta non c'e'
 # i modi in cui un host scrive «Italia» nel campo paese dell'annuncio (anche l'obbligo del CIN)
 PAESI_ITALIA = ("IT", "ITA", "ITALIA", "ITALY")
+# I paesi che il menu del pannello fa scegliere (codici ISO 3166-1, lo stesso elenco di
+# `deploy/host.html`: li tiene uguali test_cin_italia). Un paese scritto in un altro modo non e'
+# «estero»: poteva essere l'Italia, e la casa andava online senza CIN (voce 426).
+PAESI_ISO = frozenset(
+    "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR "
+    "BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ "
+    "EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW "
+    "GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY "
+    "KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV "
+    "MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY "
+    "QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG "
+    "TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM "
+    "ZW".split())
 
 # Su-richiesta APPROVATA: quanto tempo ha il cliente per pagare (dall'email). ~24h come i
 # colossi (Airbnb request-to-book), dentro il massimo Stripe (sessione <= 24h): 23h55m.
@@ -1466,14 +1481,14 @@ def _manca_per_pubblicare(paese: Any, cin: Any) -> Optional[str]:
     (l'importazione arriva in bozza, fase77). None = si puo'; altrimenti il codice d'errore.
     Guardie: `test_cin_italia.TestPolicyItalia`."""
     p = paese.strip().upper() if isinstance(paese, str) else ""
-    if p in ("", "XX"):
-        return "paese_obbligatorio"
     if p in PAESI_ITALIA:
         if not (isinstance(cin, str) and cin.strip()):
             return "cin_obbligatorio_italia"
         from fase57_vetrina import FORMA_CIN
         if not FORMA_CIN.fullmatch(cin.strip().upper()):    # salvato prima del 27/12
             return "cin_non_valido"
+    elif p not in PAESI_ISO:     # vuoto, 'XX', o scritto in un modo che non si riconosce
+        return "paese_obbligatorio"
     return None
 
 
@@ -2903,6 +2918,10 @@ class RouterHTTP:
             return self._admin_segnalazioni(headers)
         if metodo == "POST" and path == "/api/admin/segnalazioni/decidi":
             return self._admin_segnalazione_decidi(body, headers)
+        if metodo == "GET" and path == "/api/admin/parita":
+            return self._admin_parita(headers)
+        if metodo == "POST" and path == "/api/admin/parita":
+            return self._admin_parita_scrivi(body, headers)
         if metodo == "GET" and path == "/api/domanda/conta":
             return self._domanda_conta(query)
         if metodo == "GET" and path == "/api/domanda/citta":
@@ -3405,8 +3424,53 @@ class RouterHTTP:
         if ctx is None:
             return 400, {"errore": "voucher_non_valido"}
         rif, hid = ctx
-        ok = msg.invia(rif, hid, "ospite", "ospite", dati.get("testo"))
+        ok = self._scrivi_in_chat(msg, rif, hid, "ospite", dati.get("testo"))
         return (201, {"stato": "inviato"}) if ok else (422, {"errore": "non_inviato"})
+
+    def _scrivi_in_chat(self, msg, rif, host_id, mittente, testo):
+        """Voce 308: scrive e avvisa chi riceve, una volta ogni quarto d'ora per parte e non a ogni
+        riga. Si guarda PRIMA di scrivere: due messaggi insieme danno due avvisi, mai nessuno."""
+        import time as _t
+        ospite, quarto = mittente == "ospite", int(_t.time()) // 900
+        try:
+            gia_avvisato = any((m["mittente"] == "ospite") is ospite and m["ts"] // 900 == quarto
+                               for m in msg.thread(rif, "ospite"))
+        except Exception:
+            gia_avvisato = False          # `thread` l'ha gia' scritto nel registro: si avvisa
+        ok = bool(msg.invia(rif, host_id, "ospite", mittente, testo))
+        if ok and not gia_avvisato:
+            self._avvisa_messaggio(rif, host_id if ospite else "")
+        return ok
+
+    def _avvisa_messaggio(self, rif, host_id):
+        """L'email a chi riceve, senza il testo (si legge in chat). `host_id` vuoto: ha scritto
+        l'host e si avvisa l'ospite. Non solleva: il messaggio e' gia' in chat."""
+        errore = None
+        try:
+            from fase59_concierge import codice_prenotazione
+            from fase86_email import corpo_messaggio_html, oggetto
+            base = self._base_url or "https://bookinvip.com"
+            if host_id:
+                dest = (self._sys.registro_host.info_host(host_id) or {}).get("email")
+                lang, link = self._lang_host(host_id), base + "/host.html"
+            else:
+                rec = self._sys.pagamenti_pendenti.info(rif) or {}
+                vt = _leggi_corpo(rec, "messaggio_in_chat").get("voucher_token")
+                dest, lang = rec.get("email"), self._lang_da_voucher(vt)
+                link = base + "/voucher/" + vt + "?lang=" + lang if vt else ""
+            if dest and self._sys.email_provider is not None:
+                self._email_bg(dest, oggetto("ms_ogg", lang),
+                               corpo_messaggio_html(codice_prenotazione(rif), link, lang,
+                                                    dall_ospite=bool(host_id)),
+                               template="messaggio_in_chat", riferimento=str(rif))
+                return
+        except Exception as e:
+            errore = e
+        logger.error("AVVISO NON PARTITO | codice: messaggio_senza_avviso | riferimento: %s | "
+                     "messaggio: %s non sa che gli hanno scritto in chat (posta spenta, indirizzo "
+                     "mancante o archivio muto)", _rif_per_registro(rif),
+                     "l'host" if bool(host_id) else "l'ospite", exc_info=errore)
+        _conta_email_ko("messaggio_in_chat")
 
     def _voucher_msg_thread(self, query):
         msg = getattr(self._sys, "messaggistica", None)
@@ -3582,8 +3646,8 @@ class RouterHTTP:
         # e la foto restava ORFANA su disco. Niente bolla -> file rimosso + 503 onesto.
         if ok:
             try:
-                ok = bool(msg.invia(rif, hid, "ospite", "ospite",
-                                    _PREFISSO_PROVA + " " + out["url"]))
+                ok = self._scrivi_in_chat(msg, rif, hid, "ospite",
+                                          _PREFISSO_PROVA + " " + out["url"])
             except Exception:
                 logger.error("prova foto: bolla non scritta (ISOLATO)", exc_info=True)
                 ok = False
@@ -7671,7 +7735,7 @@ class RouterHTTP:
                 "geometry": {"type": "Point", "coordinates": [lo / 1_000_000, la / 1_000_000]},
                 "properties": {
                     "slug": c.get("slug", ""), "titolo": c.get("titolo", ""),
-                    "citta": c.get("citta", ""),
+                    "citta": c.get("citta", ""), "cin": c.get("cin", ""),
                     "prezzo_cents": prezzo, "valuta": c.get("valuta", "EUR"),
                     "foto": c.get("thumbnail") or c.get("foto") or "",
                     "recensioni": c.get("recensioni"),
@@ -12132,6 +12196,161 @@ class RouterHTTP:
         except Exception:
             return self._segnalazioni_ko("elenco")
 
+    # ── voce 314: il controllo a campione dei prezzi sugli altri siti (fase190) ──
+    @staticmethod
+    def _parita_ko(cosa):
+        """Qualcosa non si legge: si dice «riprova», mai «a posto»."""
+        logger.error("PREZZI ALTROVE | codice: archivio_illeggibile | posto: %s | messaggio: niente "
+                     "scritto e niente spedito, chi chiama riprova", cosa, exc_info=True)
+        return 503, {"errore": "service_unavailable"}
+
+    def _case_online(self):
+        """Tutte le case in vetrina, per numero (il catalogo ne da' cento alla volta)."""
+        case, salto = {}, 0
+        while True:
+            pagina = self._sys.catalogo.tutti_alloggi_pagina(
+                stato="pubblicato", limit=100, offset=salto)["alloggi"]
+            case.update((c["id"], c) for c in pagina)
+            if len(pagina) < 100:
+                return case
+            salto += 100
+
+    def _prezzo_per_ospite(self, slug, check_in, check_out, ospiti):
+        """Quello che un ospite spende ADESSO da noi per quelle notti, tassa compresa: online e in
+        struttura e' la stessa cifra (fase188). None se non le puo' prenotare."""
+        s, q = self._concierge_quote(json.dumps({
+            "alloggio_id": slug, "check_in": check_in, "check_out": check_out, "party": ospiti}))
+        if s != 200:
+            return None
+        return {"check_in": q["check_in"], "check_out": q["check_out"], "ospiti": q["party"],
+                "nostro_prezzo_cents": q["totale_cents"],
+                "tassa_soggiorno_cents": q["tassa_soggiorno_cents"], "valuta": q["valuta"],
+                "politica_cancellazione": q["politica_cancellazione"]}
+
+    def _casa_da_confrontare(self, casa, oggi):
+        """Notti libere, nostro prezzo e link per chi confronta. None = oggi non ha un prezzo."""
+        import datetime as _dt
+        from fase190_rate_parity import link_di_ricerca, scegli_notti
+        notti = scegli_notti(self._sys.inventario.stato_range(
+            casa["slug"], (oggi + _dt.timedelta(1)).isoformat(),
+            (oggi + _dt.timedelta(180)).isoformat()), "%s %s" % (casa["slug"], oggi))
+        for ospiti in (2, 1) if notti else ():
+            prezzo = self._prezzo_per_ospite(casa["slug"], notti[0], notti[1], ospiti)
+            if prezzo:
+                return {"slug": casa["slug"], "titolo": casa["titolo"], "citta": casa["citta"],
+                        **prezzo, "link": link_di_ricerca(casa["titolo"], casa["citta"], notti[0],
+                                                          notti[1], ospiti, prezzo["valuta"])}
+        return None
+
+    def _admin_parita(self, headers):
+        """Quante case sono a posto, quali chiamare e quali guardare adesso: cinque a sorte fra le
+        «da controllare». Un prezzo su un altro sito il server non lo legge mai."""
+        if not self._auth_admin(headers):
+            return 401, {"errore": "unauthorized"}
+        import datetime as _dt
+        import zlib
+        from fase190_rate_parity import ESITI
+        oggi = _dt.date.today()
+        conta, chiamare, guardare = dict.fromkeys(ESITI, 0), [], []
+        campione, senza_prezzo = [], 0
+        try:
+            controlli = self._sys.parita.controlli()
+            for casa in self._case_online().values():
+                e = self._sys.parita.esito(casa["id"], controlli)
+                conta[e["esito"]] += 1
+                if e["esito"] == "costa_di_piu":
+                    chiamare.append((casa, e["piu_bassi"]))
+                elif e["esito"] == "da_controllare":
+                    # l'ordine cambia ogni giorno, senza precedenze: nessuna resta sempre in fondo
+                    guardare.append((zlib.crc32(("%s %s" % (oggi, casa["slug"])).encode("utf-8")),
+                                     casa["id"], casa))
+            for _giro, _id, casa in sorted(guardare):
+                scheda = self._casa_da_confrontare(casa, oggi)
+                if scheda is None:
+                    senza_prezzo += 1
+                    continue
+                campione.append(scheda)
+                if len(campione) == 5:
+                    break
+            da_chiamare = [{"slug": c["slug"], "titolo": c["titolo"], "citta": c["citta"],
+                            "host_id": c["host_id"], "piu_bassi": [
+                                {k: b[k] for k in ("ota_nome", "nostro_prezzo_cents",
+                                                   "ota_prezzo_cents", "valuta", "check_in",
+                                                   "check_out", "ospiti", "creato_ts")} for b in bassi],
+                            "adesso": self._casa_da_confrontare(c, oggi)}
+                           for c, bassi in chiamare]
+        except Exception:
+            return self._parita_ko("elenco")
+        return 200, {"conta": conta, "da_chiamare": da_chiamare, "campione": campione,
+                     "senza_prezzo": senza_prezzo}
+
+    def _admin_parita_scrivi(self, body, headers):
+        """Una persona ha guardato l'altro sito e scrive che cosa ha visto. Il nostro prezzo lo
+        rifa' il server adesso, mai quello della pagina. Il confronto vale solo a pari notti,
+        ospiti, tasse e cancellazione: chi scrive lo conferma, o non si salva niente."""
+        if not self._auth_admin(headers):
+            return 401, {"errore": "unauthorized"}
+        d = self._json(body)
+        if not isinstance(d, dict):
+            return 400, {"errore": "json_non_valido"}
+        from fase190_rate_parity import OTA, e_violazione
+        sito, altrui, assente = d.get("ota"), d.get("ota_prezzo_cents"), d.get("assente") is True
+        if sito not in OTA:
+            return 422, {"errore": "sito_non_valido"}
+        if not assente and d.get("alla_pari") is not True:
+            return 422, {"errore": "confronto_non_alla_pari"}
+        if not assente and not (type(altrui) is int and 0 < altrui <= 10 ** 11):
+            return 422, {"errore": "prezzo_non_valido"}
+        try:
+            casa = next((c for c in self._case_online().values() if c["slug"] == d.get("slug")), None)
+            if casa is None:
+                return 404, {"errore": "alloggio_non_trovato"}
+            prezzo = self._prezzo_per_ospite(casa["slug"], d.get("check_in"), d.get("check_out"),
+                                             d.get("ospiti"))
+            if prezzo is None:
+                return 409, {"errore": "notti_non_prenotabili"}
+            if not assente and d.get("valuta") != prezzo["valuta"]:      # voce 434: euro letti yen
+                return 409, {"errore": "valuta_cambiata"}
+            nostro, altrui = prezzo["nostro_prezzo_cents"], 0 if assente else altrui
+            par = self._sys.parita
+            par.segnala(alloggio_slug=casa["slug"], alloggio_num=casa["id"], ota_nome=sito,
+                        ota_prezzo_cents=altrui, nostro_prezzo_cents=nostro,
+                        valuta=prezzo["valuta"], check_in=prezzo["check_in"],
+                        check_out=prezzo["check_out"], ospiti=prezzo["ospiti"], assente=assente)
+            esito = par.esito(casa["id"], par.controlli())["esito"]
+        except Exception:
+            return self._parita_ko("nuovo")
+        logger.info("ADMIN_ACTION | OGGETTO: %s | AZIONE: Prezzo visto su %s: %s | IP: %s",
+                    casa["slug"], sito, "non c'e'" if assente else altrui, self._client_ip(headers))
+        piu_alto = not assente and e_violazione(nostro, altrui)
+        return 201, {"ok": True, "esito": esito, "piu_alto": piu_alto, "valuta": prezzo["valuta"],
+                     "nostro_prezzo_cents": nostro, "ota_prezzo_cents": altrui,
+                     "differenza_cents": 0 if assente else nostro - altrui,
+                     "avvisato": piu_alto and self._parita_avvisa(casa, sito, prezzo, altrui)}
+
+    def _parita_avvisa(self, casa, sito, prezzo, altrui):
+        """Da noi costa di piu': email al fondatore, che chiama l'host. True se e' partita."""
+        import html
+        logger.warning("PREZZO PIU' ALTO DA NOI | alloggio: %s | sito: %s | nostro: %s | altrove: %s",
+                       casa["slug"], sito, prezzo["nostro_prezzo_cents"], altrui)
+        prov, cfg = getattr(self._sys, "email_provider", None), getattr(self._sys, "config", None)
+        if prov is None:
+            logger.error("PREZZI ALTROVE | codice: email_spenta | alloggio: %s | messaggio: nessun "
+                         "avviso, si vede solo nel pannello", casa["slug"])
+            return False
+        _spedisci_email(
+            prov, getattr(cfg, "email_alert", "") or getattr(cfg, "email_mittente", "")
+            or "info@bookinvip.com", "BookinVIP - Da noi costa di piu': %s" % casa["slug"],
+            "<p><b>%s</b>, %s (%s), dal %s al %s, %d ospiti.</p><p>Da noi: <b>%s</b>. Su %s: "
+            "<b>%s</b>.</p><p>Chiama l'host e chiedigli perche'. Non si puo' obbligarlo ad abbassare "
+            "il prezzo, ne' farlo scendere nei risultati (Reg. UE 2022/720).</p>" % (
+                html.escape(casa["titolo"]), html.escape(casa["citta"]), casa["slug"],
+                prezzo["check_in"], prezzo["check_out"], prezzo["ospiti"],
+                self._fmt_importo(prezzo["nostro_prezzo_cents"], prezzo["valuta"]), sito,
+                self._fmt_importo(altrui, prezzo["valuta"])),
+            "prezzo_altrove", casa["slug"])
+        return True
+
     def _admin_segnalazione_decidi(self, body, headers):
         """La decisione di una persona (art. 16.5) e, se accolta con `sospendi`, l'annuncio fermo e
         la motivazione all'host (art. 17). Gli stessi permessi di `_admin_alloggio_stato`."""
@@ -12293,6 +12512,7 @@ class RouterHTTP:
         if isinstance(r.get("lista"), list) and r.get("lista"):
             d["lista"] = [{"slug": str(e.get("slug") or "")[:80],
                            "titolo": str(e.get("titolo") or "")[:60],
+                           "cin": str(e.get("cin") or "")[:30],     # voce 427
                            "prezzo": str(e.get("prezzo") or "")[:30]}
                           for e in r["lista"][:3] if isinstance(e, dict)]
         return 200, d
@@ -15758,7 +15978,7 @@ class RouterHTTP:
         # L'ospite della chat e' UNO e si chiama 'ospite' (come in `_voucher_chat_ctx`): il
         # guest_id del corpo non decide niente. Una riga con un altro nome faceva restituire a
         # `fase113.thread` un thread VUOTO a ospite, arbitro e subentro (V1 della busta 6).
-        ok = msg.invia(pren, mittente, "ospite", mittente, testo)
+        ok = self._scrivi_in_chat(msg, pren, mittente, mittente, testo)
         return (201, {"stato": "inviato"}) if ok else (422, {"errore": "non_inviato"})
 
     def _msg_thread(self, query, headers):
@@ -17772,6 +17992,9 @@ class RouterHTTP:
                 aperte = int(gar.aperte_per_alloggio(slug) or 0)
                 if aperte:
                     return 409, {"errore": "escrow_aperto", "quanti": aperte}
+            # PRIMA i confronti coi prezzi altrove (voce 434): tolta la casa, nessuno li ritroverebbe
+            # più. Se non si cancellano la casa resta, e l'host riprova.
+            self._sys.parita.cancella_alloggio(slug)
             ok = self._sys.catalogo.elimina_alloggio(slug)
             if ok:
                 # ⛔ IL CALENDARIO SE NE VA CON L'ANNUNCIO (2026-09-15, «autorizzato»).

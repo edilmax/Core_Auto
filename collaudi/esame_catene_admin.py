@@ -2735,9 +2735,128 @@ CATENA_14 = Catena(
     percorre=percorre_catena_14,
 )
 
+
+# ---------------------------------------------------------------- CATENA 15: i prezzi sugli altri siti
+ANELLI_CATENA_15 = ("vede", "porta", "pari", "scrive", "avvisa", "chiama", "vetrina", "risolta", "traccia")
+
+
+def percorre_catena_15(b, BH, con_guasto=False):
+    """Il riquadro «Prezzi da confrontare» (voce 314): una persona guarda Booking o Airbnb e scrive il
+    totale; se da noi costa di piu' il fondatore riceve un'email e la casa va fra quelle da chiamare."""
+    print("\n--- CATENA 15, «Prezzi altrove»: elenco -> confronto -> email -> da chiamare -> a posto ---")
+    import datetime
+    rotta, H = "/api/admin/parita", dict(ADMIN, **IP)
+    tk, _hid = b.registra_host("host-prezzi@esame.it")
+    from collaudi.gare_estreme import _host_pubblica
+    giorno = datetime.date.today()
+    slug = _host_pubblica(b.g, tk, "casa-prezzi", 1, 10000, (giorno + datetime.timedelta(5)).isoformat(),
+                          (giorno + datetime.timedelta(25)).isoformat())
+    # le case delle altre catene sono gia' state guardate: nel campione resta questa
+    for c in b.sis.catalogo.tutti_alloggi_pagina(stato="pubblicato", limit=100)["alloggi"]:
+        if c["slug"] != slug:
+            b.sis.parita.segnala(alloggio_slug=c["slug"], alloggio_num=c["id"], ota_nome="agoda",
+                                 ota_prezzo_cents=0, nostro_prezzo_cents=0, valuta="EUR", assente=True)
+    posta_prima, posta, cfg = b.sis.email_provider, _PostaCheTiene(), b.sis.config
+    b.sis.email_provider = posta
+    capo = getattr(cfg, "email_alert", "") or getattr(cfg, "email_mittente", "") or "info@bookinvip.com"
+
+    def elenco():
+        s, c = b.g("GET", rotta, None, H)
+        return (c or {}) if s == 200 else {}
+
+    def da_chiamare():
+        return [c for c in elenco().get("da_chiamare") or [] if c["slug"] == slug]
+
+    def scritti():
+        return [r for r in b.sis.parita.segnalazioni() if r["alloggio_slug"] == slug]
+    try:
+        if con_guasto:
+            # IL GUASTO, sull'ISTANZA: ogni casa risulta a posto, qualunque prezzo si sia scritto.
+            b.sis.parita.esito = lambda *a, **k: {"esito": "a_posto", "piu_bassi": [], "ultimo_ts": 0}
+        scheda = next((c for c in elenco().get("campione") or [] if c["slug"] == slug), {})
+        notti = {"check_in": scheda.get("check_in") or (giorno + datetime.timedelta(6)).isoformat(),
+                 "check_out": scheda.get("check_out") or (giorno + datetime.timedelta(8)).isoformat()}
+        s_q, q = b.g("POST", "/api/concierge/quote", dict(notti, alloggio_id=slug, party=2), {})
+        if s_q != 200:
+            raise RuntimeError("l'ospite non ha un preventivo per quelle notti: %s %s" % (s_q, q))
+        spende = q["paga_in_struttura"]["ospite_paga_totale_cents"] if q["solo_in_struttura"] else q["totale_cents"]
+        passo("vede", "la casa mai guardata COMPARE con notti libere vere, il prezzo che l'ospite spende davvero da noi "
+                      "(tassa compresa) e il link pronto per ogni sito",
+              scheda.get("nostro_prezzo_cents") == spende and scheda.get("ospiti") == 2
+              and sorted(scheda.get("link") or {}) == ["agoda", "airbnb", "booking", "expedia", "vrbo"]
+              and all(u.startswith("https://") for u in scheda["link"].values())
+              and notti["check_in"] in scheda["link"]["booking"],
+              "in pagina=%s l'ospite spende=%s" % (scheda.get("nostro_prezzo_cents"), spende))
+
+        corpo = dict(notti, slug=slug, ospiti=2, ota="booking", alla_pari=True, ota_prezzo_cents=spende - 3000,
+                     valuta=scheda.get("valuta"))
+        senza = (b.g("GET", rotta, None, {})[0], b.g("POST", rotta, corpo, {})[0],
+                 b.g("POST", rotta, corpo, tk)[0])
+        passo("porta", "senza chiave 401, a leggere e a scrivere, e 401 anche all'host · niente e' stato scritto",
+              senza == (401, 401, 401) and not scritti(), "risposte=%s righe=%d" % (senza, len(scritti())))
+
+        s_p, c_p = b.g("POST", rotta, dict(corpo, alla_pari=False), H)
+        s_z, c_z = b.g("POST", rotta, dict(corpo, ota_prezzo_cents=0), H)
+        passo("pari", "senza dichiarare «stesse notti, ospiti, tasse e cancellazione» 422, senza un prezzo 422, e "
+                      "l'archivio resta vuoto",
+              (s_p, (c_p or {}).get("errore")) == (422, "confronto_non_alla_pari")
+              and (s_z, (c_z or {}).get("errore")) == (422, "prezzo_non_valido") and not scritti(),
+              "http=%s/%s righe=%d" % (s_p, s_z, len(scritti())))
+
+        vetrina = b.g("GET", "/api/catalogo", None, {})
+        (s_a, c_a), reg = _registro_di(lambda: b.g("POST", rotta, corpo, H))
+        riga = (scritti() or [{}])[0]
+        passo("scrive", "un totale piu' basso visto su Booking si salva col NOSTRO prezzo rifatto dal server, e la "
+                        "risposta dice «da noi costa di piu'» e di quanto",
+              s_a == 201 and (c_a["esito"], c_a["differenza_cents"]) == ("costa_di_piu", 3000)
+              and (riga.get("nostro_prezzo_cents"), riga.get("ota_prezzo_cents")) == (spende, spende - 3000),
+              "http=%s esito=%s righe=%d" % (s_a, (c_a or {}).get("esito"), len(scritti())))
+
+        lettere = posta.per(capo, 1)
+        passo("avvisa", "parte UNA email, al fondatore, col nome dell'annuncio, e la pagina lo sa",
+              (c_a or {}).get("avvisato") is True and len(lettere) == 1 and slug in lettere[0][1] + lettere[0][2],
+              "email=%d avvisato=%s" % (len(lettere), (c_a or {}).get("avvisato")))
+
+        voci = da_chiamare()
+        passo("chiama", "la casa va fra quelle da chiamare, col sito e le due cifre, ed esce da quelle da guardare",
+              len(voci) == 1 and [(p["ota_nome"], p["nostro_prezzo_cents"], p["ota_prezzo_cents"])
+                                  for p in voci[0]["piu_bassi"]] == [("booking", spende, spende - 3000)]
+              and slug not in [c["slug"] for c in elenco().get("campione") or []],
+              "da chiamare=%d" % len(voci))
+
+        passo("vetrina", "il pubblico non se ne accorge: stesse case, stesso ordine (vietato punire chi altrove costa "
+                         "meno, Reg. UE 2022/720 art. 5)",
+              vetrina[0] == 200 and b.g("GET", "/api/catalogo", None, {}) == vetrina, "http=%s" % vetrina[0])
+
+        s_r, c_r = b.g("POST", rotta, dict(corpo, ota_prezzo_cents=spende), H)
+        passo("risolta", "lo stesso sito a prezzo uguale la rimette a posto, senza altre email",
+              s_r == 201 and c_r["esito"] == "a_posto" and not da_chiamare() and len(posta.per(capo, 1)) == 1,
+              "http=%s esito=%s email=%d" % (s_r, (c_r or {}).get("esito"), len(posta.per(capo, 1))))
+
+        tracce = [r for r in reg if "ADMIN_ACTION" in r and IP["X-Forwarded-For"] in r]
+        passo("traccia", "il confronto lascia UNA riga con CHI (ip), il sito e l'annuncio",
+              len(tracce) == 1 and slug in tracce[0] and "booking" in tracce[0],
+              "righe durante il gesto=%d, ADMIN_ACTION con ip=%d" % (len(reg), len(tracce)))
+    finally:
+        b.sis.parita.__dict__.pop("esito", None)
+        b.sis.email_provider = posta_prima
+
+
+CATENA_15 = Catena(
+    voce="Prezzi da confrontare con gli altri siti",
+    rotte=("/api/admin/parita",),
+    anelli=ANELLI_CATENA_15,
+    bottone="premo «Carica le case da controllare», apro il link, scrivo il totale visto, spunto «alla pari» e salvo "
+            "(o «Li' non c'e'»): se da noi costa di piu' parte l'email e la casa va fra quelle da chiamare",
+    soldi="non muove denaro e non tocca nessun prezzo: li cambia solo l'host",
+    archivio="scrive il confronto nell'archivio dei prezzi (`parita.db`), che si svuota quando l'host cancella "
+             "l'attivita'. La traccia del gesto va nel registro, anello [traccia]",
+    percorre=percorre_catena_15,
+)
+
 #  ⛔ Una rotta qui che la pagina non nomina piu' e' ROSSA (dichiarazione invecchiata).
-CATENE = {rotta: cat for cat in (CATENA_1, CATENA_2, CATENA_3, CATENA_4, CATENA_5, CATENA_6, CATENA_7,
-                                 CATENA_8, CATENA_9, CATENA_10, CATENA_11, CATENA_12, CATENA_13, CATENA_14)
+CATENE = {rotta: cat for cat in (CATENA_1, CATENA_2, CATENA_3, CATENA_4, CATENA_5, CATENA_6, CATENA_7, CATENA_8,
+                                 CATENA_9, CATENA_10, CATENA_11, CATENA_12, CATENA_13, CATENA_14, CATENA_15)
           for rotta in cat.rotte}
 
 #  Ogni BOTTONE e ogni CAMPO della pagina va attribuito: alla rotta che il gesto attraversa
@@ -2787,6 +2906,8 @@ BOTTONI = {
     "#btnCancellaHost": "/api/admin/cancella_attivita",
     "#btnSegnalazioni": "/api/admin/segnalazioni",
     "decidiSegnalazione()": "/api/admin/segnalazioni/decidi",   # x2: accogli · respingi
+    "#btnParita": "/api/admin/parita",
+    "salvaPrezzo()": "/api/admin/parita",             # x2: salva il confronto · li' non c'e'
 }
 
 CAMPI = {
@@ -2804,6 +2925,9 @@ CAMPI = {
     "#del_host": "/api/admin/cancella_attivita",
     "#sgm_*": "/api/admin/segnalazioni/decidi",       # il motivo della decisione
     "#sgs_*": "/api/admin/segnalazioni/decidi",       # l'annuncio da sospendere
+    "#pzs_*": "/api/admin/parita",                    # il sito guardato
+    "#pzp_*": "/api/admin/parita",                    # il totale visto li'
+    "#pza_*": "/api/admin/parita",                    # «stesse notti, ospiti, tasse, cancellazione»
     "#lang": PAGINA_SOLA,                             # lingua dell'interfaccia (localStorage)
 }
 

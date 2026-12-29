@@ -110,6 +110,7 @@ TABELLE_ATTESE = {
     "inventario.db": {"inventario", "movimenti"},
     "kyc.db": {"kyc"},
     "messaggi.db": {"messaggi"},
+    "parita.db": {"parity_reports"},     # 28/12 (fase190, voce 314)
     "partner.db": {"partner"},
     "payout.db": {"payout"},
     "pendenti.db": {"pendenti"},

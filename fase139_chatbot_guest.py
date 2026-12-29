@@ -10,11 +10,25 @@ identico (fallback canned). Multilingua leggero (IT/EN). BLINDATO: errore → ri
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("core_auto.chatbot_guest")
 
 _INTENTI: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    # CHI E' IN DIFFICOLTA' (voce 416) viene prima di tutto: "voglio fare un reclamo" non
+    # cerca casa e "chiuso fuori" non e' un saluto.
+    ("contatto", ("non riesco a entrare", "non riesco ad entrare", "chiuso fuori",
+                  "chiusa fuori", "chiusi fuori", "non rispond", "non funziona",
+                  "non c'è nessuno", "non c'e' nessuno", "ho un problema",
+                  "c'è un problema", "c'e' un problema", "reclamo", "emergenza",
+                  "non apre", "non si apre", "bloccato fuori", "bloccata fuori",
+                  "bloccati fuori", "parlare con una persona", "bisogno di aiuto", "truffat",
+                  "fuga di gas",
+                  "can't get in", "cannot get in", "locked out", "not answering",
+                  "not responding", "not working", "isn't working", "doesn't work",
+                  "does not work", "have a problem", "there is a problem", "complain",
+                  "emergency", "gas leak")),
     # LA HOME DEL DESK (La Suite, 2026-09-20): senza slug il Concierge TROVA alloggi
     # (ricerca vera del catalogo), parla di FIDUCIA con le macchine reali e di GUADAGNI
     # con i numeri veri di fase98. Prima di tutto: queste domande battono quelle da scheda.
@@ -29,8 +43,8 @@ _INTENTI: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("disponibilita", ("disponibil", "libero", "available", "free", "vacancy")),
     ("servizi", ("servizi", "wifi", "piscina", "parcheggio", "amenities", "pool", "parking")),
     ("posizione", ("dove", "posizione", "indirizzo", "where", "location", "address")),
-    ("checkin", ("check-in", "checkin", "orario", "arrivo", "arrival", "key", "chiavi")),
-    ("animali", ("animali", "cane", "gatto", "pet", "dog", "cat")),
+    ("checkin", ("check-in", "checkin", "orario", "arrivo", "arrival", "key", "keys", "chiavi")),
+    ("animali", ("animali", "cane", "gatto", "pet", "dog", "cat", "pets", "dogs", "cats")),
     ("cancellazione", ("cancell", "rimborso", "refund", "cancel")),
     # L'ASSISTENTE TOTALE (2026-09-22, ordine del fondatore: «la chat deve essere
     # assistente a tutte le domande del progetto: trovare alloggi e tutto»). Chi
@@ -44,19 +58,22 @@ _INTENTI: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
                        "come pago", "pagament", "carta", "voucher",
                        "how does it work", "how to book", "how do i pay",
                        "how do i book", "payment")),
-    ("contatto", ("contatt", "telefono", "assistenz", "parlare con una persona",
-                  "un umano", "contact", "support", "customer service")),
+    ("contatto", ("contatt", "telefono", "assistenz", "un umano", "contact", "support",
+                  "customer service")),
     ("tassa", ("tassa", "city tax", "tourist tax", "tasse")),
     ("saluto", ("ciao", "salve", "buongiorno", "hello", "hi")),
 )
+# Le parole corte stanno dentro le altre («hi» in chiave, «cat» in bloccato): solo intere.
+_PAROLE_INTERE = ("hi", "key", "keys", "pet", "pets", "dog", "dogs", "cat", "cats")
 
 
 def classifica_intento(testo: Any) -> str:
     if not isinstance(testo, str) or not testo.strip():
         return "fallback"
-    t = testo.lower()
+    t = testo.lower().replace("\u2019", "'")        # l'apostrofo dei telefoni
+    parole = set(re.findall(r"\w+", t))
     for intento, chiavi in _INTENTI:
-        if any(k in t for k in chiavi):
+        if any(k in (parole if k in _PAROLE_INTERE else t) for k in chiavi):
             return intento
     return "fallback"
 
@@ -136,6 +153,8 @@ class ChatbotGuest:
                 return self._out(intento, "La politica di cancellazione e il rimborso sono "
                                  "mostrati al checkout (vedi fase111)." if it else
                                  "Cancellation policy shown at checkout.", "policy")
+            if intento == "contatto":
+                return self._contatto_home(it)
             if intento == "saluto":
                 return self._out(intento, "Ciao! Come posso aiutarti con questo alloggio?"
                                  if it else "Hi! How can I help with this place?", "canned")
@@ -173,8 +192,13 @@ class ChatbotGuest:
             return self._tassa_home(it)
         if intento == "cancellazione":
             return self._cancellazione_home(it)
-        if intento in ("cerca", "prezzo", "disponibilita") or citta_nota or ctx.get("citta"):
+        if intento in ("cerca", "prezzo", "disponibilita"):
             return self._cerca_home(ctx, it, citta_nota, testo)
+        if citta_nota or ctx.get("citta"):
+            # nessuno ha chiesto una casa: puo' essere un guaio (voce 416), prima si dice dove scrivere
+            d = self._cerca_home(ctx, it, citta_nota, testo)
+            d["risposta"] = self._dove_scrivere(it) + "\n" + d["risposta"]
+            return d
         if intento == "saluto":
             return self._out("saluto",
                              "Ciao! Posso TROVARTI un alloggio (dimmi la citta' nella barra "
@@ -187,10 +211,12 @@ class ChatbotGuest:
                          "quante persone), rispondere su SICUREZZA E PAGAMENTI, spiegarti "
                          "i GUADAGNI per gli host, COME FUNZIONA la prenotazione o CHI "
                          "SIAMO. Oppure apri la scheda di un alloggio e chiedimi i "
-                         "dettagli." if it else
+                         "dettagli. Per scrivere a noi: pagina Contatti, in fondo al "
+                         "sito." if it else
                          "I can FIND you a stay (set the city and guests), answer about "
                          "SAFETY AND PAYMENTS, explain HOST earnings, HOW BOOKING WORKS "
-                         "or WHO WE ARE. Or open a listing and ask for details.", "canned")
+                         "or WHO WE ARE. Or open a listing and ask for details. To write to "
+                         "us: Contact page, at the bottom of the site.", "canned")
 
     def _citta_nel_testo(self, testo: str) -> Optional[str]:
         """Se nella frase dell'ospite compare una citta' PUBBLICATA dal catalogo, la
@@ -256,8 +282,10 @@ class ChatbotGuest:
         for i, r in enumerate(risultati[:3], 1):
             titolo = str(r.get("titolo") or "")[:60]
             pre = _importo_chat(r.get("prezzo_notte_cents"), r.get("valuta"))
-            righe.append("%d. %s - %s a notte" % (i, titolo, pre))
-            lista.append({"slug": str(r.get("slug") or ""), "titolo": titolo, "prezzo": pre})
+            cin = str(r.get("cin") or "")       # obbligatorio in ogni annuncio (voce 427)
+            righe.append("%d. %s - %s a notte%s" % (i, titolo, pre, cin and " - CIN: " + cin))
+            lista.append({"slug": str(r.get("slug") or ""), "titolo": titolo, "prezzo": pre,
+                          "cin": cin})
         risposta = (("Ecco cosa ho trovato a %s:\n" % citta) if it else "Here's what I found in %s:\n" % citta) \
             + "\n".join(righe) + ("\nApri quella che ti piace e chiedimi i dettagli."
                                   if it else "\nOpen the one you like and ask me details.")
@@ -303,7 +331,14 @@ class ChatbotGuest:
             "(4) your voucher with the PIN arrives signed by email; "
             "(5) timestamps and documents are certified by European authorities. "
             "And if you're not happy, the refund comes back as credit.")
-        return self._out("fiducia", risposta, "motore")
+        return self._out("fiducia", risposta + " " + self._dove_scrivere(it), "motore")
+
+    @staticmethod
+    def _dove_scrivere(it: bool) -> str:
+        return ("Hai un problema o vuoi una persona? Scrivi dalla pagina Contatti, in fondo al sito."
+                if it else
+                "Got a problem or need a person? Write from the Contact page, at the bottom of the "
+                "site.")
 
     def _chisiamo_home(self, it: bool) -> Dict[str, Any]:
         risposta = (
@@ -334,16 +369,24 @@ class ChatbotGuest:
         return self._out("come_funziona", risposta, "motore")
 
     def _contatto_home(self, it: bool) -> Dict[str, Any]:
-        # NESSUN indirizzo/telefono inventato (D8): il desk È il contatto, e la
-        # strada vera per una persona e' la domanda scritta qui.
+        # NESSUN indirizzo/telefono inventato (D8). La chat non registra e non avvisa
+        # nessuno (voce 416): lo dice, e indica le strade che arrivano a una persona.
+        from fase160_escrow_garanzia import FINESTRA_ORE_DEFAULT
         risposta = (
-            "Il desk sono io: scrivimi QUI la tua domanda e rispondo subito (prezzi, "
-            "alloggi, come funziona, guadagni da host). Se serve una persona in "
-            "carne e ossa, scrivimi comunque qui cosa ti serve: la tua richiesta "
-            "arriva a chi la puo' risolvere." if it else
-            "The desk is me: ask your question HERE and I'll answer right away "
-            "(prices, stays, how it works, host earnings). If you need a human, "
-            "still write it here: your request reaches whoever can solve it.")
+            "Sono l'assistente automatico: da questa chat non viene avvisata nessuna "
+            "persona. Hai prenotato e qualcosa non va? Apri il voucher che hai ricevuto "
+            "via email: da li' scrivi all'host e, se hai pagato online, nelle %d ore "
+            "dall'arrivo puoi premere «Segnala un problema», che ferma il pagamento "
+            "all'host e ci avvisa. Per tutto il resto scrivici dalla pagina Contatti, in "
+            "fondo al sito. Se c'e' un pericolo chiama subito i soccorsi: in Europa il 112."
+            if it else
+            "I'm the automatic assistant: nobody is notified from this chat. You booked "
+            "and something is wrong? Open the voucher you received by email: from there "
+            "you can write to the host and, if you paid online, within %d hours of arrival "
+            "you can press «Report a problem», which stops the payment to the host and "
+            "notifies us. For anything else write to us from the Contact page, at the "
+            "bottom of the site. If there is any danger call emergency services at once: "
+            "112 in Europe.") % FINESTRA_ORE_DEFAULT
         return self._out("contatto", risposta, "motore")
 
     def _tassa_home(self, it: bool) -> Dict[str, Any]:
@@ -428,8 +471,10 @@ class ChatbotGuest:
             except Exception:
                 logger.warning("llm fallito (ISOLATO)", exc_info=True)
         return self._out("fallback", "Posso aiutarti su prezzo, disponibilità, servizi, "
-                         "posizione e check-in." if it else
-                         "I can help with price, availability, amenities, location, check-in.",
+                         "posizione e check-in. Per scrivere a noi: pagina Contatti, in fondo "
+                         "al sito." if it else
+                         "I can help with price, availability, amenities, location, check-in. "
+                         "To write to us: Contact page, at the bottom of the site.",
                          "canned")
 
     @staticmethod

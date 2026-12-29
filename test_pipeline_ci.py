@@ -8604,6 +8604,16 @@ class _GuardieSugliAttrezziDelLavoro(unittest.TestCase):
         return (esito.returncode, esito.stdout.decode("utf-8", "replace"),
                 time.time() - avvio)
 
+    def _esame_sano_e_guasto(self, attrezzo, guasti):
+        """{guasto: (testo, codice)}, con "" per il giro sano. Ogni giro accende il suo server:
+        tre alla volta, perche' il PC ne regge pochi."""
+        from concurrent.futures import ThreadPoolExecutor
+        giri = [""] + sorted(guasti)
+        with ThreadPoolExecutor(3) as insieme:
+            esiti = insieme.map(
+                lambda g: self._esegui(attrezzo, *(["--guasto", g] if g else [])), giri)
+            return {g: (testo, codice) for g, (codice, testo, _) in zip(giri, esiti)}
+
     def _pagina_sana(self):
         with io.open(os.path.join(self.RADICE, "RIPRENDI_QUI.md"), encoding="utf-8") as f:
             return f.read()
@@ -17037,9 +17047,34 @@ class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     OTA (Blocco 4), riscritta il 23/12/2026: niente risparmi inventati, niente aggiunte al prezzo
     dell'host, controllo a campione nel pannello admin.
 
-    Il controllo a campione non c'e' ancora: questa guardia pretende che la casella NON possa
-    diventare verde finche' la relazione P5 manca, e che con tutto sano lo diventi.
+    La casella NON puo' diventare verde se la relazione P5 (il controllo a campione) manca, e ogni
+    pezzo rotto del controllo a campione deve far diventare rossa P5 nominando il passo caduto.
     """
+
+    PASSI_ROTTI = {
+        "mai-guardata-a-posto": "mai controllata",
+        "vale-per-sempre": "un controllo vecchio",
+        "prezzo-inventato": "quello del preventivo dell'ospite",
+        "confronto-qualunque": "a condizioni diverse",
+        "nessun-avviso": "riceve l'email",
+        "un-altro-sito-copre": "un altro sito a posto",
+        "punisce-l-host": "resta in vetrina",
+        "chiunque-lo-legge": "solo chi e' amministratore",
+        "muore-col-riavvio": "dopo un riavvio",
+    }
+
+    def test_IL_CONTROLLO_A_CAMPIONE_GIRA_E_OGNI_PEZZO_ROTTO_SI_VEDE(self):
+        self.assertEqual(set(self.PASSI_ROTTI), set(self._esame().GUASTI_P5))
+        uscite = self._esame_sano_e_guasto("esame_parita.py", self.PASSI_ROTTI)
+        testo, codice = uscite.pop("")
+        self.assertEqual(codice, 0, testo[-3000:])
+        self.assertRegex(testo, r"OK    P5 [^\n]*\(12 casi\)")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                motivo = testo.rsplit("perche': ", 1)[-1].splitlines()[0]
+                self.assertTrue(motivo.startswith("P5 "), motivo)
+                self.assertIn(self.PASSI_ROTTI[guasto], motivo)
 
     def _esame(self):
         return self._carica("esame_parita.py", "_esame_parita_sotto_guardia")
@@ -17075,19 +17110,24 @@ class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
 
     def test_I_FATTI_SI_LEGGONO_DAI_FILE_E_UN_FILE_CHE_MANCA_NON_E_UN_SI(self):
         esame = self._esame()
-        self.assertEqual([ok for _n, ok, _d in esame.misurabilita(self.RADICE)], [True, True],
+        self.assertEqual([ok for _n, ok, _d in esame.misurabilita(self.RADICE)], [True, True, True],
                          esame.misurabilita(self.RADICE))
         with tempfile.TemporaryDirectory() as vuota:
-            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(vuota)], [False, False])
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(vuota)], [False, False, False])
         with tempfile.TemporaryDirectory() as finta:
             os.mkdir(os.path.join(finta, "deploy"))
             for nome, testo in (("fase83_server.py", "from fase125_confronto_guest import confronta_guest"),
-                                (os.path.join("deploy", "index.html"), "<html>"),
+                                (os.path.join("deploy", "index.html"),
+                                 "b1:'Da noi costa il 15% meno che su Booking.'"),
                                 (os.path.join("deploy", "commissioni.html"), "l'ospite paga €105–117"),
                                 ("fase163_accettazioni.py", "L'Host garantisce la parità dei prezzi")):
                 with open(os.path.join(finta, nome), "w", encoding="utf-8") as h:
                     h.write(testo)
-            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(finta)], [False, False])
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(finta)], [False, False, False])
+            # un commento non e' una frase che l'ospite legge, e «booking» in inglese e' una parola comune
+            with open(os.path.join(finta, "deploy", "index.html"), "w", encoding="utf-8") as h:
+                h.write("// barrette stile Booking e Airbnb\nb1:'Find your booking: booking code'")
+            self.assertEqual([ok for _n, ok, _d in esame.misurabilita(finta)], [False, True, False])
 
     def test_LE_RELAZIONI_DICONO_ROSSO_SOLO_DOVE_C_E_IL_GUASTO(self):
         esame = self._esame()
@@ -17108,10 +17148,22 @@ class TestLEsameDellaParitaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         scritture = []
         try:
             esame.scheda.registra = lambda *a, **k: scritture.append((a, k))
-            self.assertEqual(esame.main(["--con-guasto", "--scrivi"]), 2)
+            for guasto in (["--con-guasto"], ["--guasto", "nessun-avviso"], ["--guasto", "mai-visto"],
+                           ["--guasto"]):
+                self.assertEqual(esame.main(guasto + ["--scrivi"]), 2, guasto)
             self.assertEqual(scritture, [])
         finally:
             esame.scheda.registra = vera_registra
+
+    def test_SENZA_PREMESSA_P5_NON_E_VERDE(self):
+        from unittest import mock
+        esame = self._esame()
+        import esame_contatti
+        with mock.patch.object(esame, "_giro_a_campione",
+                               side_effect=esame_contatti.PremessaMancante("nessuna casa")):
+            relazione = esame.controllo_a_campione()
+        self.assertEqual(relazione[1:], (0, ["PREMESSA MANCANTE: nessuna casa"]))
+        self.assertFalse(esame.giudica(self.SANE[:3] + [relazione], self.SI)[0])
 
 
 class TestLEsameDelleCifrePubblicheNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
@@ -17306,18 +17358,7 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     def test_VERDE_A_MACCHINA_SANA_E_ROSSO_CON_OGNI_GUASTO(self):
         self.assertEqual(set(self._esame().GUASTI), set(self.ANELLI_ROTTI),
                          "un guasto senza la sua prova non dimostra niente")
-        from concurrent.futures import ThreadPoolExecutor
-        comando = [sys.executable, os.path.join("collaudi", "esame_recensioni.py")]
-
-        def gira(g):
-            p = subprocess.run(  # nosec B603 - il nostro esame, guasti scritti qui  # noqa: S603
-                comando + (["--guasto", g] if g else []), cwd=self.RADICE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            return p.stdout.decode("utf-8", "replace"), p.returncode
-
-        giri = [""] + sorted(self.ANELLI_ROTTI)
-        with ThreadPoolExecutor(3) as insieme:      # tre server alla volta: il PC ne regge pochi
-            uscite = dict(zip(giri, insieme.map(gira, giri)))
+        uscite = self._esame_sano_e_guasto("esame_recensioni.py", self.ANELLI_ROTTI)
         testo, codice = uscite.pop("")
         self.assertEqual(codice, 0, testo[-3000:])
         self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
@@ -17343,6 +17384,148 @@ class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             self.assertEqual(e.principale(["--scrivi", "--guasto", "non-pagata"]), 1)
         registra.assert_not_called()
         self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
+class TestLEsameDeiContattiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_contatti.py` (Blocco 5: «chiunque ... trova come
+    contattarci e riceve una risposta»). L'esame si ESEGUE, sano e con ogni guasto dentro, e ogni
+    guasto deve far nominare il SUO anello. A macchina sana l'unico rosso ammesso e' il passaggio a
+    Claude, e solo finche' il testo della casella lo chiede: nessuno puo' farlo sparire dall'esame."""
+
+    ANELLI_ROTTI = {
+        "pagina-senza-gestore": ("la pagina dei contatti dice chi siamo",),
+        "segnalazione-muta": ("...e noi lo sappiamo subito",),
+        "chat-che-non-capisce": ("la chat automatica riconosce chi e' in difficolta'",),
+        "host-non-avvisato": ("l'ospite scrive all'host dal voucher e l'host riceve un'email",
+                              "l'host risponde e l'ospite riceve un'email col suo voucher"),
+        "soldi-non-fermi": ("all'arrivo «Segnala un problema» ferma i soldi dell'host",),
+        "dati-nascosti": ("la pagina dei contatti dice chi siamo",),
+        "modulo-nel-vuoto": ("i pulsanti delle pagine chiamano le stesse porte provate qui",),
+        "qualunque-chiave": ("chi non e' dei nostri non legge e non decide",),
+        "email-senza-strada": ("l'ospite scrive all'host dal voucher e l'host riceve un'email",
+                               "l'host risponde e l'ospite riceve un'email col suo voucher"),
+        "frase-dell-altro": ("l'ospite scrive all'host dal voucher e l'host riceve un'email",
+                             "l'host risponde e l'ospite riceve un'email col suo voucher"),
+        "un-avviso-e-basta": ("mezz'ora dopo l'ospite riscrive e l'host lo sa di nuovo",),
+    }
+
+    def _esame(self):
+        return self._carica("esame_contatti.py", "_esame_contatti_sotto_guardia")
+
+    def test_A_MACCHINA_SANA_MANCA_SOLO_CLAUDE_E_OGNI_GUASTO_NOMINA_IL_SUO_ANELLO(self):
+        e = self._esame()
+        self.assertEqual(set(e.GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_contatti.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        if e.CHIEDE_CLAUDE in " ".join(e.condizione().split()):
+            self.assertEqual(codice, 1, testo[-3000:])
+            self.assertRegex(testo, r"ROSSO su \d+ anelli: %s\s*$" % re.escape(e.ANELLO_CLAUDE))
+        else:
+            self.assertEqual(codice, 0, testo[-3000:])
+            self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_O_SENZA_ANELLI_NON_E_UN_VERDE_E_NON_SI_SCRIVE(self):
+        from unittest import mock
+        e = self._esame()
+        tiene, quanti, motivo = e.giudica([])
+        self.assertEqual((tiene, quanti), (False, 0))
+        self.assertIn("NON ESEGUITO", motivo)
+        self.assertEqual(e.giudica([("a", True, ""), ("b", False, "")]), (False, 2, "b"))
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno paga")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "soldi-non-fermi"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
+class TestLEsameDelCinNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_cin.py` (Blocco 5: «un CIN inventato non va online»).
+    L'esame si ESEGUE, sano e con ogni guasto dentro, e ogni guasto deve far nominare il SUO anello.
+    A macchina sana l'unico rosso ammesso e' lo sportello dello Stato, e solo finche' il testo della
+    casella lo chiede: nessuno puo' farlo sparire dall'esame."""
+
+    PULSANTI = ("il pulsante «Pubblica» dell'host non scavalca la regola",
+                "il pulsante «Pubblica» dell'amministratore non scavalca la regola")
+    ANELLI_ROTTI = {
+        "basta-che-ci-sia": ("un CIN inventato non va online",
+                             "a un annuncio online il CIN non si toglie e non si storpia") + PULSANTI,
+        "senza-cin-si-puo": ("una casa in Italia senza CIN non va online",) + PULSANTI,
+        "paese-a-parole": ("il paese scritto in un altro modo non fa saltare il CIN",) + PULSANTI,
+        "pulsanti-liberi": PULSANTI,
+        "importato-online": ("un annuncio importato non va online da solo",),
+        "estero-chiuso": ("una casa all'estero va online senza CIN",),
+        "pannello-a-maniche-larghe": ("il pannello ferma gli stessi codici che ferma il server",),
+        "pagina-senza-cin": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "catalogo-senza-cin": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "cin-in-un-commento": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "cartellino-senza-cin": ("...e nei cartellini della ricerca",),
+        "feed-senza-cin": ("...e nel feed che altri siti ripubblicano",),
+        "mappa-senza-cin": ("...e nel fumetto della mappa",),
+        "fumetto-senza-cin": ("...e nel fumetto della mappa",),
+        "chat-senza-cin": ("...e nelle case che propone la chat",),
+        "pulsante-senza-cin": ("...e nelle case che propone la chat",),
+        "coda-qualunque": PULSANTI,
+    }
+
+    def _esame(self):
+        return self._carica("esame_cin.py", "_esame_cin_sotto_guardia")
+
+    def test_A_MACCHINA_SANA_MANCA_SOLO_LO_SPORTELLO_E_OGNI_GUASTO_NOMINA_IL_SUO_ANELLO(self):
+        e = self._esame()
+        self.assertEqual(set(e.GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_cin.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        if e.CHIEDE_SPORTELLO in " ".join(e.condizione().split()):
+            self.assertEqual(codice, 1, testo[-3000:])
+            self.assertRegex(testo, r"ROSSO su \d+ anelli: %s\s*$" % re.escape(e.ANELLO_SPORTELLO))
+        else:
+            self.assertEqual(codice, 0, testo[-3000:])
+            self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_NON_SI_SCRIVE_E_UN_GUASTO_NEMMENO(self):
+        from unittest import mock
+        e = self._esame()
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno pubblica")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "pulsanti-liberi"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno pubblica", muto.getvalue())
 
     def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
         e = self._esame()
@@ -17942,6 +18125,7 @@ class TestLEsameDelleCateneAdminNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "CATENA_12": ("muta", "onesta"),  # il rapporto conta usciti anche i messaggi mai partiti
         "CATENA_13": ("obblighi",),       # si cancella un host con un ospite pagato in arrivo
         "CATENA_14": ("vede", "ferma"),   # elenco vuoto col guasto dentro · «accolta» che non sospende
+        "CATENA_15": ("vede", "scrive"),  # ogni casa risulta a posto, qualunque prezzo si scriva
     }
 
     def test_COL_GUASTO_DENTRO_NON_SCRIVE_MAI(self):
@@ -19470,6 +19654,8 @@ class TestOgniCancellazioneDichiaraSeAzzeraIByte(unittest.TestCase):
         "fase86_email.py": (True, "la coda delle email fallite: indirizzo, oggetto e testo "
                                   "dell'email (voucher, PIN di check-in, link)"),
         "fase205_segnalazioni.py": (True, "nome, email e racconto di chi segnala un annuncio"),
+        "fase190_rate_parity.py": (True, "la casa dell'host che si cancella e i prezzi che "
+                                         "faceva altrove; la tabella ha posto per un'email"),
     }
 
     def _censimento(self):

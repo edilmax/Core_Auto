@@ -106,6 +106,10 @@ Core_Auto/
    chiude il giro orario, che ha la protezione anti-doppio di Stripe (il bonifico dalla banca no).
 6. **Contabilità** (`fase177`) — libro giornale **append-only** con catena di hash: ogni riga è
    firmata e una manomissione si vede. Da qui escono estratti certificati e report **DAC7**.
+8. **Prezzi sugli altri siti** (`fase190`) — nel pannello admin una **persona** guarda la stessa
+   casa altrove e scrive il prezzo che vede; il server rifà il nostro e, se da noi costa di più,
+   avvisa il fondatore, che chiama l'host. Nessun robot sugli altri siti e nessun obbligo di parità
+   per l'host: è vietato (voce 314).
 
 ## 5. 💶 Tariffe — la verità (questa e nessun'altra)
 

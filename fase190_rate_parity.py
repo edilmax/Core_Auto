@@ -1,34 +1,37 @@
 """
-CORE_AUTO - Fase 190: RATE PARITY & BLINDO PREZZI ("prezzo pari o inferiore altrove").
+CORE_AUTO - Fase 190: IL CONTROLLO A CAMPIONE DEI PREZZI SU BOOKING E AIRBNB (voce 314).
 
-STRATEGIA 2 (fondatore, 2026-07-23). Tuteliamo l'ospite (e la competitivita' di BookinVIP)
-evitando che l'Host gonfi il prezzo da noi rispetto a Booking/Airbnb:
- 1. CLAUSOLA contrattuale di parita' tariffaria (testo nel Contratto Host / termini) — vincola
-    l'Host a garantire su BookinVIP un prezzo pari o INFERIORE a quello sulle altre piattaforme;
- 2. tasto "SEGNALA PREZZO PIU' BASSO": l'ospite segnala con uno scatto se ha trovato la stessa
-    struttura a meno altrove (OTA, prezzo, link) — questo modulo lo REGISTRA;
- 3. PREMIO/PENALIZZAZIONE di VISIBILITA': chi rispetta la parita' prende il "Badge Prezzo VIP" e
-    priorita' nei risultati; chi ha violazioni aperte viene penalizzato nel ranking.
+Deciso dal fondatore (30/9 e 23/12/2026): nessun obbligo di parita' per contratto, nessun robot
+sulle pagine degli altri siti. Il pannello admin sceglie case online e notti libere e calcola il
+NOSTRO prezzo; una PERSONA guarda la stessa casa sull'altro sito e scrive il prezzo che vede; se da
+noi costa di piu' il fondatore lo sa e chiama l'host. Una casa mai guardata, o guardata da piu' di
+`GIORNI_VALIDITA`, e' «da controllare», mai a posto. Lo usano GET e POST `/api/admin/parita`
+(fase83).
 
-Questo modulo e' il CUORE PURO+testabile: lo STORE (`parity_reports`) + il calcolo dello STATO di
-parita' per annuncio + il segnale di VISIBILITA' (puro) che il motore di ricerca/SEO (fase173)
-potra' usare. NON tocca il ranking da solo: e' un segnale che chi ordina i risultati puo' leggere.
-DORMIENTE finche' non viene cablato (endpoint di segnalazione + lettura del segnale nel ranking).
+⛔ `punteggio_visibilita` e' SPENTO e non si accende: far scendere nei risultati chi altrove costa
+meno e' un obbligo di parita' indiretto (Reg. UE 2022/720 art. 5; L. 124/2017 art. 1 c. 166).
 
-STDLIB pura (sqlite3). Soldi: NESSUNO qui (solo segnalazioni + un segnale di ordinamento).
+STDLIB pura (sqlite3). Soldi: NESSUNO qui.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import sqlite3
 import time as _time
-from typing import Any, Callable, Dict, List, Optional
+import zlib
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import urlencode
 
 # scostamento minimo perche' una segnalazione "sotto di poco" non penalizzi per rumore/valute
 TOLLERANZA_BPS = 200                  # 2%: sotto questa differenza non e' una vera violazione
 BONUS_BADGE_VIP = 15                  # spinta di ranking per chi garantisce la parita' (0 violazioni)
 PENALITA_VIOLAZIONE = 40             # penalita' di ranking per violazioni aperte verificate
 
-STATI = ("aperto", "verificato", "respinto", "risolto")
+STATI = ("aperto", "verificato", "respinto", "risolto", "assente")
+OTA = ("booking", "airbnb", "vrbo", "expedia", "agoda")     # ognuno col suo nome, mai «altri»
+ESITI = ("costa_di_piu", "a_posto", "assente", "da_controllare")
+GIORNI_VALIDITA = 30                  # un prezzo visto prima non dice piu' niente
 
 
 def _i(v: Any, d: int = 0) -> int:
@@ -70,6 +73,38 @@ def punteggio_visibilita(base: Any, stato: Dict[str, Any]) -> int:
     return max(0, b)
 
 
+def scegli_notti(righe: Dict[str, Dict[str, Any]], seme: str) -> Optional[Tuple[str, str]]:
+    """PURO: (arrivo, partenza) fra i giorni liberi del calendario (`stato_range`), o None. Due
+    notti, o il minimo chiesto dall'host; una se due di fila non ci sono. Il punto da cui si cerca
+    cambia col `seme` (casa e giorno): notti sempre uguali si potrebbero abbassare apposta."""
+    libere = sorted(g for g, r in righe.items()
+                    if not r["chiuso"] and r["unita_occupate"] < r["unita_totali"]
+                    and r["prezzo_netto_cents"] > 0)
+    if not libere:
+        return None
+    da = zlib.crc32(seme.encode("utf-8")) % len(libere)
+    insieme = set(libere)
+    for quante in (2, 1):
+        for g in libere[da:] + libere[:da]:
+            arrivo, n = _dt.date.fromisoformat(g), max(quante, _i(righe[g]["min_notti"], 1))
+            if all((arrivo + _dt.timedelta(k)).isoformat() in insieme for k in range(n)):
+                return g, (arrivo + _dt.timedelta(n)).isoformat()
+    return None
+
+
+def link_di_ricerca(titolo: str, citta: str, check_in: str, check_out: str, ospiti: int,
+                    valuta: str) -> Dict[str, str]:
+    """PURO: per ogni sito la ricerca gia' pronta con casa, citta', notti e ospiti. La apre una
+    persona: il nostro server quelle pagine non le legge mai."""
+    cosa = "%s %s" % (titolo, citta)
+    link = {sito: "https://www.google.com/search?" + urlencode({"q": "site:%s.com %s" % (sito, cosa)})
+            for sito in OTA}
+    link["booking"] = "https://www.booking.com/searchresults.html?" + urlencode({
+        "ss": cosa, "checkin": check_in, "checkout": check_out, "group_adults": ospiti,
+        "no_rooms": 1, "selected_currency": valuta})
+    return link
+
+
 class _ConnCondivisa:
     def __init__(self, con: sqlite3.Connection) -> None:
         object.__setattr__(self, "_con", con)
@@ -99,13 +134,19 @@ class GestoreRateParity:
         self._ora = orologio or (lambda: int(_time.time()))
         self.inizializza_schema()
 
-    def _apri(self) -> sqlite3.Connection:
+    @contextmanager
+    def _apri(self) -> Iterator[sqlite3.Connection]:
         con = self._cf()
-        con.row_factory = sqlite3.Row
-        return con
+        try:
+            con.row_factory = sqlite3.Row
+            with con:
+                yield con
+        finally:
+            con.close()
 
     def inizializza_schema(self) -> None:
         with self._apri() as con:
+            con.execute("PRAGMA journal_mode=WAL")      # chi legge l'elenco non ferma chi scrive
             con.execute("""CREATE TABLE IF NOT EXISTS parity_reports (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 alloggio_slug TEXT NOT NULL,
@@ -117,29 +158,69 @@ class GestoreRateParity:
                 valuta TEXT NOT NULL DEFAULT 'EUR',
                 stato TEXT NOT NULL DEFAULT 'aperto',
                 creato_ts INTEGER NOT NULL,
-                risolto_ts INTEGER NOT NULL DEFAULT 0)""")
+                risolto_ts INTEGER NOT NULL DEFAULT 0,
+                alloggio_num INTEGER NOT NULL DEFAULT 0,
+                check_in TEXT NOT NULL DEFAULT '',
+                check_out TEXT NOT NULL DEFAULT '',
+                ospiti INTEGER NOT NULL DEFAULT 0)""")
             con.execute("CREATE INDEX IF NOT EXISTS ix_pr_slug "
                         "ON parity_reports(alloggio_slug, stato)")
 
     def segnala(self, *, alloggio_slug: Any, ota_nome: Any, ota_prezzo_cents: Any,
                 nostro_prezzo_cents: Any, ospite_email: str = "", ota_url: str = "",
-                valuta: str = "EUR") -> Optional[int]:
-        """Registra una segnalazione. Il suo STATO iniziale dipende dai numeri: se il prezzo
-        nostro supera davvero l'OTA (oltre tolleranza) nasce 'aperto' (da verificare), altrimenti
-        'respinto' subito (segnalazione infondata: da noi non costa di piu'). Ritorna l'id o None."""
-        slug = _norm(alloggio_slug)
-        if not slug or _i(ota_prezzo_cents, 0) <= 0:
+                valuta: str = "EUR", alloggio_num: Any = 0, check_in: str = "",
+                check_out: str = "", ospiti: Any = 0, assente: bool = False) -> Optional[int]:
+        """Registra un confronto. Il suo STATO iniziale dipende dai numeri: se il prezzo
+        nostro supera davvero l'OTA (oltre tolleranza) nasce 'aperto', altrimenti 'respinto'
+        (da noi non costa di piu'); 'assente' se la casa su quel sito non c'e'. Ritorna l'id o None.
+        `alloggio_num` e' il numero della casa nel catalogo: non si riusa mai, l'indirizzo si'."""
+        slug = str(alloggio_slug or "")     # com'e' scritto: il catalogo distingue le maiuscole
+        if not slug or (_i(ota_prezzo_cents, 0) <= 0 and not assente):
             return None
-        stato = "aperto" if e_violazione(nostro_prezzo_cents, ota_prezzo_cents) else "respinto"
+        stato = ("assente" if assente else
+                 "aperto" if e_violazione(nostro_prezzo_cents, ota_prezzo_cents) else "respinto")
         with self._apri() as con:
             cur = con.execute(
                 "INSERT INTO parity_reports (alloggio_slug, ospite_email, ota_nome, ota_url, "
-                "nostro_prezzo_cents, ota_prezzo_cents, valuta, stato, creato_ts) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "nostro_prezzo_cents, ota_prezzo_cents, valuta, stato, creato_ts, alloggio_num, "
+                "check_in, check_out, ospiti) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (slug, _norm(ospite_email), str(ota_nome or "")[:80], str(ota_url or "")[:500],
-                 _i(nostro_prezzo_cents), _i(ota_prezzo_cents), (valuta or "EUR").upper(),
-                 stato, int(self._ora())))
+                 _i(nostro_prezzo_cents), 0 if assente else _i(ota_prezzo_cents),
+                 (valuta or "EUR").upper(), stato, int(self._ora()), _i(alloggio_num),
+                 str(check_in), str(check_out), _i(ospiti)))
             return cur.lastrowid
+
+    def controlli(self) -> Dict[int, List[Dict[str, Any]]]:
+        """Per ogni casa (il suo numero) l'ULTIMO confronto fatto su ogni sito."""
+        with self._apri() as con:
+            righe = con.execute(
+                "SELECT * FROM parity_reports WHERE id IN (SELECT MAX(id) FROM parity_reports "
+                "GROUP BY alloggio_num, ota_nome) ORDER BY id").fetchall()
+        fatti: Dict[int, List[Dict[str, Any]]] = {}
+        for r in righe:
+            fatti.setdefault(int(r["alloggio_num"]), []).append(dict(r))
+        return fatti
+
+    def esito(self, alloggio_num: Any,
+              controlli: Dict[int, List[Dict[str, Any]]]) -> Dict[str, Any]:
+        """Uno degli ESITI, dai `controlli()`. Su un sito dove costava meno la casa resta «costa di
+        piu'» finche' quel sito non si riguarda; «a posto» vuole un prezzo visto da poco."""
+        ultimi = controlli.get(_i(alloggio_num), [])
+        piu_bassi = [c for c in ultimi if c["stato"] in ("aperto", "verificato")]
+        limite = int(self._ora()) - GIORNI_VALIDITA * 86400
+        freschi = {c["stato"] for c in ultimi if c["creato_ts"] >= limite}
+        esito = ("costa_di_piu" if piu_bassi else "a_posto" if "respinto" in freschi else
+                 "assente" if "assente" in freschi else "da_controllare")
+        return {"esito": esito, "piu_bassi": piu_bassi,
+                "ultimo_ts": max([c["creato_ts"] for c in ultimi], default=0)}
+
+    def cancella_alloggio(self, alloggio_slug: Any) -> int:
+        """Via tutti i confronti di una casa: la toglie l'host (fase83) o si cancella l'host
+        (fase156). Si chiama PRIMA di togliere la casa: dopo, nessuno saprebbe piu' quali sono."""
+        with self._apri() as con:
+            con.execute("PRAGMA secure_delete=ON")      # via anche dai byte del file
+            return con.execute("DELETE FROM parity_reports WHERE alloggio_slug=?",
+                               (str(alloggio_slug),)).rowcount
 
     def risolvi(self, report_id: Any, esito: str) -> bool:
         """Admin: chiude una segnalazione. esito in {'verificato','respinto','risolto'}."""
@@ -154,7 +235,7 @@ class GestoreRateParity:
     def stato_parita(self, alloggio_slug: Any) -> Dict[str, Any]:
         """Segnale per il ranking: quante violazioni aperte/verificate ha l'annuncio, e se merita
         il Badge Prezzo VIP (nessuna violazione aperta ne' verificata)."""
-        slug = _norm(alloggio_slug)
+        slug = str(alloggio_slug)
         with self._apri() as con:
             ap = con.execute("SELECT COUNT(*) c FROM parity_reports WHERE alloggio_slug=? "
                              "AND stato='aperto'", (slug,)).fetchone()["c"]
@@ -178,8 +259,11 @@ class GestoreRateParity:
 
 
 def crea_gestore_rate_parity(percorso: str, *, orologio: Any = None) -> GestoreRateParity:
-    """Factory. DORMIENTE finche' non lo si cabla (endpoint segnalazione + lettura del segnale
-    di visibilita' nel ranking di ricerca)."""
+    if percorso == ":memory:":
+        # una connessione sola: ogni `connect(":memory:")` apre un archivio nuovo e vuoto
+        unica = _ConnCondivisa(sqlite3.connect(":memory:", check_same_thread=False))
+        return GestoreRateParity(lambda: unica, orologio=orologio)  # type: ignore[arg-type,return-value]
+
     def _cf() -> sqlite3.Connection:
         return sqlite3.connect(percorso, timeout=30)   # bug #36: aspetta il turno sotto contesa
     return GestoreRateParity(_cf, orologio=orologio)

@@ -387,7 +387,7 @@
 const API = location.origin.startsWith('http') ? '' : 'http://127.0.0.1:8080';
 const SERVIZI = ['wifi','piscina','parcheggio','aria_condizionata','animali_ammessi','colazione'];
 const SUPP = ['it','en','es','fr','de','pt','ja','zh'];
-let I18N = {ui:{},servizi:{}}, LANG = 'it', QUOTE = null, attivi = new Set(), GEO = null;
+let I18N = {ui:{},servizi:{}}, LANG = 'it', QUOTE = null, attivi = new Set(), GEO = null, APERTURA = null;
 
 function t(k){ return (I18N.ui && I18N.ui[k]) || k; }
 // SICUREZZA: i campi dell'host (titolo/citta/paese/foto) arrivano dal DB COSI' COME LI HA
@@ -515,6 +515,7 @@ function cardHtml(a){
     ${a.cancellazione_gratuita ? `<div style="margin:.15rem 0"><span class="badge green">✔ ${t('badge_cancellazione')}</span></div>` : (a.politica_cancellazione==='non_rimborsabile' ? `<div style="margin:.15rem 0"><span class="badge" style="background:var(--giallo-bg);color:var(--oro)">🔒 ${t('non_rimb')}</span></div>` : '')}
     ${a.finestra_ci?`<div style="margin:.15rem 0"><span class="badge green">📅 ${a.finestra_ci} → ${a.finestra_co}</span></div>`:''}
     <div class="meta">📍 ${esc(a.citta)}${a.paese?', '+esc(a.paese):''}${a.distanza_m!=null?' · <b>'+fmtDist(a.distanza_m)+'</b>':(a.centro_distanza_m!=null?' · 📍 '+fmtCentro(a.centro_distanza_m):'')}</div>
+    ${a.cin?`<div class="meta">CIN: ${esc(a.cin)}</div>`:''}
     <button data-slug="${esc(a.slug)}">${t('dettaglio')}</button></div>`;
 }
 
@@ -627,7 +628,7 @@ async function caricaMappaPin(){
       const prezzo = (p.prezzo_cents!=null && typeof money==='function') ? money(p.prezzo_cents,p.valuta||'EUR') : '';
       const tit=esc(p.titolo);
       const m=L.marker([lat,lon]).addTo(LLAYER);
-      m.bindPopup('<b>'+tit+'</b><br>'+prezzo+'<br><a href="#" onclick="apri(\''+esc(p.slug)+'\');return false;">'+mt('vedi')+' →</a>');
+      m.bindPopup('<b>'+tit+'</b><br>'+prezzo+'<br>'+(p.cin?'CIN: '+esc(p.cin)+'<br>':'')+'<a href="#" onclick="apri(\''+esc(p.slug)+'\');return false;">'+mt('vedi')+' →</a>');
       bounds.push([lat,lon]);
     });
     if(bounds.length) LMAP.fitBounds(bounds,{padding:[30,30],maxZoom:14});
@@ -699,8 +700,12 @@ let BUONO='';
 })();
 
 async function apri(slug){
+  // Voce 436: vale l'ultima casa toccata. Una risposta lenta di quella di prima non scrive piu' niente:
+  // l'ospite leggeva il nome di una casa e ne prenotava un'altra.
+  const mia = APERTURA = {};
   try{
     const a = await api('/api/catalogo/'+encodeURIComponent(slug)+'?lang='+LANG);
+    if(mia!==APERTURA) return;
     if(a.errore){ alert(t('errore')+': '+fraseErrore(a.errore)); return; }
     const imgs = (a.immagini||[]).map(i=>i.url).filter(Boolean);
     LB_IMGS = imgs;
@@ -723,12 +728,15 @@ async function apri(slug){
     // CIN: esposizione OBBLIGATORIA negli annunci italiani (Reg. UE 2024/1028 + DL 145/2023)
     document.getElementById('mCin').textContent = a.cin ? ('CIN: ' + a.cin) : '';
     document.getElementById('mMsg').innerHTML='';
+    // il prezzo della casa di prima sparisce col suo titolo: finche' non arriva il nuovo non si prenota
+    QUOTE=null; document.getElementById('mQuote').innerHTML=''; document.getElementById('btnPrenota').style.display='none';
     // il modulo di segnalazione si apre con l'indirizzo di QUESTO annuncio gia' scritto (fase205)
     document.getElementById('mSegnala').href='/contatti?lang='+LANG+'&annuncio='+encodeURIComponent(location.origin+'/?apri='+encodeURIComponent(slug))+'#segnala';
     // recensioni verificate (solo chi ha pagato)
     const rec = document.getElementById('mRecensioni'); rec.innerHTML='';
     try{
       const rr = await api('/api/recensioni/'+encodeURIComponent(slug));
+      if(mia!==APERTURA) return;
       if(rr.recensioni && rr.recensioni.length){
         rec.innerHTML = barreCategorie(rr.riepilogo) + '<div style="margin:.5rem 0;font-size:.9rem">'+
           rr.recensioni.slice(0,4).map(x=>{
@@ -739,10 +747,14 @@ async function apri(slug){
       }
     }catch(e){console.warn('bookinvip-ospite',e)}
     const FONTE = new URLSearchParams(location.search).get('fonte')||'marketplace';
+    const soggiorno = ()=>['checkin','checkout','ospiti'].map(i=>document.getElementById(i).value).join();
+    const chiesto = soggiorno();
     const q = await api('/api/concierge/quote', {method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({alloggio_id:slug, check_in:document.getElementById('checkin').value,
         check_out:document.getElementById('checkout').value, party:parseInt(document.getElementById('ospiti').value)||1,
         fonte:FONTE, valuta_ospite:valutaOspite(), credito_token:BUONO||undefined})});
+    if(mia!==APERTURA) return;
+    if(chiesto!==soggiorno()) return apri(slug);   // date o ospiti cambiati mentre arrivava: si rifa' con quelli nuovi
     const mq = document.getElementById('mQuote');
     if(q.quote_token){
       QUOTE = q.quote_token;
@@ -833,6 +845,9 @@ async function apri(slug){
         || q.errore==='troppi_ospiti');
       mq.innerHTML=`<div class="msg err">${esc(guasto ? fraseErrore(q.errore) : t('non_disp'))}</div>`;
       document.getElementById('btnPrenota').style.display='none'; }
+    document.getElementById('modal').dataset.slug=slug;   // lo legge la chat (voce 433)
+    document.getElementById('cbPannello').hidden=true;    // gia' aperta coprirebbe «Prenota» (voce 437)
+    document.getElementById('cbApri').setAttribute('aria-expanded','false');
     document.getElementById('modal').classList.add('open');
   }catch(e){ alert(t('errore')+': '+e.message); }
 }
@@ -1039,12 +1054,9 @@ document.getElementById('lang').value = LANG;
         msgs=document.getElementById('cbMsgs'), form=document.getElementById('cbForm'),
         input=document.getElementById('cbInput');
   if(!apri||!pan||!msgs||!form||!input) return;
-  let salutato=false, occupato=false, slugCorrente='';
-  // contesto: se l'ospite ha appena aperto una scheda, il concierge lo SA (desk vero)
-  document.addEventListener('click', e=>{
-    const b=e.target.closest && e.target.closest('#risultati button[data-slug]');
-    if(b) slugCorrente=b.dataset.slug||'';
-  }, true);
+  let salutato=false, occupato=false;
+  // contesto: se l'ospite ha una scheda aperta, il concierge lo SA (desk vero); chiusa, si cerca
+  const casa=document.getElementById('modal');
   function riga(testo, mio){
     const d=document.createElement('div'); d.className=mio?'io':'bot';
     d.textContent=testo; msgs.appendChild(d); msgs.scrollTop=msgs.scrollHeight;
@@ -1060,7 +1072,8 @@ document.getElementById('lang').value = LANG;
   // solo, ma se l'ospite l'ha gia' aperto o chiuso non inseguisce nessuno.
   setTimeout(function(){
     let vista=false; try{ vista=sessionStorage.getItem('cbVista')==='1'; }catch(e){ console.warn('bookinvip-ospite', e); }
-    if(!vista && pan.hidden){ apri.click(); }
+    // toccata una casa non si presenta piu': da telefono coprirebbe «Prenota» (voce 437)
+    if(!vista && pan.hidden && !APERTURA){ apri.click(); }
   }, 30000);
   // gestore d'invio DIRETTO sull'id: la guardia test_i_moduli_hanno_un_gestore_di_invio
   // pretende getElementById('cbForm').onsubmit nel sorgente (forme indirette = tasto morto)
@@ -1076,7 +1089,7 @@ document.getElementById('lang').value = LANG;
       const pm=parseFloat((document.getElementById('prezzomax')||{}).value);
       const op=(document.getElementById('ospiti')||{}).value;
       const r=await api('/api/chatbot',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({testo:testo, lang:LANG, slug:slugCorrente,
+        body:JSON.stringify({testo:testo, lang:LANG, slug:casa.classList.contains('open')?casa.dataset.slug:'',
                              check_in:ci?ci.value:'', check_out:co?co.value:'',
                              citta:(document.getElementById('citta')||{}).value||'',
                              party:parseInt(op,10)||null,
@@ -1087,9 +1100,10 @@ document.getElementById('lang').value = LANG;
       if(r&&r.lista&&r.lista.length){ for(const it of r.lista){
         const b=document.createElement('button'); b.type='button'; b.className='bot cbAnnuncio';
         const t1=document.createElement('b'); t1.textContent=it.titolo||it.slug;
-        const t2=document.createElement('span'); t2.textContent=' — '+(it.prezzo||'');
+        const t2=document.createElement('span'); t2.textContent=' — '+(it.prezzo||'')+(it.cin?' · CIN: '+it.cin:'');
         b.appendChild(t1); b.appendChild(t2);
-        b.onclick=()=>{ apri(it.slug); };
+        // voce 433: qui `apri` e' il pulsante 💬, e la chat aperta copre «Prenota»: la si chiude
+        b.onclick=()=>{ apri.onclick(); window.apri(it.slug); };
         msgs.appendChild(b); msgs.scrollTop=msgs.scrollHeight;
       } }
     }catch(err){ riga(typeof t==='function'?t('errore'):String(err.message||err), false); }

@@ -8,8 +8,11 @@ admin.html/index.html (copia-incolla cross-pagina) — dentro il handler del
 bottone "💶 Prezzi": ReferenceError alla prima cella con prezzo, calendario
 prezzi MORTO nel browser mentre la suite era verde (gap #1: niente E2E).
 """
+import json
 import os
 import re
+import shutil
+import subprocess  # nosec B404 - si lancia solo node, sui pezzi veri della pagina
 import unittest
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -106,7 +109,7 @@ class TestNessunaCasellaDiPrezzoPARTEGIASCRITTA(unittest.TestCase):
     def test_ogni_casella_di_prezzo_RIFIUTA_il_vuoto(self):
         """⛔ IL VUOTO NON E' ZERO, ma il pannello lo trasformava in zero.
 
-        `BV.toCents` fa `parseFloat(maj)||0` (deploy/app.js:91): svuotare la casella e
+        Per `BV.toCents` (deploy/app.js) una casella vuota vale zero: svuotarla e
         premere il pulsante aprirebbe le notti IN REGALO, con un «✅» in faccia. E' il
         difetto che nasce dalla riparazione di sopra, quindi la riparazione porta con se'
         il suo rifiuto — e questa guardia pretende che ci sia per OGNI casella di prezzo
@@ -127,6 +130,117 @@ class TestNessunaCasellaDiPrezzoPARTEGIASCRITTA(unittest.TestCase):
             senza_rifiuto, [],
             "queste caselle di prezzo non rifiutano il vuoto, e un vuoto vale ZERO: %s "
             "(lette %d caselle dal pannello)" % (", ".join(senza_rifiuto), len(ids)))
+
+
+class TestLaCifraScrittaDaUnaPersona(unittest.TestCase):
+    """Voce 435: «1.200,00» metteva la casa in vendita a un euro e venti. In una casella `type=number`
+    il browser butta via un separatore PRIMA che la pagina legga, e quello che resta e' «1.20000».
+    Le caselle che muovono soldi sono di testo e le legge `BV.toCents`; se la cifra si puo' leggere
+    in due modi non parte niente.
+    COSA NON ESAMINA: i calcolatori che non mandano niente al server (`SOLO_CONTI`), il filtro del
+    prezzo nella ricerca dell'ospite, e che cosa scrive davvero una tastiera (lo fa il browser)."""
+
+    SOLO_CONTI = {"tr_prezzo", "dp_base", "dp_occ"}
+    PAGINE_COI_SOLDI = ("host.html", "admin.html")
+    RE_LETTE = re.compile(r"[tT]oCents\(\s*document\.getElementById\('([^']+)'(?:\+i)?\)\.value")
+
+    def _node(self, programma):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: i pezzi della pagina non si possono eseguire qui")
+        e = subprocess.run([node, "-"], input=programma, capture_output=True,  # nosec B603  # noqa: S603
+                           text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(0, e.returncode, e.stderr[-900:])
+        return json.loads(e.stdout)
+
+    def _leggi_cifre(self, coppie):
+        """Centesimi letti da `BV.toCents` (app.js vero) per ogni (scritto, valuta); None = si ferma."""
+        return self._node("const window = {}, document = {};\n%s\nconsole.log(JSON.stringify(%s.map("
+                          "([t, v]) => window.BV.toCents(t, v))));" % (_testo("app.js"), json.dumps(coppie)))
+
+    def test_le_caselle_dei_soldi_sono_di_testo_e_le_legge_una_funzione_sola(self):
+        trovate, sbagliate = set(), []
+        for pagina in self.PAGINE_COI_SOLDI:
+            t = _testo(pagina)
+            for nome in set(self.RE_LETTE.findall(t)):
+                trovate.add(nome)
+                tag = re.search(r'<input[^>]*\bid="%s(?:\$\{i\})?"[^>]*>' % re.escape(nome), t)
+                self.assertIsNotNone(tag, "%s: %s non ha un <input>" % (pagina, nome))
+                if 'type="text"' not in tag.group(0) or 'inputmode="decimal"' not in tag.group(0):
+                    sbagliate.append("%s %s" % (pagina, nome))
+            altre = set(re.findall(r"parseFloat\(document\.getElementById\('([^']+)'", t)) - self.SOLO_CONTI
+            self.assertEqual(set(), altre, "%s: soldi letti senza BV.toCents" % pagina)
+        self.assertEqual({"p_prezzo", "p_tax_pp", "d_prezzo", "r_prezzo", "eur_", "pzp_"}, trovate)
+        self.assertEqual([], sbagliate, "qui il browser cambia la cifra prima che la leggiamo noi")
+
+    def test_la_stessa_cifra_scritta_in_ogni_modo_vale_uguale(self):
+        """La cifra la compone Python, coi quattro modi di mettere i separatori; la legge la pagina."""
+        attese = {}
+        for cent in (1, 99, 120, 8999, 95050, 99999, 100000, 120000, 120050, 1234500, 123456789):
+            intero, resto = divmod(cent, 100)
+            for migliaia, virgola in (("", "."), ("", ","), (".", ","), (",", ".")):
+                scritto = "{:,}".format(intero).replace(",", migliaia)
+                attese[scritto + virgola + "%02d" % resto, "EUR"] = cent
+                if resto % 10 == 0:
+                    attese[scritto + virgola + "%d" % (resto // 10), "EUR"] = cent
+                if not resto:
+                    attese[scritto, "EUR"] = cent
+                    attese[scritto, "JPY"] = intero
+                    attese[" " + scritto + " ", "EUR"] = cent
+        attese["", "EUR"] = 0        # il vuoto lo rifiuta gia' chi chiama
+        self.assertGreater(len(attese), 60, "PREMESSA: le scritture provate sono poche")
+        coppie = sorted(attese)
+        lette = dict(zip(coppie, self._leggi_cifre(coppie)))
+        self.assertEqual({}, {c: (attese[c], lette[c]) for c in coppie if attese[c] != lette[c]})
+
+    def test_una_cifra_che_si_legge_in_due_modi_non_diventa_un_numero(self):
+        """Le prime tre sono quello che un `type=number` lasciava di «1.200,00», «1.200,50», «1.200.000»."""
+        coppie = [(t, "EUR") for t in (
+            "1.20000", "1.20050", "1.200000", "0.125", "1.2000", "1.20.30", "1.200.5", "1,2,3", "1.200,00,1",
+            "1 200", "-5", "+5", "12e3", "abc", "€ 5", ".", ",50", "0.500", "0,500", "1200.500")]
+        coppie += [("1200.50", "JPY"), ("1200,5", "JPY"), ("1.200,50", "JPY")]
+        lette = self._leggi_cifre(coppie)
+        self.assertEqual([], [(c, n) for c, n in zip(coppie, lette) if n is not None])
+
+    def _premo(self, bottone, campi):
+        """(quello che parte verso il server, la scritta) premendo il pulsante vero di `host.html`."""
+        pezzi = re.findall(r"(?ms)^document\.getElementById\('%s'\)\.onclick = async \(\)=>\{.*?^\};"
+                           % bottone, _testo("host.html"))
+        self.assertEqual(1, len(pezzi), "PREMESSA: il pulsante %s non si trova" % bottone)
+        return self._node("""const window = {}, nodi = {}, scritti = %s;
+const document = {getElementById: id => nodi[id] || (nodi[id] =
+  {value: id in scritti ? scritti[id] : '2', checked: false, textContent: ''})};
+%s
+const toCents = window.BV.toCents, T = k => k, fraseErrore = c => c, confirm = () => true, CURRENT_VALUTA = 'EUR';
+const nuovaChiaveInvio = () => 'chiave', casaInvio = () => 'casa', CASE_SENZA_RISPOSTA = new Set();
+const caricaMiei = () => {}, PIN_MANUALE = false, BASE_CARICATO = 0;
+let CHIAVE_INVIO = null, partito = null;
+const post = async (u, corpo) => { partito = corpo; return {status: 422, data: {errore: 'risposta_finta'}}; };
+%s
+nodi['%s'].onclick().then(() => console.log(JSON.stringify([partito,
+  Object.keys(nodi).filter(k => k.startsWith('msg')).map(k => nodi[k].textContent).join(' ')])));
+""" % (json.dumps(campi), _testo("app.js"), pezzi[0], bottone))
+
+    def test_i_tre_pulsanti_dell_host_si_fermano_davanti_a_una_cifra_non_chiara(self):
+        annuncio = {"p_valuta": "EUR", "p_paese": "FR", "p_slug": "", "p_tax_pp": "2,50"}
+        for bottone, casella, voce, altre in (
+                ("btnPubblica", "p_prezzo", "prezzo_notte_cents", annuncio),
+                ("btnPubblica", "p_tax_pp", "tassa_pp_notte_cents", dict(annuncio, p_prezzo="95")),
+                ("btnDisp", "d_prezzo", "prezzo_netto_cents", {}),
+                ("btnRange", "r_prezzo", "prezzo_netto_cents", {})):
+            with self.subTest(bottone=bottone, casella=casella):
+                partito, _detto = self._premo(bottone, dict(altre, **{casella: "1.200,50"}))
+                self.assertEqual(120050, (partito or {}).get(voce))
+                partito, detto = self._premo(bottone, dict(altre, **{casella: "1.20000"}))
+                self.assertIsNone(partito, "la cifra non e' chiara ed e' partita lo stesso")
+                self.assertIn("cifra_non_chiara", detto)
+
+    def test_la_frase_che_spiega_c_e_in_tutte_le_lingue(self):
+        frasi = self._node("const window = {}, document = {};\n%s\nconsole.log(JSON.stringify(Object.keys("
+                           "window.BV.ERR_AUTH).map(l => window.BV.fraseErrore('cifra_non_chiara', l))));"
+                           % _testo("app.js"))
+        self.assertEqual((8, 8), (len(frasi), len(set(frasi))))
+        self.assertEqual([], [f for f in frasi if "1200" not in f])
 
 
 class TestUnEtichettaDiStatoNonNominaUnaCAUSASOLA(unittest.TestCase):
@@ -290,8 +404,8 @@ class TestLaMonetaDellAnnuncioSiVedeAccantoAlPrezzoEAllaTassa(unittest.TestCase)
         self.assertIsNotNone(corpo, "manca la funzione che scrive la moneta accanto alle caselle")
         c = corpo.group(1)
         self.assertIn(".val-ann", c)
-        self.assertIn("BV.valExp(", c, "il passo delle caselle non segue i decimali della valuta")
-        self.assertIn(".step", c)
+        self.assertIn("BV.valExp(", c, "la tastiera delle caselle non segue i decimali della valuta")
+        self.assertRegex(c, r"\.inputMode=e>0\?'decimal':'numeric'")
         self.assertRegex(t, r"(\w+)=document\.getElementById\('p_valuta'\);[^}]*\1\.addEventListener"
                             r"\('change',\s*mostraValutaAnnuncio\)",
                          "cambiando valuta l'etichetta resterebbe sulla moneta di prima")

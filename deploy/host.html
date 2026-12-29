@@ -377,7 +377,7 @@
       </div>
       <label><span data-i18n="l_valuta">Valuta (la tua moneta)</span> <span class="hint" data-i18n="h_valuta">— l'ospite paga in questa</span>
         <select id="p_valuta"></select></label>
-      <label id="lPrezzo"><span data-i18n="l_prezzo_osp">Prezzo/notte che vede l'ospite</span><b class="val-ann"></b> <span class="hint" data-i18n="h_prezzo_osp">— nella tua valuta; ricevi questo meno la commissione (5% diretto / 10% marketplace), 0% all'ospite</span><input type="number" id="p_prezzo" step="0.01" min="0"></label>
+      <label id="lPrezzo"><span data-i18n="l_prezzo_osp">Prezzo/notte che vede l'ospite</span><b class="val-ann"></b> <span class="hint" data-i18n="h_prezzo_osp">— nella tua valuta; ricevi questo meno la commissione (5% diretto / 10% marketplace), 0% all'ospite</span><input type="text" inputmode="decimal" id="p_prezzo"></label>
       <label class="full"><span data-i18n="l_pol">Politica di cancellazione</span> <span class="hint" data-i18n="h_pol">— la sceglie l'host, l'ospite la vede prima di prenotare</span>
         <select id="p_pol">
           <option value="flessibile" data-i18n="pol_fles">Gratuita fino a 24h prima (consigliata)</option>
@@ -385,7 +385,7 @@
           <option value="rigida" data-i18n="pol_rig">Gratuita fino a 30 giorni prima (poi 50%, niente sotto i 7 giorni)</option>
           <option value="non_rimborsabile" data-i18n="pol_nr">Non rimborsabile (prezzo più basso)</option>
         </select></label>
-      <label class="full"><span data-i18n="l_tax">Tassa di soggiorno — per persona/notte</span><b class="val-ann"></b> <span class="hint" data-i18n="h_tax">— la dichiari TU per la tua città (0 se non c'è). Si scrive come il prezzo, nella moneta dell'annuncio: 2,50 vuol dire 2,50 a persona a notte</span><input type="number" id="p_tax_pp" value="0" min="0" step="0.01"></label>
+      <label class="full"><span data-i18n="l_tax">Tassa di soggiorno — per persona/notte</span><b class="val-ann"></b> <span class="hint" data-i18n="h_tax">— la dichiari TU per la tua città (0 se non c'è). Si scrive come il prezzo, nella moneta dell'annuncio: 2,50 vuol dire 2,50 a persona a notte</span><input type="text" inputmode="decimal" id="p_tax_pp" value="0"></label>
       <label class="full"><span data-i18n="l_tax_max">Tassa — notti massime tassabili</span> <span class="hint" data-i18n="h_tax_max">— 0 = nessun limite</span><input type="number" id="p_tax_max" value="0" min="0"></label>
       <label><span data-i18n="l_sc_sett">Sconto settimana %</span> <span class="hint" data-i18n="h_sc_sett">— per 7+ notti (0 = nessuno)</span><input type="number" id="p_sc_sett" value="0" min="0" max="90"></label>
       <label><span data-i18n="l_sc_mese">Sconto mese %</span> <span class="hint" data-i18n="h_sc_mese">— per 28+ notti (0 = nessuno)</span><input type="number" id="p_sc_mese" value="0" min="0" max="90"></label>
@@ -424,7 +424,7 @@
     <div class="grid">
       <label><span data-i18n="l_giorno">Giorno</span><input type="date" id="d_giorno"></label>
       <label><span data-i18n="l_unita">Unità</span><input type="number" id="d_unita" value="1"></label>
-      <label id="lPrezzo2" class="full"><span data-i18n="l_prezzo_notte">Prezzo/notte</span> <span class="valcur" style="color:var(--testo-tenue)"></span><input type="number" id="d_prezzo" step="0.01" min="0"></label>
+      <label id="lPrezzo2" class="full"><span data-i18n="l_prezzo_notte">Prezzo/notte</span> <span class="valcur" style="color:var(--testo-tenue)"></span><input type="text" inputmode="decimal" id="d_prezzo"></label>
     </div>
     <button id="btnDisp" data-i18n="b_salva">Salva</button>
     <div id="msgDisp"></div>
@@ -437,7 +437,7 @@
       <label><span data-i18n="l_unita">Unità</span><input type="number" id="r_unita" value="1"></label>
       <label><span data-i18n="l_da">Da</span><input type="date" id="r_da"></label>
       <label><span data-i18n="l_a">A</span><input type="date" id="r_a"></label>
-      <label class="full"><span data-i18n="l_prezzo_notte">Prezzo/notte</span> <span class="valcur" style="color:var(--testo-tenue)"></span><input type="number" id="r_prezzo" step="0.01" min="0"></label>
+      <label class="full"><span data-i18n="l_prezzo_notte">Prezzo/notte</span> <span class="valcur" style="color:var(--testo-tenue)"></span><input type="text" inputmode="decimal" id="r_prezzo"></label>
     </div>
     <button id="btnRange" data-i18n="b_apri">Apri periodo</button>
     <div id="msgRange"></div>
@@ -580,7 +580,7 @@ function mostraValutaAnnuncio(){
   const v=(document.getElementById('p_valuta')||{}).value||'EUR';
   const e=BV.valExp(v);
   document.querySelectorAll('.val-ann').forEach(s=>{ s.textContent=' ('+valSym(v)+' '+v+')'; });
-  ['p_prezzo','p_tax_pp'].forEach(id=>{ const i=document.getElementById(id); if(i) i.step=e>0?(1/Math.pow(10,e)).toFixed(e):'1'; });
+  ['p_prezzo','p_tax_pp'].forEach(id=>{ const i=document.getElementById(id); if(i) i.inputMode=e>0?'decimal':'numeric'; });
 }
 (function(){ const sel=document.getElementById('p_valuta'); if(sel){ sel.addEventListener('change', mostraValutaAnnuncio); mostraValutaAnnuncio(); } })();
 
@@ -1137,6 +1137,8 @@ document.getElementById('btnPubblica').onclick = async ()=>{
   const imgs = (window.__foto||[]).concat(document.getElementById('p_img').value.split('\n').map(s=>s.trim()).filter(Boolean));
   const valp = document.getElementById('p_valuta').value || 'EUR';
   const prezzoNuovo = toCents(document.getElementById('p_prezzo').value, valp);
+  // voce 435: una cifra che si legge in due modi non si indovina, e non parte niente
+  if(isNaN(prezzoNuovo) || isNaN(toCents(document.getElementById('p_tax_pp').value, valp))){ m.className='msg err'; m.textContent=fraseErrore('cifra_non_chiara'); return; }
   // LA CHIAVE DELL'INVIO (19/11, un gesto = tre annunci): resta la STESSA finche' il server non
   // risponde «salvato», cosi' un «riprova» dopo una risposta persa aggiorna lo stesso annuncio.
   if(!editing && !CHIAVE_INVIO) CHIAVE_INVIO = nuovaChiaveInvio();
@@ -1342,6 +1344,7 @@ document.getElementById('btnDisp').onclick = async ()=>{
   const m = document.getElementById('msgDisp');
   // vuoto -> zero (BV.toCents): il giorno si aprirebbe in regalo. Si rifiuta qui.
   if(!document.getElementById('d_prezzo').value.trim()){ m.className='msg err'; m.textContent=T('dev_prezzo'); return; }
+  if(isNaN(toCents(document.getElementById('d_prezzo').value, CURRENT_VALUTA))){ m.className='msg err'; m.textContent=fraseErrore('cifra_non_chiara'); return; }
   const r = await post('/api/host/disponibilita', {
     alloggio_id:document.getElementById('d_slug').value, giorno:document.getElementById('d_giorno').value,
     unita_totali:parseInt(document.getElementById('d_unita').value),
@@ -1378,6 +1381,7 @@ document.getElementById('btnRange').onclick = async ()=>{
   const m = document.getElementById('msgRange');
   // vuoto -> zero (BV.toCents): tutte le notti del periodo si aprirebbero in regalo.
   if(!document.getElementById('r_prezzo').value.trim()){ m.className='msg err'; m.textContent=T('dev_prezzo'); return; }
+  if(isNaN(toCents(document.getElementById('r_prezzo').value, CURRENT_VALUTA))){ m.className='msg err'; m.textContent=fraseErrore('cifra_non_chiara'); return; }
   const r = await post('/api/host/disponibilita_range', {
     alloggio_id:document.getElementById('r_slug').value, da:document.getElementById('r_da').value,
     a:document.getElementById('r_a').value, unita_totali:parseInt(document.getElementById('r_unita').value),

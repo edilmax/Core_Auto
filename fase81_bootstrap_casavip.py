@@ -89,6 +89,7 @@ class ConfigCasaVIP:
     db_domanda: str = ":memory:"       # lista d'attesa + credito fondatore (anti-vuoto)
     db_partner: str = ":memory:"       # candidature programma partner (fase201)
     db_segnalazioni: str = ":memory:"  # segnalazioni di contenuti illegali (fase205)
+    db_parita: str = ":memory:"        # prezzi visti sugli altri siti da una persona (fase190)
     db_deposito: str = ":memory:"      # deposito cauzionale: hold sulla carta (fase149)
     db_garanzia: str = ":memory:"      # escrow di garanzia (soldi all'host solo se conforme)
     db_pendenti: str = ":memory:"      # pagamenti in attesa (hold prima del pagamento)
@@ -149,6 +150,7 @@ class SistemaCasaVIP:
     domanda: Any = None
     partner: Any = None
     segnalazioni: Any = None
+    parita: Any = None
     deposito: Any = None
     garanzia: Any = None
     pagamenti_pendenti: Any = None
@@ -417,6 +419,10 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
     segnalazioni = crea_segnalazioni(cfg.db_segnalazioni)
     segnalazioni.inizializza_schema()
     componenti.append("segnalazioni(205)")
+
+    from fase190_rate_parity import crea_gestore_rate_parity
+    parita = crea_gestore_rate_parity(cfg.db_parita)
+    componenti.append("parita(190)")
 
     # DEPOSITO CAUZIONALE (fase149): era COSTRUITO ma non raggiungibile da nessuna parte del
     # prodotto. Qui viene collegato al sistema con archivio DUREVOLE (custodisce hold su carte
@@ -695,7 +701,7 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
                           dichiarazione=dichiarazione, noshow=noshow, marketing=marketing,
                           messaggistica=messaggistica, referral=referral,
                           notificatore_prenotazione=notificatore_prenotazione,
-                          domanda=domanda, partner=partner, segnalazioni=segnalazioni,
+                          domanda=domanda, partner=partner, segnalazioni=segnalazioni, parita=parita,
                           deposito=deposito, garanzia=garanzia,
                           pagamenti_pendenti=pagamenti_pendenti, eventi_stripe=eventi_stripe,
                           tassa_comunale=tassa_comunale,

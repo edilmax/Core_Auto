@@ -31,6 +31,7 @@ services:
       DB_DOMANDA: /data/domanda.db               # waitlist cold-start (durevole) - ERA MANCANTE -> scritture KO
       DB_PARTNER: /data/partner.db               # candidature programma partner fase201 (durevole)
       DB_SEGNALAZIONI: /data/segnalazioni.db     # segnalazioni di contenuti illegali fase205 (durevole)
+      DB_PARITA: /data/parita.db                 # prezzi visti sugli altri siti fase190 (durevole)
       DB_DEPOSITO: /data/deposito.db             # deposito cauzionale fase149: hold su carte (durevole = DENARO)
       DB_MESSAGGI: /data/messaggi.db             # messaggistica (durevole)
       DB_GARANZIA: /data/garanzia.db             # escrow di garanzia (durevole)

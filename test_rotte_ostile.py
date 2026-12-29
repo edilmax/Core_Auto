@@ -762,6 +762,23 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
                           "motivazione": "Le foto sono della casa giusta."},
                     headers=BK, valore={"ok": True})
         self.assertEqual("respinta", self.sis.segnalazioni.una(sg["id"])["stato"])
+        # I PREZZI SUGLI ALTRI SITI (voce 314): l'elenco, il prezzo visto da una persona, chi chiamare
+        pa = self.chiama("GET", "/api/admin/parita", 200,
+                         [("conta", dict), ("da_chiamare", list), ("campione", list),
+                          ("senza_prezzo", int)], headers=ADM)
+        self.assertTrue(pa["campione"], pa)
+        self.assertEqual([], pa["da_chiamare"])
+        casa = pa["campione"][0]
+        meta = casa["nostro_prezzo_cents"] // 2
+        self.chiama("POST", "/api/admin/parita", 201,
+                    [("piu_alto", bool), ("avvisato", bool)], headers=ADM,
+                    body={"slug": casa["slug"], "ota": "booking", "ota_prezzo_cents": meta,
+                          "alla_pari": True, "valuta": casa["valuta"], "ospiti": casa["ospiti"],
+                          "check_in": casa["check_in"], "check_out": casa["check_out"]},
+                    valore={"ok": True, "esito": "costa_di_piu",
+                            "differenza_cents": casa["nostro_prezzo_cents"] - meta})
+        pa = self.chiama("GET", "/api/admin/parita", 200, headers=ADM)
+        self.assertEqual([casa["slug"]], [c["slug"] for c in pa["da_chiamare"]])
         self.chiama("POST", "/api/admin/login", 200, [("_cookie", list)], body={},
                     headers=ADM, valore={"ok": True, "ruolo": "admin"})
         cr = self.chiama("POST", "/api/admin/controversia/risolvi", 200,
@@ -912,7 +929,7 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         inesistenti = provate - dichiarate
         self.assertEqual(inesistenti, set(),
                          "provate rotte che il router non dichiara: %s" % sorted(inesistenti))
-        self.assertEqual(len(dichiarate), 149,          # + le tre delle segnalazioni (fase205, 27/12)
+        self.assertEqual(len(dichiarate), 151,          # + le due dei prezzi sugli altri siti (voce 314)
                          "il router ha %d rotte: la mappa del collaudo va aggiornata"
                          % len(dichiarate))
         # nessuna 5xx inattesa: solo le due dormienti dichiarate

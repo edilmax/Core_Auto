@@ -8,6 +8,7 @@ mai solleva. Usa un SistemaCasaVIP reale (fase81).
 """
 import contextlib
 import datetime
+import html
 import http.client
 import io
 import json
@@ -17716,6 +17717,159 @@ let fetch;
                             for r in reg.records), reg.output)
         self.assertEqual([], os.listdir(self.dir + "/up") if os.path.isdir(self.dir + "/up")
                          else [])
+
+
+class TestUnMessaggioInChatAvvisaChiLoRiceve(unittest.TestCase):
+    """Voce 308: il messaggio si salvava e basta. Un ospite si lamentava in chat con un host che non
+    lo sapeva, la finestra della garanzia si chiudeva e i soldi andavano all'host da soli."""
+
+    CHIAVE, WH = "sk_test_banco", "whsec_banco"      # finte; in costanti, come nel banco dei soldi
+
+    def setUp(self):
+        from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
+        self.ORA = (int(time.time()) // 900 + 1) * 900      # l'inizio del prossimo quarto d'ora
+        d = self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        ambiente = mock.patch.dict(os.environ, {"UPLOAD_DIR": d + "/up"})
+        ambiente.start()
+        self.addCleanup(ambiente.stop)
+        import fase85_pagamenti_stripe
+        stripe = mock.patch.object(          # senza pagamento la prenotazione non ha la sua riga
+            fase85_pagamenti_stripe.ProviderStripe, "_fetch_reale",
+            staticmethod(lambda *_a: {"url": "https://stripe.invalid/cs", "id": "cs_banco"}))
+        stripe.start()
+        self.addCleanup(stripe.stop)
+        self.sis = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"S" * 32, db_catalogo=f"{d}/c.db",
+            db_inventario=f"{d}/i.db", db_messaggi=f"{d}/m.db", db_pendenti=f"{d}/p.db",
+            stripe_secret_key=self.CHIAVE, stripe_webhook_secret=self.WH,
+            stripe_success_url="https://banco.invalid/ok",
+            stripe_cancel_url="https://banco.invalid/ko"))
+        self.r = crea_router(self.sis, host_key="hk", admin_key="ak",
+                             base_url="https://banco.invalid")
+        s, c = self.g("POST", "/api/host/registrazione", {
+            "email": "host@x.it", "password": "passwordlunga1", "accetta_termini": True,
+            "accetta_clausole": True, "accetta_privacy": True, "lang": "de",
+            "doc_sha256": doc_sha256(), "versione": CONTRATTO_HOST_VERSIONE})
+        _deve(s == 201, s, c)
+        self.chi = {"X-Host-Token": c["token"]}
+        s, c = self.g("POST", "/api/host/pubblica", {
+            "slug": "casa", "titolo": "Casa", "citta": "Roma", "paese": "IT",
+            "cin": "IT012034B4ABC1DEFG", "prezzo_notte_cents": 10000, "capacita": 2}, self.chi)
+        _deve(s in (200, 201), s, c)
+        ci = datetime.date.today() + datetime.timedelta(days=60)
+        co = ci + datetime.timedelta(days=1)
+        self.sis.inventario.imposta_disponibilita("casa", ci.isoformat(), unita_totali=1,
+                                                  prezzo_netto_cents=10000)
+        s, q = self.g("POST", "/api/concierge/quote", {
+            "alloggio_id": "casa", "check_in": ci.isoformat(), "check_out": co.isoformat(),
+            "party": 2})
+        _deve(s == 200, s, q)
+        s, b = self.g("POST", "/api/concierge/book", {
+            "quote_token": q["quote_token"], "email": "ospite@x.it", "lang": "fr"})
+        _deve(s in (200, 201), s, b)
+        self.v, self.rif = b["voucher_token"], b["riferimento"]
+        self.sis.email_provider = object()
+        self.lettere = []
+        spedisci = mock.patch("fase83_server._spedisci_email",
+                              lambda _p, *lettera: self.lettere.append(lettera))
+        spedisci.start()
+        self.addCleanup(spedisci.stop)
+
+    def g(self, m, p, b=None, h=None):
+        return self.r.gestisci(m, p, {}, json.dumps(b) if b is not None else None, h or {})
+
+    def _ospite(self, testo="Sono chiuso fuori"):
+        return self.g("POST", "/api/voucher/messaggio", {"voucher_token": self.v, "testo": testo})
+
+    def _host(self, testo="Arrivo subito"):
+        return self.g("POST", "/api/messaggi", {"prenotazione_id": self.rif, "guest_id": "ospite",
+                                                "testo": testo}, self.chi)
+
+    def _a_chi(self):
+        return [lettera[0] for lettera in self.lettere]
+
+    def test_scrive_l_ospite_e_lo_sa_l_host_nella_sua_lingua(self):
+        from fase59_concierge import codice_prenotazione
+        from fase86_email import T, oggetto
+        self.assertEqual(201, self._ospite()[0])
+        self.assertEqual(["host@x.it"], self._a_chi())
+        _, titolo, corpo, tipo, rif = self.lettere[0]
+        self.assertEqual((oggetto("ms_ogg", "de"), "messaggio_in_chat", self.rif),
+                         (titolo, tipo, rif))
+        self.assertIn(html.escape(T("ms_ospite", "de") % codice_prenotazione(self.rif)), corpo)
+        self.assertIn("https://banco.invalid/host.html", corpo)
+        self.assertIn(">%s</a>" % T("b_pannello", "de"), corpo)
+        self.assertNotIn("chiuso fuori", corpo, "il testo si legge in chat, non viaggia per email")
+        self.assertNotIn(self.v, corpo, "il voucher dell'ospite non va all'host")
+
+    def test_scrive_l_host_e_lo_sa_l_ospite_nella_sua_lingua(self):
+        from fase59_concierge import codice_prenotazione
+        from fase86_email import T, oggetto
+        self.assertEqual(201, self._host()[0])
+        self.assertEqual(["ospite@x.it"], self._a_chi())
+        _, titolo, corpo, tipo, rif = self.lettere[0]
+        self.assertEqual((oggetto("ms_ogg", "fr"), "messaggio_in_chat", self.rif),
+                         (titolo, tipo, rif))
+        self.assertIn(html.escape(T("ms_host", "fr") % codice_prenotazione(self.rif)), corpo)
+        self.assertIn("https://banco.invalid/voucher/" + self.v + "?lang=fr", corpo)
+        self.assertIn(">%s</a>" % T("apri_voucher", "fr"), corpo)
+        self.assertNotIn("/host.html", corpo)
+
+    def test_anche_una_foto_di_prova_avvisa_l_host(self):
+        png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJ"
+               "RU5ErkJggg==")
+        s, c = self.g("POST", "/api/voucher/prova", {"voucher_token": self.v, "image_base64": png})
+        self.assertEqual(201, s, c)
+        self.assertEqual(["host@x.it"], self._a_chi())
+
+    def test_un_avviso_ogni_quarto_d_ora_per_parte(self):
+        """Dieci righe di fila sono un avviso solo; dopo un quarto d'ora se ne manda un altro, e chi
+        risponde non consuma l'avviso dell'altro."""
+        with mock.patch("time.time", return_value=self.ORA):
+            for _ in range(3):
+                self.assertEqual(201, self._ospite()[0])
+            self.assertEqual(["host@x.it"], self._a_chi())
+            for _ in range(2):
+                self.assertEqual(201, self._host()[0])
+            self.assertEqual(["host@x.it", "ospite@x.it"], self._a_chi())
+        with mock.patch("time.time", return_value=self.ORA + 899):
+            self._ospite()
+            self.assertEqual(2, len(self.lettere))
+        with mock.patch("time.time", return_value=self.ORA + 900):
+            self._ospite()
+            self.assertEqual(["host@x.it", "ospite@x.it", "host@x.it"], self._a_chi())
+
+    def test_quello_che_non_si_scrive_non_avvisa(self):
+        self.assertEqual(422, self._ospite("   ")[0])
+        self.assertEqual(422, self._host("   ")[0])
+        self.assertEqual([], self.lettere)
+
+    def test_se_l_avviso_non_puo_partire_il_messaggio_resta_e_il_registro_lo_dice(self):
+        rotto = mock.Mock(side_effect=sqlite3.OperationalError("database is locked"))
+        for quarto, nome, guasto in (
+                (0, "posta spenta", mock.patch.object(self.sis, "email_provider", None)),
+                (1, "host senza email", mock.patch.object(self.sis.registro_host, "info_host",
+                                                          lambda _h: {})),
+                (2, "registro muto", mock.patch.object(self.sis.registro_host, "info_host",
+                                                       rotto))):
+            with self.subTest(nome), guasto, \
+                    mock.patch("time.time", return_value=self.ORA + 900 * quarto), \
+                    mock.patch("fase83_server._conta_email_ko") as mancate, \
+                    self.assertLogs("core_auto.server", "ERROR") as registro:
+                self.assertEqual(201, self._ospite()[0])
+                self.assertTrue(any("codice: messaggio_senza_avviso" in r and self.rif in r
+                                    and "l'host non sa" in r for r in registro.output),
+                                registro.output)
+                mancate.assert_called_once_with("messaggio_in_chat")
+        self.assertEqual([], self.lettere)
+        self.assertEqual(3, len(self.sis.messaggistica.thread(self.rif, "ospite")))
+
+    def test_chat_che_non_si_conta_avvisa_lo_stesso(self):
+        with mock.patch.object(self.sis.messaggistica, "thread",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(201, self._ospite()[0])
+        self.assertEqual(["host@x.it"], self._a_chi(), "nel dubbio un avviso in piu', mai uno in meno")
 
 
 class TestIlTettoDeiPreventiviEmailReggeLaGara(unittest.TestCase):

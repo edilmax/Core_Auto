@@ -119,23 +119,32 @@ function sorveglia(page, dove, sacco) {
 
   // ── LA MONETA ACCANTO AL PREZZO E ALLA TASSA (4/11, il fondatore: «facile e comprensibile per
   //    ogni host di ogni nazione»). Nel browser vero: in euro le due etichette dicono «EUR» e il
-  //    passo e' 0.01; scelto lo yen dicono «JPY» e le caselle non chiedono decimali (passo 1).
+  //    telefono offre la virgola; scelto lo yen dicono «JPY» e la tastiera e' di sole cifre.
   //    Poi si torna all'euro, la moneta di questo giro.
   const monete = () => ph.evaluate(() => ({
     etichette: [...document.querySelectorAll('.val-ann')].map(s => s.textContent),
-    passoPrezzo: document.getElementById('p_prezzo').step,
-    passoTassa: document.getElementById('p_tax_pp').step }));
+    tastiPrezzo: document.getElementById('p_prezzo').inputMode,
+    tastiTassa: document.getElementById('p_tax_pp').inputMode }));
   const inEuro = await monete();
   await ph.selectOption('#p_valuta', 'JPY');
   const inYen = await monete();
   await ph.selectOption('#p_valuta', 'EUR');
   esigi(inEuro.etichette.length === 2 && inEuro.etichette.every(x => x.includes('EUR'))
-        && inEuro.passoPrezzo === '0.01' && inEuro.passoTassa === '0.01',
+        && inEuro.tastiPrezzo === 'decimal' && inEuro.tastiTassa === 'decimal',
     `in euro le caselle del prezzo e della tassa non dicono la moneta: ${JSON.stringify(inEuro)}`);
   esigi(inYen.etichette.length === 2 && inYen.etichette.every(x => x.includes('JPY'))
-        && inYen.passoPrezzo === '1' && inYen.passoTassa === '1',
+        && inYen.tastiPrezzo === 'numeric' && inYen.tastiTassa === 'numeric',
     `scelto lo yen, le caselle non lo dicono o chiedono ancora i decimali: ${JSON.stringify(inYen)}`);
   console.log(`[HOST] moneta accanto alle caselle: ${JSON.stringify(inEuro.etichette)} -> ${JSON.stringify(inYen.etichette)}`);
+  // ── «1.200,00» (voce 435): battuta un tasto alla volta la cifra resta com'e' scritta, separatori
+  //    compresi, e vale milleduecento. Con una casella `type=number` il browser ne lasciava «1.20000».
+  for (const scritto of ['1.200,00', '1,200.00', '1200,00', '1.200']) {
+    await ph.fill('#p_prezzo', '');
+    await ph.locator('#p_prezzo').pressSequentially(scritto);
+    const letto = await ph.evaluate(() => { const v = document.getElementById('p_prezzo').value; return [v, BV.toCents(v, 'EUR')]; });
+    esigi(letto[0] === scritto && letto[1] === 120000, `battuto «${scritto}» la pagina legge ${JSON.stringify(letto)}`);
+  }
+  await ph.fill('#p_prezzo', '95.50');
   // ── TUTTE LE MONETE DEL MONDO (4/11): il menu offre ogni moneta della tabella, compreso il
   //    peso filippino, e una moneta senza decimali nuova (il franco CFA) toglie i decimali.
   const menu = await ph.evaluate(() => ({
@@ -146,7 +155,7 @@ function sorveglia(page, dove, sacco) {
   await ph.selectOption('#p_valuta', 'EUR');
   esigi(menu.opzioni.length === menu.tabella && menu.opzioni.includes('PHP') && menu.opzioni[0] === 'EUR',
     `il menu non offre tutte le monete della tabella (o manca il peso filippino): ${menu.opzioni.length} su ${menu.tabella}`);
-  esigi(inCFA.etichette.every(x => x.includes('XOF')) && inCFA.passoTassa === '1',
+  esigi(inCFA.etichette.every(x => x.includes('XOF')) && inCFA.tastiTassa === 'numeric',
     `scelto il franco CFA, le caselle non lo dicono o chiedono i decimali: ${JSON.stringify(inCFA)}`);
   console.log(`[HOST] monete nel menu: ${menu.opzioni.length} (tabella ${menu.tabella}), franco CFA: ${JSON.stringify(inCFA.etichette)}`);
 
