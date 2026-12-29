@@ -23,7 +23,6 @@ import sqlite3
 import shutil
 import tempfile
 import threading
-import time
 import unittest
 
 QUI = os.path.dirname(os.path.abspath(__file__))
@@ -576,6 +575,29 @@ class _SerraturaFinta:
         return False
 
 
+class _SerraturaSpiata:
+    """La serratura VERA del prodotto, che in piu' avvisa quando tutti gli altri fili hanno
+    trovato la porta CHIUSA. Chi la trova aperta passa e non conta: se un giorno smettesse
+    di chiudere, l'avviso non arriverebbe e la prova vedrebbe il guasto."""
+
+    def __init__(self, vera, fili, avvisa):
+        self._vera, self._mancano, self._avvisa = vera, fili, avvisa
+        self._conto = threading.Lock()
+
+    def __enter__(self):
+        if not self._vera.acquire(blocking=False):
+            with self._conto:
+                self._mancano -= 1
+                if self._mancano == 0:
+                    self._avvisa()
+            self._vera.acquire()
+        return self
+
+    def __exit__(self, *a):
+        self._vera.release()
+        return False
+
+
 class TestLaGaraSulloSpecchio(unittest.TestCase):
     """DUE SCRITTURE NELLO STESSO ISTANTE: la vetrina resta giusta?
 
@@ -595,12 +617,16 @@ class TestLaGaraSulloSpecchio(unittest.TestCase):
     ripuliva PER CASO -- guardando solo il valore finale, sembrava tutto a posto.
 
     💡 Per questo il collaudo guarda anche l'ORDINE delle scritture, non solo l'esito.
+
+    ⛔ L'INCASTRO NON SI REGGE SU UN OROLOGIO (2026-12-29). Prima il filo A dormiva un tempo
+    fisso contando che gli altri due finissero nel frattempo: su una macchina di GitHub piu'
+    lenta uno dei due ha scritto DOPO di lui, ha ripulito la vetrina per caso e la suite e'
+    diventata rossa senza nessun guasto. Ora ognuno aspetta il FATTO che gli serve: gli altri
+    partono quando A ha letto, A riparte quando gli altri sono fermi alla serratura oppure
+    hanno finito. Il tetto serve solo a non restare appesi se un filo muore.
     """
 
-    # 0,8 s: gli altri due fili impiegano ~0,2 s. Margine 4x, non 1,2x -- una prova che
-    # dipende da venti millisecondi e' una prova che un giorno diventera' instabile, e un
-    # test instabile insegna a ignorare il rosso (regola ferrea 10).
-    RITARDO = 0.8
+    TETTO = 30
 
     def _scenario(self, serratura_vera):
         from fase57_vetrina import crea_catalogo, valida_scheda
@@ -611,10 +637,9 @@ class TestLaGaraSulloSpecchio(unittest.TestCase):
             cat = crea_catalogo(os.path.join(cartella, "c.db"),
                                 disponibilita=inv.disponibile,
                                 prezzo_minimo=inv.prezzo_minimo_prenotabile)
-            if not serratura_vera:
-                cat._serratura_specchio = _SerraturaFinta()
 
             letture, ordine = [], []
+            a_ha_letto, a_riparte = threading.Event(), threading.Event()
             vero_min = inv.prezzo_minimo_prenotabile
 
             def min_spiato(slug, da, a):
@@ -628,7 +653,8 @@ class TestLaGaraSulloSpecchio(unittest.TestCase):
             def agg_lento(slug, prezzo):
                 if not primo["fatto"]:
                     primo["fatto"] = True
-                    time.sleep(self.RITARDO)      # A resta nella finestra leggi→scrivi
+                    a_ha_letto.set()
+                    a_riparte.wait(self.TETTO)    # A resta nella finestra leggi→scrivi
                 r = vero_agg(slug, prezzo)
                 ordine.append(prezzo)
                 return r
@@ -642,6 +668,9 @@ class TestLaGaraSulloSpecchio(unittest.TestCase):
                  "prezzo_notte_cents": 5000, "capacita": 2})
             self.assertTrue(ok, "scheda di prova non valida: %s" % err)
             cat.pubblica(scheda)
+            cat._serratura_specchio = (
+                _SerraturaSpiata(cat._serratura_specchio, 2, a_riparte.set)
+                if serratura_vera else _SerraturaFinta())
 
             def scrivi(giorni, prezzo):
                 inv.imposta_disponibilita(
@@ -651,13 +680,15 @@ class TestLaGaraSulloSpecchio(unittest.TestCase):
 
             caro = threading.Thread(target=scrivi, args=(1, 9000))
             caro.start()
-            time.sleep(0.05)                      # A ha letto ed e' nella finestra
+            a_ha_letto.wait(self.TETTO)           # A ha letto ed e' nella finestra
             altri = [threading.Thread(target=scrivi, args=(2, 4000)),
                      threading.Thread(target=scrivi, args=(3, 2000))]
             for f in altri:
                 f.start()
-            for f in [caro] + altri:
-                f.join(timeout=30)
+            for f in altri:
+                f.join(timeout=self.TETTO)
+            a_riparte.set()                       # senza serratura: gli altri hanno finito
+            caro.join(timeout=self.TETTO)
 
             oggi = datetime.date.today().isoformat()
             fine = (datetime.date.today() + datetime.timedelta(days=60)).isoformat()

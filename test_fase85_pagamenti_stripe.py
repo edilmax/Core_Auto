@@ -686,7 +686,7 @@ class TestLAddebitoDelPagamentoPerIlBonificoLegato(unittest.TestCase):
                 self.assertEqual(f.chiamate, [], "cio' che non e' un pagamento non si chiede")
 
     def test_stripe_che_non_risponde_e_un_avviso_col_pagamento_non_un_errore(self):
-        # un AVVISO: il bonifico parte lo stesso (non legato) e lo grida fase83; un ERROR qui
+        # un AVVISO: il bonifico aspetta il giro dopo e lo dice fase83 (voce 414); un ERROR qui
         # diventerebbe posta del Guardiano a ogni interruzione di Stripe (ferrea 10)
         with self.assertLogs("core_auto.pagamenti_stripe", level="DEBUG") as reg:
             self.assertEqual(_p(FetchFinto(solleva=RuntimeError("stripe giu"))).addebito_di(
