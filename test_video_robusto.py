@@ -686,5 +686,104 @@ class TestGiroVideo(unittest.TestCase):
             self.assertTrue(lingua in V.VOCI or voce, slug)      # voce sempre disponibile
 
 
+class TestIVideoNonPromettonoLoZeroATutti(unittest.TestCase):
+    """Voce 447: lo zero dei primi mesi tocca a un numero contato di host per regione, e gli altri
+    pagano la tariffa d'avvio. Un video che dice «0%» e basta promette a tutti una cosa che il motore
+    non fa: finche' i testi sono quelli, nessuna delle quattro strade che pubblicano deve pubblicare.
+
+    Niente rete e niente filmati: chi pubblica e chi monta sono sostituiti da due elenchi.
+    NON guarda i numeri detti a parole dalla voce (lo dichiara anche il blocco)."""
+
+    ZERO = "0% per 90 giorni"
+
+    def _regola(self):
+        import fase98_policy_commissione as F
+        return "0%% ai primi %d della regione aperta, %d%% agli altri" % (
+            F.LANCIO_POSTI_ZERO, F.LANCIO_BPS_AVVIO // 100)
+
+    def _prova(self, strada, didascalia, schermo, conto, copione):
+        """(messaggio di arresto o None, montati, pubblicati, lo stato del giro e' stato scritto)."""
+        import drip_facebook as D
+        montati, pubblicati, fermo = [], [], None
+        with tempfile.TemporaryDirectory() as d:
+            filmato = os.path.join(d, "roma.mp4")
+            with open(filmato, "wb") as f:
+                f.write(b"0")
+            stato = os.path.join(d, "stato.json")
+            tappa = ("roma", "Roma", "it", None)
+            argomenti = {"giornaliero": ["--giornaliero"], "lotto": ["--lotto", "roma"],
+                         "esistenti": ["--pubblica-esistenti"], "goccia": []}[strada]
+            esiste = os.path.exists
+            with mock.patch.object(G, "CAPTION", {"it": "Casa a {c}: " + didascalia + " {link}",
+                                                  "en": "ok {c} {link}"}), \
+                    mock.patch.object(V, "SCHERMO", {"it": ["{citta}", schermo]}), \
+                    mock.patch.object(V, "CONTO_SCHERMO", {"it": conto}), \
+                    mock.patch.object(V, "_groq_copione", copione), \
+                    mock.patch.object(V, "monta", lambda *a, **k: montati.append(a)), \
+                    mock.patch.object(G, "pubblica", lambda *a, **k: pubblicati.append(a) or []), \
+                    mock.patch.object(P, "facebook", lambda *a: pubblicati.append(a) or "OK finto"), \
+                    mock.patch.object(G, "TAPPE", [tappa]), \
+                    mock.patch.object(G, "ESISTENTI", [(filmato, "roma", "Roma", "it")]), \
+                    mock.patch.object(G, "STATO", stato), \
+                    mock.patch.object(D, "STATO", stato), \
+                    mock.patch.object(os, "chdir", lambda p: None), \
+                    mock.patch.object(os.path, "exists",
+                                      lambda p: os.path.basename(str(p)).startswith("bv_")
+                                      or esiste(p)), \
+                    mock.patch.object(G.time, "sleep", lambda s: None), \
+                    mock.patch.object(sys, "argv", ["giro_video.py"] + argomenti), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    (D if strada == "goccia" else G).main()
+                except SystemExit as e:
+                    fermo = str(e)
+            return fermo, montati, pubblicati, esiste(stato)
+
+    def test_CHI_PROMETTE_LO_ZERO_A_TUTTI_NON_PUBBLICA_DA_NESSUNA_STRADA(self):
+        sano = {"didascalia": self._regola(), "schermo": self._regola(), "conto": self._regola(),
+                "copione": _copione_che_dice_la_regola}
+        guasti = {"didascalia": self.ZERO, "schermo": self.ZERO, "conto": "loro −15 · noi −0",
+                  "copione": _copione_che_promette_a_tutti}
+        for strada in ("giornaliero", "lotto", "esistenti", "goccia"):
+            fermo, montati, pubblicati, _ = self._prova(strada, **sano)
+            self.assertIsNone(fermo, "%s: fermo con i testi giusti: %s" % (strada, fermo))
+            self.assertEqual(1, len(pubblicati), strada)
+            for dove, testo in guasti.items():
+                with self.subTest(strada=strada, dove=dove):
+                    fermo, montati, pubblicati, scritto = self._prova(
+                        strada, **dict(sano, **{dove: testo}))
+                    self.assertEqual([], pubblicati, "ha pubblicato lo zero promesso a tutti")
+                    self.assertEqual([], montati, "ha montato un filmato che non puo' uscire")
+                    self.assertFalse(scritto, "ha consumato la tappa senza pubblicarla")
+                    self.assertIsNotNone(fermo, "doveva fermarsi e dirlo")
+                    self.assertIn(dove, fermo)
+
+    def test_NESSUNA_LINGUA_DI_OGGI_SFUGGE_AL_BLOCCO(self):
+        """I testi veri, lingua per lingua: chi scrive uno zero da solo (letto qui in un altro modo,
+        numero per numero) deve dire anche i posti e la tariffa degli altri, oppure stare
+        nell'elenco del blocco."""
+        import fase98_policy_commissione as F
+        serve = {str(F.LANCIO_POSTI_ZERO), str(F.LANCIO_BPS_AVVIO // 100)}
+        elenco = G.zero_promesso_a_tutti()
+        guardati = 0
+        for dove, testi in (("didascalia", G.CAPTION), ("schermo", V.SCHERMO),
+                            ("conto", V.CONTO_SCHERMO)):
+            for lingua, testo in testi.items():
+                numeri = set(re.findall(r"\d+(?:[.,]\d+)?",
+                                        testo if isinstance(testo, str) else " ".join(testo)))
+                if "0" in numeri and not serve <= numeri:
+                    guardati += 1
+                    self.assertIn("%s %s" % (dove, lingua), elenco)
+        self.assertGreaterEqual(len(elenco), guardati)
+
+
+def _copione_che_promette_a_tutti():
+    return "Fatti veri: 0%% commissione i primi 90 giorni"
+
+
+def _copione_che_dice_la_regola():
+    return "Fatti veri: lo zero e i posti si leggono dal motore"
+
+
 if __name__ == "__main__":
     unittest.main()

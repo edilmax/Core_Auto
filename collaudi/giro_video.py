@@ -18,8 +18,10 @@ Uso (sul VPS, da /var/www/bookinvip):
 Stato durevole del giro: /root/bookinvip_giro_video.json
 """
 import argparse
+import inspect
 import json
 import os
+import re
 import sys
 import time
 
@@ -32,6 +34,7 @@ except Exception:
 
 import video_render as V
 import pubblica_video as P
+from fase98_policy_commissione import LANCIO_BPS_AVVIO, LANCIO_POSTI_ZERO
 
 STATO = "/root/bookinvip_giro_video.json"
 
@@ -206,6 +209,32 @@ ESISTENTI = [
 CANALI = [("telegram", P.telegram), ("facebook", P.facebook), ("mastodon", P.mastodon)]
 
 
+# Lo zero nei testi: «0%», «0 %» (francese), «%0» (turco), «noi −0» (il conto sullo schermo).
+_ZERO = re.compile(r"(?<![\d.,])0\s*%|%\s*0(?!\d)|[−–-]\s*0(?![\d.,])")
+_POSTI = re.compile(r"(?<!\d)%d(?!\d)" % LANCIO_POSTI_ZERO)
+_ALTRI = re.compile(r"(?<![\d.,]){0}\s*%|%\s*{0}(?!\d)".format(LANCIO_BPS_AVVIO // 100))
+
+
+def zero_promesso_a_tutti():
+    """I testi dei video che promettono la commissione zero senza dire a quanti host tocca e quanto
+    pagano gli altri (voce 447; le due cifre vengono dal motore). Vuoto = si puo' pubblicare.
+    ⚠️ NON legge i numeri detti a parole dalla voce (`VOCE_RIPIEGO`, `PSICO_VOCE_RIPIEGO`), ne' i
+    filmati gia' montati: chi riscrive i testi rifa' anche quelli."""
+    testi = [("didascalia " + lingua, t) for lingua, t in CAPTION.items()]
+    testi += [("schermo " + lingua, " ".join(t)) for lingua, t in V.SCHERMO.items()]
+    testi += [("conto " + lingua, t) for lingua, t in V.CONTO_SCHERMO.items()]
+    testi.append(("copione dell'IA", inspect.getsource(V._groq_copione)))
+    return [nome for nome, t in testi
+            if _ZERO.search(t) and not (_POSTI.search(t) and _ALTRI.search(t))]
+
+
+def fermati_se_lo_zero_e_promesso_a_tutti():
+    dove = zero_promesso_a_tutti()
+    if dove:
+        raise SystemExit("[FERMO] non pubblico: %d testi promettono la commissione zero senza dire "
+                         "i posti e la tariffa degli altri: %s" % (len(dove), ", ".join(dove)))
+
+
 def _link(slug, canale):
     return ("https://bookinvip.com/affitta/%s?utm_source=%s&utm_medium=video&utm_campaign=host-%s"
             % (slug, canale, slug))
@@ -256,6 +285,7 @@ def main():
     ap.add_argument("--lotto", default="")
     ap.add_argument("--pubblica-esistenti", action="store_true", dest="esistenti")
     a = ap.parse_args()
+    fermati_se_lo_zero_e_promesso_a_tutti()
     os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     if a.giornaliero:

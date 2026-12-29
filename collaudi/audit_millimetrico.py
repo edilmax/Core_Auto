@@ -102,12 +102,19 @@ gratis = int(re.search(r"LANCIO_GIORNI_GRATIS\s*=\s*(\d+)", F98).group(1))
 f1 = int(re.search(r"LANCIO_BPS_FASE1\s*=\s*(\d+)", F98).group(1))
 gg1 = int(re.search(r"LANCIO_GIORNI_FASE1\s*=\s*(\d+)", F98).group(1))
 reg = int(re.search(r"LANCIO_BPS_REGIME\s*=\s*(\d+)", F98).group(1))
+avvio = int(re.search(r"LANCIO_BPS_AVVIO\s*=\s*(\d+)", F98).group(1))
+posti = int(re.search(r"LANCIO_POSTI_ZERO\s*=\s*(\d+)", F98).group(1))
 
 frase_tariffa = "tariffa tecnica del %d%% + 0,%02d €" % (psp // 100, fisso)
 ok("tariffa tecnica dichiarata, quota fissa compresa", frase_tariffa in R, frase_tariffa,
    (re.search(r"tariffa tecnica del [^\n*]+", R) or ["?"])[0])
 ok("PAGAMENTO_BPS=%d citato" % psp, "PAGAMENTO_BPS=%d" % psp in R, "PAGAMENTO_BPS=%d" % psp)
-ok("primi %d giorni -> 0%%" % gratis, ("primi **%d giorni**" % gratis) in R and "**0%**" in R)
+riga_zero = [r for r in R.splitlines() if ("primi **%d giorni**" % gratis) in r and "**0%**" in r]
+ok("primi %d giorni -> 0%%, e la riga dice a quanti host" % gratis,
+   bool(riga_zero) and all(("primi %d host" % posti) in r for r in riga_zero))
+ok("primi %d giorni, chi non ha il posto -> %d%%" % (gratis, avvio // 100),
+   any(("primi **%d giorni**" % gratis) in r and "altri" in r and ("**%d%%**" % (avvio // 100)) in r
+       for r in R.splitlines()))
 ok("fino a 1 anno -> %d%%" % (f1 // 100), "**%d%%**" % (f1 // 100) in R)
 ok("regime -> %d%%" % (reg // 100), "**%d%%**" % (reg // 100) in R)
 ok("link diretto -> %d%%" % (diretto // 100), "**%d%%**" % (diretto // 100) in R)
@@ -188,8 +195,9 @@ ok("CLAUDE.md elenca gli stessi 5 documenti",
    all(x in CL for x in ("README.md", "REGISTRO_INGEGNERIA.md", "RIPRENDI_QUI.md",
                          "DEPLOY.md", "CLAUDE.md")))
 ok("CLAUDE.md riporta le stesse tariffe del README",
-   ("**%d%%**" % (reg // 100)) in CL and ("**%d%%**" % (psp // 100)) in CL
-   and ("**%d**" % gratis) in CL or ("%d giorni" % gratis) in CL)
+   all(("**%d%%**" % (x // 100)) in CL for x in (0, avvio, f1, reg, diretto))
+   and frase_tariffa.replace(" del ", " ") in CL
+   and ("%d giorni" % gratis) in CL and ("primi %d" % posti) in CL)
 ok("CLAUDE.md dice che _archivio non si segue", "_archivio" in CL and "non si segue" in CL.lower())
 RQ = leggi("RIPRENDI_QUI.md")
 # ⛔ RIPARATA IL 2026-08-22, e il difetto era nel CONTROLLO, non nel documento.

@@ -2,11 +2,11 @@
  "060057a71575": {
   "blocco": 6,
   "comando": "python collaudi/esame_recensioni.py --scrivi",
-  "commit": "51cb717",
+  "commit": "0bc1760",
   "condizione": "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
   "denominatore": 23,
   "esito": true,
-  "impronta": "e2babad554f0",
+  "impronta": "c0f1510dc5a8",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "f31887f8db46",
@@ -15,7 +15,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "2a9d42628748",
+   "fase139_chatbot_guest": "18a819790387",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -25,7 +25,32 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-29T13:35:39"
+  "quando": "2026-12-29T21:00:09"
+ },
+ "091ebabcbd2e": {
+  "blocco": 4,
+  "comando": "python collaudi/esame_zero_venti.py --scrivi",
+  "commit": "0bc1760",
+  "condizione": "lo 0% per 90 giorni ce l'hanno solo i primi venti host della regione aperta, contati da quando pubblicano una casa; tutti gli altri pagano il 3% per 90 giorni, poi vale per tutti la rampa di oggi; la regione dopo la apre il fondatore dal pannello, e ogni pagina, email e contratto dice questa regola con la tariffa tecnica accanto (voci 315 e 322)",
+  "denominatore": 13,
+  "esito": true,
+  "impronta": "2f07e8749561",
+  "impronte_moduli": {
+   "fase106_dynamic_pricing": "da3e8db92758",
+   "fase119_calendario_prezzi": "639b1cc7da79",
+   "fase125_confronto_guest": "119ea6fb913c",
+   "fase147_tassa_comunale": "88b662186bf3",
+   "fase189_price_alerts": "4bc332dab757",
+   "fase190_rate_parity": "b1097e2c9469",
+   "fase43_commissione": "36a13525e3a0",
+   "fase44_prezzo": "ae9adeea4b07",
+   "fase45_pricing": "8e36b1a277d9",
+   "fase66_tassa_soggiorno": "c859506f2386",
+   "fase69_trasparenza": "19e03f01b95e",
+   "fase98_policy_commissione": "64dd8072abea"
+  },
+  "motivo": "",
+  "quando": "2026-12-29T21:00:32"
  },
  "0d33183e3804": {
   "blocco": 3,
@@ -274,11 +299,11 @@
  "24faa37bd025": {
   "blocco": 7,
   "comando": "python collaudi/esame_host_da_solo.py --scrivi",
-  "commit": "e25f35b",
+  "commit": "0bc1760",
   "condizione": "un host si iscrive, carica un annuncio e incassa SENZA che nessuno lo aiuti",
   "denominatore": 23,
   "esito": true,
-  "impronta": "c915b1dbcd4d",
+  "impronta": "375d5f40f743",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -287,10 +312,10 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "3b8fb4fb0e79"
+   "fase88_registro_host": "da83b9e6dc28"
   },
   "motivo": "",
-  "quando": "2026-12-28T01:32:50"
+  "quando": "2026-12-29T21:00:11"
  },
  "3226d2908ddf": {
   "blocco": 1,
@@ -595,11 +620,11 @@
  "5c447a0ee514": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella spunte --scrivi",
-  "commit": "9d10622",
+  "commit": "0bc1760",
   "condizione": "le 3 spunte obbligatorie sono bloccate lato browser E rifiutate 422 lato server",
   "denominatore": 36,
   "esito": true,
-  "impronta": "8578a4e4b01d",
+  "impronta": "a760a54e546e",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -607,14 +632,14 @@
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
    "fase156_erasure": "2e032b11ce3d",
-   "fase163_accettazioni": "2a19f989461c",
+   "fase163_accettazioni": "7f7ce9ce1bf1",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "8714b4d53a26",
+   "fase185_testi_legali": "c56fde309c75",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-29T08:50:04"
+  "quando": "2026-12-29T21:00:02"
  },
  "60dbdb18df4f": {
   "blocco": 1,
@@ -752,11 +777,11 @@
  "72fdfe0f61ed": {
   "blocco": 6,
   "comando": "python collaudi/esame_chat.py --scrivi",
-  "commit": "d94877b",
+  "commit": "0bc1760",
   "condizione": "ogni messaggio fra ospite e host mostra il giorno e l'ora in cui e' stato scritto, uguali nelle tre pagine (ospite, host, admin), e nessuna conversazione vecchia sparisce dall'elenco senza che la pagina lo dica",
   "denominatore": 10,
   "esito": true,
-  "impronta": "e2babad554f0",
+  "impronta": "c0f1510dc5a8",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "f31887f8db46",
@@ -765,7 +790,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "2a9d42628748",
+   "fase139_chatbot_guest": "18a819790387",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -775,16 +800,16 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-29T16:53:47"
+  "quando": "2026-12-29T21:00:24"
  },
  "7916d7ea7a27": {
   "blocco": 4,
   "comando": "python collaudi/conti_stripe.py --scrivi",
-  "commit": "a97a7b3",
+  "commit": "0bc1760",
   "condizione": "i costi fissi che Stripe prende ogni mese per ogni host pagato (conto attivo di Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
   "denominatore": 1,
   "esito": true,
-  "impronta": "cca9d7003413",
+  "impronta": "2f07e8749561",
   "impronte_moduli": {
    "fase106_dynamic_pricing": "da3e8db92758",
    "fase119_calendario_prezzi": "639b1cc7da79",
@@ -797,19 +822,19 @@
    "fase45_pricing": "8e36b1a277d9",
    "fase66_tassa_soggiorno": "c859506f2386",
    "fase69_trasparenza": "19e03f01b95e",
-   "fase98_policy_commissione": "85af2e6e564d"
+   "fase98_policy_commissione": "64dd8072abea"
   },
   "motivo": "",
-  "quando": "2026-12-29T10:52:15"
+  "quando": "2026-12-29T20:59:53"
  },
  "7d0c5b891c14": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella lingue --scrivi",
-  "commit": "9d10622",
+  "commit": "0bc1760",
   "condizione": "termini e privacy sono leggibili in tutte le lingue dichiarate",
   "denominatore": 43,
   "esito": true,
-  "impronta": "8578a4e4b01d",
+  "impronta": "a760a54e546e",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -817,14 +842,14 @@
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
    "fase156_erasure": "2e032b11ce3d",
-   "fase163_accettazioni": "2a19f989461c",
+   "fase163_accettazioni": "7f7ce9ce1bf1",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "8714b4d53a26",
+   "fase185_testi_legali": "c56fde309c75",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-29T08:50:05"
+  "quando": "2026-12-29T21:00:03"
  },
  "7d18024afbe0": {
   "blocco": 1,
@@ -907,11 +932,11 @@
  "8267c64a367a": {
   "blocco": 4,
   "comando": "python collaudi/esame_cifre_pubbliche.py --scrivi",
-  "commit": "a97a7b3",
+  "commit": "0bc1760",
   "condizione": "ogni cifra pubblica coincide col motore (lo misura gia' `audit_millimetrico.py`)",
-  "denominatore": 86,
+  "denominatore": 87,
   "esito": true,
-  "impronta": "cca9d7003413",
+  "impronta": "2f07e8749561",
   "impronte_moduli": {
    "fase106_dynamic_pricing": "da3e8db92758",
    "fase119_calendario_prezzi": "639b1cc7da79",
@@ -924,19 +949,19 @@
    "fase45_pricing": "8e36b1a277d9",
    "fase66_tassa_soggiorno": "c859506f2386",
    "fase69_trasparenza": "19e03f01b95e",
-   "fase98_policy_commissione": "85af2e6e564d"
+   "fase98_policy_commissione": "64dd8072abea"
   },
   "motivo": "",
-  "quando": "2026-12-29T10:52:32"
+  "quando": "2026-12-29T21:00:00"
  },
  "8567495fd163": {
   "blocco": 4,
   "comando": "python collaudi/esame_prezzi.py --scrivi",
-  "commit": "a97a7b3",
+  "commit": "0bc1760",
   "condizione": "le relazioni metamorfiche reggono: raddoppiare le notti raddoppia il listino e la quota fissa della carta resta una sola, gli sconti seguono l'ordine dichiarato e l'inverso sposta al massimo un centesimo, la commissione tocca solo l'host, il credito viene per ultimo e non lo paga l'host, la tassa cresce esatta con paganti e notti e un esente in piu' non la cambia",
   "denominatore": 3300,
   "esito": true,
-  "impronta": "cca9d7003413",
+  "impronta": "2f07e8749561",
   "impronte_moduli": {
    "fase106_dynamic_pricing": "da3e8db92758",
    "fase119_calendario_prezzi": "639b1cc7da79",
@@ -949,10 +974,10 @@
    "fase45_pricing": "8e36b1a277d9",
    "fase66_tassa_soggiorno": "c859506f2386",
    "fase69_trasparenza": "19e03f01b95e",
-   "fase98_policy_commissione": "85af2e6e564d"
+   "fase98_policy_commissione": "64dd8072abea"
   },
   "motivo": "",
-  "quando": "2026-12-29T10:52:31"
+  "quando": "2026-12-29T21:00:00"
  },
  "87cdff641d29": {
   "blocco": 1,
@@ -1086,11 +1111,11 @@
  "a5c77ac6c76a": {
   "blocco": 5,
   "comando": "python collaudi/esame_oblio.py --scrivi",
-  "commit": "9d10622",
+  "commit": "0bc1760",
   "condizione": "il giro del CANCELLAMI e' percorso intero: ogni archivio che conteneva il dato e' pulito oppure DICHIARATO trattenuto per legge col suo perche', e il dato non si rilegge dai byte di quelli da pulire",
   "denominatore": 7,
   "esito": true,
-  "impronta": "8578a4e4b01d",
+  "impronta": "a760a54e546e",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -1098,14 +1123,14 @@
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
    "fase156_erasure": "2e032b11ce3d",
-   "fase163_accettazioni": "2a19f989461c",
+   "fase163_accettazioni": "7f7ce9ce1bf1",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "8714b4d53a26",
+   "fase185_testi_legali": "c56fde309c75",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-29T08:50:03"
+  "quando": "2026-12-29T21:00:01"
  },
  "a6c9694a48f1": {
   "blocco": 2,
@@ -1236,11 +1261,11 @@
  "bf93b1c1b0ce": {
   "blocco": 7,
   "comando": "python collaudi/esame_pannello_soldi.py --scrivi",
-  "commit": "e25f35b",
+  "commit": "0bc1760",
   "condizione": "il pannello dice sempre la verita' sui suoi soldi (nessun saldo stimato)",
   "denominatore": 20,
   "esito": true,
-  "impronta": "c915b1dbcd4d",
+  "impronta": "375d5f40f743",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -1249,10 +1274,10 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "3b8fb4fb0e79"
+   "fase88_registro_host": "da83b9e6dc28"
   },
   "motivo": "",
-  "quando": "2026-12-28T01:32:46"
+  "quando": "2026-12-29T21:00:10"
  },
  "c3cf3da4543f": {
   "blocco": 1,
@@ -1435,11 +1460,11 @@
  "d4e612aafcd1": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella giurisdizioni --scrivi",
-  "commit": "3cd12f9",
+  "commit": "0bc1760",
   "condizione": "si pubblica SOLO dove e' lecito (le giurisdizioni le decide fase154)",
   "denominatore": 8,
   "esito": true,
-  "impronta": "c6734a9c0be2",
+  "impronta": "5ac84afa6e19",
   "impronte_moduli": {
    "fase158_domanda": "f3a99ec1e363",
    "fase161_domanda_allarme": "fa75bc0fe516",
@@ -1452,14 +1477,14 @@
    "fase196_video_ai": "122fa86f8138",
    "fase197_canale_nostr": "9cd99413a11f",
    "fase198_blog": "84d1c66249a3",
-   "fase200_campagna_persuasiva": "f64054dc81a9",
+   "fase200_campagna_persuasiva": "2ce36fd2e6b8",
    "fase201_partner": "798c18e0bc51",
    "fase24_channels": "12c9022b17ca",
    "fase48_advertising": "e694368273cc",
    "fase68_niche_profiler": "48ae64216384",
    "fase76_viral_loop": "d9e0e83877a7",
    "fase77_portability": "5d6d4978552f",
-   "fase89_jurisdiction_outreach": "7abff43c8ded",
+   "fase89_jurisdiction_outreach": "70a2c856af08",
    "fase90_marketing": "7e03531da8ab",
    "fase91_canali_social": "e10d754a3fd0",
    "fase92_canale_x": "3303b0dd1d37",
@@ -1470,7 +1495,7 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:49"
+  "quando": "2026-12-29T21:00:13"
  },
  "d70ecb7a31cc": {
   "blocco": 1,
@@ -1553,11 +1578,11 @@
  "df0678e71e35": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella interruttore --scrivi",
-  "commit": "3cd12f9",
+  "commit": "0bc1760",
   "condizione": "nessun canale pubblica senza che una persona possa fermarlo",
   "denominatore": 26,
   "esito": true,
-  "impronta": "c6734a9c0be2",
+  "impronta": "5ac84afa6e19",
   "impronte_moduli": {
    "fase158_domanda": "f3a99ec1e363",
    "fase161_domanda_allarme": "fa75bc0fe516",
@@ -1570,14 +1595,14 @@
    "fase196_video_ai": "122fa86f8138",
    "fase197_canale_nostr": "9cd99413a11f",
    "fase198_blog": "84d1c66249a3",
-   "fase200_campagna_persuasiva": "f64054dc81a9",
+   "fase200_campagna_persuasiva": "2ce36fd2e6b8",
    "fase201_partner": "798c18e0bc51",
    "fase24_channels": "12c9022b17ca",
    "fase48_advertising": "e694368273cc",
    "fase68_niche_profiler": "48ae64216384",
    "fase76_viral_loop": "d9e0e83877a7",
    "fase77_portability": "5d6d4978552f",
-   "fase89_jurisdiction_outreach": "7abff43c8ded",
+   "fase89_jurisdiction_outreach": "70a2c856af08",
    "fase90_marketing": "7e03531da8ab",
    "fase91_canali_social": "e10d754a3fd0",
    "fase92_canale_x": "3303b0dd1d37",
@@ -1588,16 +1613,16 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-12-26T20:11:48"
+  "quando": "2026-12-29T21:00:12"
  },
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "51cb717",
+  "commit": "0bc1760",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
-  "impronta": "e2babad554f0",
+  "impronta": "c0f1510dc5a8",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "f31887f8db46",
@@ -1606,7 +1631,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "2a9d42628748",
+   "fase139_chatbot_guest": "18a819790387",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -1616,7 +1641,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-29T13:35:15"
+  "quando": "2026-12-29T21:00:03"
  },
  "ec84faaea398": {
   "blocco": 2,
@@ -1728,11 +1753,11 @@
  "f320e9363872": {
   "blocco": 4,
   "comando": "python collaudi/esame_parita.py --scrivi",
-  "commit": "a97a7b3",
+  "commit": "0bc1760",
   "condizione": "il sito non mostra mai un risparmio sulle OTA che non venga da un prezzo visto davvero; chi paga online paga il prezzo dell'host e la tassa di soggiorno, niente altro; e nel pannello admin il controllo a campione sceglie annunci e date, confronta il nostro prezzo con quello che una persona ha visto sulle OTA, avvisa se da noi costa di piu' e non da' mai per a posto un annuncio non controllato",
   "denominatore": 912,
   "esito": true,
-  "impronta": "cca9d7003413",
+  "impronta": "2f07e8749561",
   "impronte_moduli": {
    "fase106_dynamic_pricing": "da3e8db92758",
    "fase119_calendario_prezzi": "639b1cc7da79",
@@ -1745,10 +1770,10 @@
    "fase45_pricing": "8e36b1a277d9",
    "fase66_tassa_soggiorno": "c859506f2386",
    "fase69_trasparenza": "19e03f01b95e",
-   "fase98_policy_commissione": "85af2e6e564d"
+   "fase98_policy_commissione": "64dd8072abea"
   },
   "motivo": "",
-  "quando": "2026-12-29T10:52:51"
+  "quando": "2026-12-29T20:59:57"
  },
  "f5d22a937896": {
   "blocco": 2,

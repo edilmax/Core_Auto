@@ -56,8 +56,14 @@ def TestOneInput(data):
 
     # 2) RAMPA COMMISSIONI ------------------------------------------------------------------
     g = fdp.ConsumeIntInRange(-1000, 100000)
-    bps = POL.commissione_bps_lancio(g)
-    assert bps in (0, POL.LANCIO_BPS_FASE1, POL.LANCIO_BPS_REGIME), ("scaglione fuori regola", g, bps)
+    # la funzione che addebita davvero, con e senza il posto a zero: chi non ce l'ha non vede mai lo
+    # zero, e con lo stesso numero di giorni non paga mai meno di chi ce l'ha
+    con = POL.stato_scaglione(g, posto_zero=True)["bps"]
+    senza = POL.stato_scaglione(g, posto_zero=False)["bps"]
+    assert con in (0, POL.LANCIO_BPS_FASE1, POL.LANCIO_BPS_REGIME), ("scaglione fuori regola", g, con)
+    assert senza in (POL.LANCIO_BPS_AVVIO, POL.LANCIO_BPS_FASE1, POL.LANCIO_BPS_REGIME), (
+        "scaglione fuori regola", g, senza)
+    assert con <= senza, ("chi ha il posto paga di piu'", g, con, senza)
 
     # 3) RIMBORSO CANCELLAZIONE -------------------------------------------------------------
     pagato = fdp.ConsumeIntInRange(0, 10 ** 9)

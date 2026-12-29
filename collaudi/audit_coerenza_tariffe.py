@@ -54,6 +54,8 @@ L_GRATIS = _num(f98, r'LANCIO_GIORNI_GRATIS\s*=\s*(\d+)')
 L_F1 = _num(f98, r'LANCIO_BPS_FASE1\s*=\s*(\d+)')
 L_GG1 = _num(f98, r'LANCIO_GIORNI_FASE1\s*=\s*(\d+)')
 L_REG = _num(f98, r'LANCIO_BPS_REGIME\s*=\s*(\d+)')
+L_AVVIO = _num(f98, r'LANCIO_BPS_AVVIO\s*=\s*(\d+)')
+L_POSTI = _num(f98, r'LANCIO_POSTI_ZERO\s*=\s*(\d+)')
 PROMO = "true" in (re.search(r'PROMO_LANCIO["\']\s*,\s*["\'](\w+)["\']', main) or
                    [None, "true"])[1].lower()
 
@@ -68,6 +70,13 @@ _PSP_EST = _num(main, r'PAGAMENTO_BPS_ESTERA["\']\s*,\s*["\'](\d+)["\']')
 TECNICA_ESTERA = (_PSP_EST // 100) if _PSP_EST else TECNICA
 TECNICHE = {TECNICA, TECNICA_ESTERA}      # es. {5, 7}
 NOSTRE_COMM = {0, DIRETTO // 100, L_F1 // 100, L_REG // 100, COMM // 100}   # {0,5,8,10}
+# La commissione d'avvio (voce 322, chi non ha il posto a zero) e' la STESSA cifra che un tempo era
+# la tariffa tecnica, poi trovata sotto costo. Ammetterla ovunque renderebbe cieco questo audit
+# proprio sulla cifra vecchia: vale solo sulla riga che parla dei posti, degli altri o dell'avvio.
+AVVIO = L_AVVIO // 100
+KW_AVVIO = re.compile(r"\baltri\b|\baltre\b|\bposti\b|\bposto\b|avvio|regione aperta|others|"
+                      r"everyone else|open region|otros|demás|autres|andere|übrigen|outros|demais|"
+                      r"ほか|その他|それ以外|其他|LANCIO_BPS_AVVIO", re.I)
 
 # ── 2) vocabolario ───────────────────────────────────────────────────────────
 KW_TECNICA = re.compile(r"tariffa tecnica|costo carta|costo di pagamento|costo del pagamento|"
@@ -153,6 +162,8 @@ for percorso in file_da_scansionare():
         cifre = {int(x) for x in PERC.findall(riga)}
         # CSS/markup con percentuali di larghezza dentro righe che citano commissioni
         cifre = {c for c in cifre if c <= 100}
+        if KW_AVVIO.search(riga):
+            cifre.discard(AVVIO)
         if tec:
             fuori = {c for c in cifre
                      if c not in TECNICHE and c not in NOSTRE_COMM and c != 100}
@@ -174,10 +185,13 @@ print("VERITA' LETTA DAL CODICE")
 print("  tariffa tecnica (PAGAMENTO_BPS) : %d bps = %d%%" % (PSP, TECNICA))
 print("  commissione regime (COMMISSIONE_BPS): %d bps = %d%%" % (COMM, COMM // 100))
 print("  canale diretto (BPS_DIRETTO)    : %d bps = %d%%" % (DIRETTO, DIRETTO // 100))
-print("  rampa lancio: 0%% per %d giorni -> %d%% fino a %d giorni -> %d%% a regime  (attiva: %s)"
-      % (L_GRATIS, L_F1 // 100, L_GG1, L_REG // 100, "SI" if PROMO else "NO"))
+print("  rampa lancio, per %d giorni: 0%% ai primi %d host della regione aperta, %d%% agli altri"
+      % (L_GRATIS, L_POSTI, AVVIO))
+print("     -> poi per tutti %d%% fino a %d giorni -> %d%% a regime  (attiva: %s)"
+      % (L_F1 // 100, L_GG1, L_REG // 100, "SI" if PROMO else "NO"))
 print("  percentuali NOSTRE ammesse: %s + tecnica %s (euro / valuta estera col cambio)"
       % (sorted(NOSTRE_COMM), sorted(TECNICHE)))
+print("  ... e %d%% solo sulle righe che parlano dei posti, degli altri o dell'avvio" % AVVIO)
 print("-" * 78)
 print("SCANSIONE: %d file esaminati, %d righe con percentuale+parola-chiave di costo"
       % (esaminate, righe_rilevanti))

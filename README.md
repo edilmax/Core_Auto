@@ -121,11 +121,20 @@ se divergono.
 
 | Quando | Prenotazioni dal **marketplace** | Dal **link diretto** dell'host |
 |---|---|---|
-| primi **90 giorni** dalla registrazione | **0%** | **5%** |
+| primi **90 giorni**, per i **primi 20 host** della regione aperta | **0%** | **5%** |
+| primi **90 giorni**, per tutti gli altri | **3%** | **5%** |
 | fino a **1 anno** | **8%** | **5%** |
 | oltre 1 anno (regime) | **10%** | **5%** |
 
-Rampa in `fase98.commissione_bps_lancio`, accesa dalla variabile `PROMO_LANCIO`
+I 90 giorni partono da quando l'host **pubblica la sua prima casa**, non dalla registrazione. I
+posti a zero sono di **una regione alla volta**: la apre il fondatore dal pannello riservato
+(`/api/bunker/regione_lancio`), la regione della casa si legge dal **CIN**, e chi arriva quando i
+posti sono finiti, o ha la casa in un'altra regione, paga la commissione d'avvio. Un posto preso
+non si perde e non torna libero, nemmeno cancellando l'account: chi si cancella e torna ritrova i
+suoi giorni e il suo posto. Chi pubblica quando nessuna regione è aperta non ha il posto, e non lo
+prende dopo. Quanti posti restano lo dice `GET /api/lancio`.
+
+Rampa in `fase98.stato_scaglione`, accesa dalla variabile `PROMO_LANCIO`
 (**attiva in produzione**). Il regime segue `COMMISSIONE_BPS` (default `1000` = 10%).
 
 ### 🔴 Tariffa tecnica 5% + 0,25 € — SEMPRE dovuta (7% se l'annuncio non è in euro)
@@ -154,8 +163,8 @@ separata** nella commissione. Il conto:
 
 Il 7 non è una cifra scelta a caso: è ciò che tiene **lo stesso identico margine nei due
 casi**. Lasciando 5% anche fuori euro si andrebbe a **−0,25 punti**, cioè **sotto costo**.
-⚠️ Serve soprattutto **nei primi 90 giorni**: lì la commissione è **0%** e questa tariffa è
-l'**unica** cosa che paga Stripe.
+⚠️ Serve soprattutto **nei primi 90 giorni**: per chi ha uno dei posti senza commissione, questa
+tariffa è l'**unica** cosa che paga Stripe.
 
 ⚠️ **Perché non è più 3% secco** (misurato il 2026-08-09, `collaudi/conti_stripe.py`): Stripe
 non prende una percentuale pura, prende **percentuale + 0,25 € a transazione**, e **+2%** se
@@ -163,7 +172,7 @@ deve convertire la valuta. Col 3% eravamo **sotto costo** sotto i 16,66 € con 
 e **a qualunque importo** con una carta non europea (**3,25%**, misurato sull'API vera: il
 listino diceva 3,15%). In più il **bonifico all'host**
 costa a sua volta (**0,25% + 0,10 €**, più **2 €/mese** per host attivo) e non era coperto da
-nulla. Nei primi 90 giorni, con commissione 0%, quella perdita non la assorbiva nessuno.
+nulla. Con commissione 0% quella perdita non la assorbiva nessuno.
 
 Non è più un puro transito: **a seconda della carta e dell'importo il costo reale può essere
 inferiore o superiore alla tariffa.** Il contratto lo dice con queste parole (ART. 6-BIS): la
@@ -174,8 +183,9 @@ prezzo_ospite = netto_host + commissione + tariffa_tecnica     ← identità sem
 netto_host    = prezzo − commissione − (totale × 5% + 25c)     ← 7% se valuta ≠ EUR
 ```
 
-Esempio su **100 €**, host appena registrato, marketplace: commissione **0 €** + tariffa tecnica
-**5,25 €** → **l'host incassa 94,75 €**. A regime: 10 € + 5,25 € → **l'host incassa 84,75 €**.
+Esempio su **100 €**, marketplace, primi 90 giorni con un posto a zero: commissione **0 €** +
+tariffa tecnica **5,25 €** → **l'host incassa 94,75 €**. Senza posto: 3 € + 5,25 € → **l'host
+incassa 91,75 €**. A regime: 10 € + 5,25 € → **l'host incassa 84,75 €**.
 Sul **link diretto**: 5 € + 5,25 € → **l'host incassa 89,75 €** (è il «5 + 5» del fondatore:
 5% di commissione più 5% di spese, cioè **10% tutto compreso** su ciò che porta lui).
 
@@ -255,7 +265,7 @@ I valori veri vivono **solo** in `/var/www/bookinvip/.env.casavip` sul VPS (mai 
 | `PAGAMENTO_BPS` | **tariffa tecnica** su annunci in euro (default `500` = 5%) |
 | `PAGAMENTO_BPS_ESTERA` | tariffa tecnica su annunci in **altra valuta** (default `700` = 7%: il gateway converte) |
 | `PAGAMENTO_FISSO_CENTS` | quota **fissa** per transazione (default `25` = 0,25 €: Stripe la prende sempre) |
-| `PROMO_LANCIO` | accende la rampa 0→8→10% (default `true`) |
+| `PROMO_LANCIO` | accende la rampa di lancio 0% o 3% → 8% → 10% (default `true`) |
 | `MARCA_TEMPORALE` · `TSA_URL` · `MARCA_SOLO_QUALIFICATA` | ora certificata da un'Autorità **qualificata** europea (default acceso; prestatore sostituibile) |
 | `STRIPE_SECRET_KEY` · `STRIPE_WEBHOOK_SECRET` | pagamenti (in produzione sono chiavi **LIVE**) |
 | `HOST_KEY` · `ADMIN_KEY` · `BUNKER_PASSWORD` | accessi ai pannelli |
@@ -349,7 +359,7 @@ parte: vedi (ad) nel §1.10.)*
    carta**: la banca non li toglie ancora.
 2. **Passano 48 ore** e Anna non ha cancellato: adesso i 100 € si prendono davvero.
 3. I soldi vanno in una **cassaforte** (la garanzia). Dentro ci sono **94,75 €** per Luca; il
-   resto (5,25 €) è la tariffa tecnica. Luca è nei primi 90 giorni, quindi niente commissione
+   resto (5,25 €) è la tariffa tecnica. Luca è nei primi 90 giorni e ha un posto a zero, quindi niente commissione
    (i conti sono quelli del §5).
 4. **Sabato alle 15 Anna arriva.** Da lì ha 24 ore. Se preme «tutto ok», Luca riceve i suoi
    soldi **subito**. Se non preme niente, **domenica alle 15** (al massimo un'ora dopo) li riceve

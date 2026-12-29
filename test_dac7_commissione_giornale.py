@@ -24,6 +24,7 @@ import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
+from fase98_policy_commissione import LANCIO_BPS_REGIME
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
 from test_fase160_escrow_garanzia import nella_finestra
 
@@ -66,6 +67,17 @@ class TestDac7CommissioneGiornale(unittest.TestCase):
             return r.gestisci(m, p, {}, json.dumps(b) if b is not None else None, h or {})
         return g
 
+    @staticmethod
+    def _a_regime(reg, hid):
+        """Iscritto e con la prima casa online da piu' di un anno: commissione a regime."""
+        quando = int(time.time()) - 400 * 86400
+        con = sqlite3.connect(reg)
+        con.execute("UPDATE host SET creato_ts=? WHERE host_id=?", (quando, hid))
+        con.execute("INSERT INTO lancio_host (host_id, regione, posto, inizio_ts) "
+                    "VALUES (?,'Lombardia',0,?)", (hid, quando))
+        con.commit()
+        con.close()
+
     def _host_vecchio(self, sis, r, reg, *, con_dati_fiscali):
         g = self._g(r)
         oggi = datetime.date.today()
@@ -74,10 +86,7 @@ class TestDac7CommissioneGiornale(unittest.TestCase):
                   "accetta_clausole": True, "accetta_privacy": True, "doc_sha256": doc_sha256(),
                   "versione": CONTRATTO_HOST_VERSIONE})
         tok, hid = c["token"], c["host_id"]
-        con = sqlite3.connect(reg)                    # invecchia -> 10% commissione
-        con.execute("UPDATE host SET creato_ts=? WHERE host_id=?",
-                    (int(time.time()) - 400 * 86400, hid))
-        con.commit(); con.close()
+        self._a_regime(reg, hid)
         sis.registro_host.imposta_stripe_account(hid, "acct_big")
         if con_dati_fiscali:
             g("POST", "/api/host/dati_fiscali",
@@ -98,6 +107,8 @@ class TestDac7CommissioneGiornale(unittest.TestCase):
             co = (oggi + datetime.timedelta(days=5 + i * 5)).isoformat()
             _, q = g("POST", "/api/concierge/quote",
                      {"alloggio_id": "big", "check_in": ci, "check_out": co, "party": 2})
+            self.assertEqual(q["commissione_cents"], q["prezzo_netto_cents"]
+                             * LANCIO_BPS_REGIME // 10000, "premessa: host a regime")
             _, b = g("POST", "/api/concierge/book",
                      {"quote_token": q["quote_token"], "email": "c%d@x.it" % i})
             rif, vt = b["riferimento"], b["voucher_token"]
@@ -154,12 +165,9 @@ class TestDac7CommissioneGiornale(unittest.TestCase):
                   "accetta_clausole": True, "accetta_privacy": True, "doc_sha256": doc_sha256(),
                   "versione": CONTRATTO_HOST_VERSIONE})
         tok = c["token"]
-        con = sqlite3.connect(reg)
-        con.execute("UPDATE host SET creato_ts=? WHERE host_id=?",
-                    (int(time.time()) - 400 * 86400, c["host_id"]))
-        con.commit(); con.close()
+        self._a_regime(reg, c["host_id"])
         g("POST", "/api/host/pubblica",
-          {"slug": "h", "titolo": "H", "citta": "Roma", "valuta": "EUR",
+          {"slug": "h","titolo": "H", "citta": "Roma", "valuta": "EUR",
            "paese": "IT", "cin": "IT012034B4ABC1DEFG",
            "prezzo_notte_cents": 20000, "capacita": 4}, {"X-Host-Token": tok})
         g("POST", "/api/host/disponibilita_range",

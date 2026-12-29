@@ -8,10 +8,12 @@ compatibilità storica: NON descrivono il tariffario applicato.
 
 STRATEGIA VINCENTE: batti i colossi (~15-20% tutto incluso) con ~10% a regime, e conquista
 copertura SUBITO con una rampa temporale (land-grab), NON con un privilegio ordinale.
-  - RAMPA DI LANCIO (`commissione_bps_lancio`): la commissione marketplace dipende
-    dall'ANZIANITÀ dell'host (giorni da registrazione): 0% i primi ~3 mesi → 8% fino a 1 anno
-    → 10% a regime. Vale per TUTTI (non solo i "primi 1000"). Fail-safe: anzianità ignota →
-    tariffa a regime (non si regala lo 0% per errore).
+  - RAMPA DI LANCIO (`stato_scaglione`): la commissione marketplace dipende dai giorni passati
+    da quando l'host ha messo ONLINE LA PRIMA CASA. Lo zero dei primi mesi e' solo per chi ha
+    preso uno dei `LANCIO_POSTI_ZERO` posti della REGIONE APERTA dal fondatore; gli altri
+    pagano per gli stessi giorni la tariffa d'avvio; poi la rampa e' uguale per tutti.
+    Fail-safe: anzianità ignota → tariffa a regime, posto ignoto → tariffa d'avvio (non si
+    regala lo zero per errore).
   - MODULO 4 (commissione asimmetrica): il 10% totale si ripartisce host 2% + ospite 8%.
     L'host trattiene poco (copre i costi carta, bassa barriera d'ingresso), l'ospite paga la
     guest service fee (stile Airbnb). CONSERVAZIONE ESATTA al centesimo: quanto incassiamo =
@@ -124,10 +126,50 @@ def commissione_bps_fonte(fonte: Any, numero_host: Any = 0, *,
 
 
 # --- RAMPA DI LANCIO (land-grab): riempire SUBITO la copertura host globale ---
-LANCIO_GIORNI_GRATIS = 90        # primi ~3 mesi: 0% (l'host pubblica gratis e tiene tutto)
+LANCIO_GIORNI_GRATIS = 90        # primi ~3 mesi: zero a chi ha un posto, la tariffa d'avvio agli altri
 LANCIO_BPS_FASE1 = 800           # poi 8%
 LANCIO_GIORNI_FASE1 = 365        # fino a 1 anno di anzianità
 LANCIO_BPS_REGIME = 1000         # oltre: 10% a regime (sempre < 15,5% dei colossi)
+LANCIO_POSTI_ZERO = 20           # quanti host per regione hanno lo zero nei primi mesi (voce 322)
+LANCIO_BPS_AVVIO = 300           # chi non ha il posto paga questa, per gli stessi giorni
+
+# Regione di ogni provincia: le tre cifre che nel CIN vengono subito dopo «IT».
+# Fonte: ISTAT, «Codici statistici delle unita' amministrative territoriali» (elenco dei comuni
+# letto il 29/12/2026), coi codici storici di province e citta' metropolitane.
+_PROVINCE_ISTAT: Dict[str, str] = {
+    "Piemonte": "001 002 003 004 005 006 096 103",
+    "Valle d'Aosta": "007",
+    "Liguria": "008 009 010 011",
+    "Lombardia": "012 013 014 015 016 017 018 019 020 097 098 108",
+    "Trentino-Alto Adige": "021 022",
+    "Veneto": "023 024 025 026 027 028 029",
+    "Friuli-Venezia Giulia": "030 031 032 093",
+    "Emilia-Romagna": "033 034 035 036 037 038 039 040 099",
+    "Marche": "041 042 043 044 109",
+    "Toscana": "045 046 047 048 049 050 051 052 053 100",
+    "Umbria": "054 055",
+    "Lazio": "056 057 058 059 060",
+    "Campania": "061 062 063 064 065",
+    "Abruzzo": "066 067 068 069",
+    "Molise": "070 094",
+    "Puglia": "071 072 073 074 075 110",
+    "Basilicata": "076 077",
+    "Calabria": "078 079 080 101 102",
+    "Sicilia": "081 082 083 084 085 086 087 088 089",
+    "Sardegna": "090 091 092 095 104 105 106 107 111",
+}
+REGIONI = tuple(_PROVINCE_ISTAT)
+_REGIONE_DI = {codice: regione for regione, codici in _PROVINCE_ISTAT.items()
+               for codice in codici.split()}
+
+
+def regione_da_cin(cin: Any) -> str:
+    """Regione della casa, letta dal suo CIN. '' se il CIN manca, non e' italiano o la
+    provincia non e' in tabella: allora niente zero (mai regalarlo per errore)."""
+    if not isinstance(cin, str):
+        return ""
+    c = cin.strip().upper()
+    return _REGIONE_DI.get(c[2:5], "") if c.startswith("IT") else ""
 
 
 def commissione_bps_lancio(giorni_da_registrazione: Any, *,
@@ -135,9 +177,9 @@ def commissione_bps_lancio(giorni_da_registrazione: Any, *,
                            bps_fase1: int = LANCIO_BPS_FASE1,
                            giorni_fase1: int = LANCIO_GIORNI_FASE1,
                            bps_regime: int = LANCIO_BPS_REGIME) -> int:
-    """Commissione marketplace a RAMPA per anzianità dell'host (giorni da registrazione):
-    0% i primi ~3 mesi → 8% fino a 1 anno → 10% a regime. Strategia land-grab SENZA perdita:
-    riempi ora (0%, host tiene tutto), recuperi nel tempo. Fail-safe: giorni ignoti/non validi
+    """(LEGACY: la usano solo le prove; chi addebita e chi mostra passa da `stato_scaglione`,
+    che sa anche a chi spetta lo zero.) Commissione a RAMPA per anzianità dell'host:
+    0% i primi ~3 mesi → 8% fino a 1 anno → 10% a regime. Fail-safe: giorni ignoti/non validi
     → tariffa a regime (non si regala lo 0% per errore)."""
     g = giorni_da_registrazione if isinstance(giorni_da_registrazione, int) and \
         not isinstance(giorni_da_registrazione, bool) and giorni_da_registrazione >= 0 else 10**9
@@ -152,7 +194,8 @@ def commissione_bps_lancio(giorni_da_registrazione: Any, *,
     return br
 
 
-def stato_scaglione(giorni_da_registrazione: Any, *, promo_attiva: bool = True,
+def stato_scaglione(giorni_online: Any, *, promo_attiva: bool = True,
+                    posto_zero: bool = False,
                     bps_regime_config: Any = LANCIO_BPS_REGIME,
                     bps_diretto: int = BPS_DIRETTO,
                     giorni_gratis: int = LANCIO_GIORNI_GRATIS,
@@ -164,18 +207,21 @@ def stato_scaglione(giorni_da_registrazione: Any, *, promo_attiva: bool = True,
     divergere in silenzio (il motore al 15% configurato, la pagina ferma al 10%). Da qui in
     poi entrambi passano di qua, quindi la divergenza e' impossibile per costruzione.
 
+    `giorni_online`: giorni da quando l'host ha messo online la prima casa. `posto_zero`: ha
+    uno dei posti a zero della regione aperta (li assegna `fase88.prima_casa_online`).
+
     Ritorna: scaglione attivo (bps + etichetta), giorni mancanti al prossimo scatto, quale
     sara' la tariffa dopo, e la tariffa del canale DIRETTO (che la rampa non tocca mai).
-    Fail-safe: anzianita' ignota/non valida -> regime (mai regalare lo 0% per errore).
+    Fail-safe: anzianita' ignota/non valida -> regime; posto non detto -> tariffa d'avvio.
     NB: `bps_fase1` viene clampato al regime -> la rampa non supera mai la tariffa a regime.
     """
     regime = max(0, min(10000, _intero(bps_regime_config, LANCIO_BPS_REGIME)))
     fase1 = min(LANCIO_BPS_FASE1, regime)
     gg = max(0, _intero(giorni_gratis, LANCIO_GIORNI_GRATIS))
     gf = max(gg, _intero(giorni_fase1, LANCIO_GIORNI_FASE1))
-    valido = isinstance(giorni_da_registrazione, int) \
-        and not isinstance(giorni_da_registrazione, bool) and giorni_da_registrazione >= 0
-    g = giorni_da_registrazione if valido else None
+    valido = isinstance(giorni_online, int) \
+        and not isinstance(giorni_online, bool) and giorni_online >= 0
+    g = giorni_online if valido else None
     if not promo_attiva:
         return {"bps": regime, "scaglione": "regime", "promo_attiva": False,
                 "giorni_anzianita": g, "giorni_al_prossimo": None, "prossimo_bps": None,
@@ -189,8 +235,11 @@ def stato_scaglione(giorni_da_registrazione: Any, *, promo_attiva: bool = True,
     # cast: qui g e' un intero, lo garantisce `valido` qui sopra (mypy non lega due nomi
     # diversi). Nessun controllo a tempo di esecuzione -- serve solo a mypy (esame_mypy, 22/11)
     g = cast(int, g)
-    if g < gg:
+    if g < gg and posto_zero is True:
         scaglione, bps, al_prossimo, prossimo = "promo", 0, gg - g, fase1
+    elif g < gg:
+        scaglione, bps, al_prossimo, prossimo = ("avvio", min(LANCIO_BPS_AVVIO, regime),
+                                                 gg - g, fase1)
     elif g < gf:
         scaglione, bps, al_prossimo, prossimo = "fase1", fase1, gf - g, regime
     else:

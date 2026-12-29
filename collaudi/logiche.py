@@ -206,24 +206,31 @@ def catena_prezzo(m):
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  CATENA 2 — LA RAMPA NON TORNA MAI INDIETRO
-#    0% -> 8% -> 10%, mai al contrario; e il 3% tecnico c'e' SEMPRE
+#    si parte dallo zero (chi ha il posto) o dalla commissione d'avvio (tutti gli
+#    altri), poi si sale e basta; e la tariffa tecnica c'e' SEMPRE
 # ═══════════════════════════════════════════════════════════════════════════════
 def catena_rampa(m):
     c = "RAMPA E TARIFFA TECNICA"
     CONTA["catene"] += 1
-    from fase98_policy_commissione import LANCIO_BPS_REGIME, stato_scaglione
-    precedente, cambi = -1, []
-    for giorni in range(0, 800, 3):
-        bps = stato_scaglione(giorni)["bps"]
-        if bps != precedente and precedente >= 0:
-            cambi.append((giorni, precedente, bps))
-        anello(c, "la commissione non scende mai (giorno %d)" % giorni,
-               bps >= precedente, "%d -> %d" % (precedente, bps))
-        precedente = bps
-    anello(c, "la rampa ha esattamente due scatti", len(cambi) == 2,
-           "scatti trovati: %s" % cambi)
-    anello(c, "non si supera mai il regime", precedente == LANCIO_BPS_REGIME,
-           "finisce a %d invece di %d" % (precedente, LANCIO_BPS_REGIME))
+    from fase98_policy_commissione import (LANCIO_BPS_AVVIO, LANCIO_BPS_REGIME,
+                                           stato_scaglione)
+    for chi, posto, partenza in (("col posto a zero", True, 0),
+                                 ("senza posto", False, LANCIO_BPS_AVVIO)):
+        precedente, cambi = -1, []
+        for giorni in range(0, 800, 3):
+            bps = stato_scaglione(giorni, posto_zero=posto)["bps"]
+            if precedente < 0:
+                anello(c, "%s si parte dalla tariffa giusta" % chi, bps == partenza,
+                       "parte da %d invece di %d" % (bps, partenza))
+            elif bps != precedente:
+                cambi.append((giorni, precedente, bps))
+            anello(c, "%s la commissione non scende mai (giorno %d)" % (chi, giorni),
+                   bps >= precedente, "%d -> %d" % (precedente, bps))
+            precedente = bps
+        anello(c, "%s la rampa ha esattamente due scatti" % chi, len(cambi) == 2,
+               "scatti trovati: %s" % cambi)
+        anello(c, "%s non si supera mai il regime" % chi, precedente == LANCIO_BPS_REGIME,
+               "finisce a %d invece di %d" % (precedente, LANCIO_BPS_REGIME))
     st, t = m.g("GET", "/api/trasparenza", None, {})
     if st == 200 and isinstance(t, dict):
         nostro = t.get("scenario_nostro", {})

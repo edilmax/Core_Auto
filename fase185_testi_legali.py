@@ -42,7 +42,7 @@ LINGUA_CHE_FA_FEDE = "it"
 # caso di divergenza fa fede l'italiano — la clausola resta dentro ogni versione.
 LINGUA_RIPIEGO = "en"
 
-TERMINI_VERSIONE = "2026-12-25"   # punto 7: cosa perde chi cancella un «Paga in struttura» (voce 316)
+TERMINI_VERSIONE = "2026-12-29"   # punto 5: lo zero dei primi mesi e' a posti contati (voce 322)
 PRIVACY_VERSIONE = "2026-10-01"   # i dati del check-in per la Questura (art. 109 TULPS)
 
 # Per quanti ANNI si tengono le comunicazioni di una prenotazione (chat e prove foto).
@@ -80,9 +80,9 @@ GESTORE = {
 def _percentuali() -> Dict[str, int]:
     try:
         import os
-        from fase98_policy_commissione import (BPS_DIRETTO, LANCIO_BPS_FASE1,
-                                               LANCIO_BPS_REGIME,
-                                               LANCIO_GIORNI_GRATIS)
+        from fase98_policy_commissione import (BPS_DIRETTO, LANCIO_BPS_AVVIO,
+                                               LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
+                                               LANCIO_GIORNI_GRATIS, LANCIO_POSTI_ZERO)
         # ⛔ QUESTI RIPIEGHI DEVONO COMBACIARE CON I DEFAULT DI `main_casavip.py`.
         # Non e' un consiglio: il 2026-08-10 la tariffa e' passata da 4 a 5, main e' stato
         # aggiornato e QUESTA copia no -> i termini in 8 lingue hanno continuato a dichiarare
@@ -102,12 +102,13 @@ def _percentuali() -> Dict[str, int]:
         estera = tariffa_tecnica_bps(valuta_estera=True)
         fisso = tariffa_tecnica_fisso_cents()
         return {"promo": 0, "giorni_promo": LANCIO_GIORNI_GRATIS,
+                "posti": LANCIO_POSTI_ZERO, "avvio": LANCIO_BPS_AVVIO // 100,
                 "fase1": LANCIO_BPS_FASE1 // 100, "regime": LANCIO_BPS_REGIME // 100,
                 "diretto": BPS_DIRETTO // 100, "tecnica": tecnica // 100,
                 "tecnica_estera": estera // 100, "fisso": "%d,%02d" % (fisso // 100, fisso % 100)}
     except Exception:
         logger.warning("percentuali non leggibili dal motore", exc_info=True)
-        return {"promo": 0, "giorni_promo": 90, "fase1": 8, "regime": 10,
+        return {"promo": 0, "giorni_promo": 90, "posti": 20, "avvio": 3, "fase1": 8, "regime": 10,
                 "diretto": 5, "tecnica": 5, "tecnica_estera": 7, "fisso": "0,25"}
 
 
@@ -153,9 +154,15 @@ Il pagamento avviene tramite gestore autorizzato (Stripe); BookinVIP non conserv
 della carta.
 
 5. COSTI A CARICO DELL'HOST
-Commissione di piattaforma: {PROMO}% per i primi {GG} giorni dalla registrazione, poi
-{FASE1}% fino a un anno, poi {REGIME}% a regime, sulle prenotazioni provenienti dal
-marketplace; {DIRETTO}% sulle prenotazioni provenienti dal link diretto dell'Host.
+Commissione di piattaforma sulle prenotazioni provenienti dal marketplace:
+per i primi {GG} giorni dalla pubblicazione del primo alloggio dell'Host, {PROMO}% per i primi
+{POSTI} Host della regione aperta in quel momento dalla Piattaforma e {AVVIO}% per tutti gli altri; poi,
+per tutti, {FASE1}% fino a un anno dalla stessa data e {REGIME}% a regime. Sulle prenotazioni
+provenienti dal link diretto dell'Host: {DIRETTO}% in ogni periodo.
+La regione aperta e i posti rimasti sono indicati sul sito. Il posto e' assegnato quando
+l'Host pubblica il primo alloggio, in base alla regione risultante dal CIN; resta suo anche se
+la Piattaforma apre poi un'altra regione. Chi cancella l'account e si registra di nuovo
+conserva i giorni gia' trascorsi e il posto che aveva, o il fatto di non averlo.
 TARIFFA TECNICA: oltre alla commissione, resta a carico esclusivo dell'Host una tariffa
 tecnica pari al {TECNICA}% dell'importo della transazione piu' {FISSO} EUR per transazione
 ({TECNICA_EST}% piu' {FISSO} EUR sugli annunci prezzati in valuta diversa dall'euro, poiche'
@@ -237,9 +244,16 @@ Payment is processed by an authorised provider (Stripe); BookinVIP does not stor
 data.
 
 5. COSTS BORNE BY THE HOST
-Platform commission: {PROMO}% for the first {GG} days from registration, then {FASE1}% up
-to one year, then {REGIME}% thereafter, on bookings originating from the marketplace;
-{DIRETTO}% on bookings originating from the Host's own direct link.
+Platform commission on bookings originating from the marketplace: for the first {GG} days
+from the publication of the Host's first listing, {PROMO}% for the first {POSTI} Hosts of the
+region opened by the Platform at that time and {AVVIO}% for all others; then, for everyone,
+{FASE1}% up to one year from the same date and {REGIME}% thereafter. On bookings originating
+from the Host's own direct link: {DIRETTO}% in every period.
+The open region and the places left are shown on the site. The place is assigned when the Host
+publishes the first listing, according to the region given by its CIN (the Italian
+identification code), and is kept even if the Platform later opens another region. A Host who
+deletes the account and registers again keeps the days already elapsed and the place held, or
+the fact of not having one.
 TECHNICAL FEE: in addition to the commission, a technical fee of {TECNICA}% of the
 transaction amount plus EUR {FISSO} per transaction ({TECNICA_EST}% plus EUR {FISSO} for
 listings priced in a currency other than the euro, as the payment provider applies a
@@ -318,10 +332,17 @@ El pago se realiza mediante un proveedor autorizado (Stripe); BookinVIP no conse
 datos de la tarjeta.
 
 5. COSTES A CARGO DEL ANFITRION
-Comision de plataforma: {PROMO}% durante los primeros {GG} dias desde el registro,
-despues {FASE1}% hasta un ano y {REGIME}% en regimen ordinario, sobre las reservas
-procedentes del marketplace; {DIRETTO}% sobre las reservas procedentes del enlace directo
-del Anfitrion.
+Comision de plataforma sobre las reservas procedentes del marketplace: durante los primeros
+{GG} dias desde la publicacion del primer alojamiento del Anfitrion, {PROMO}% para los primeros
+{POSTI} Anfitriones de la region abierta en ese momento por la Plataforma y {AVVIO}% para todos
+los demas; despues, para todos, {FASE1}% hasta un ano desde la misma fecha y {REGIME}% en
+regimen ordinario. Sobre las reservas procedentes del enlace directo del Anfitrion: {DIRETTO}%
+en todo periodo.
+La region abierta y las plazas restantes se indican en el sitio. La plaza se asigna cuando el
+Anfitrion publica el primer alojamiento, segun la region que resulta del CIN (el codigo de
+identificacion italiano), y se conserva aunque la Plataforma abra despues otra region. Quien
+cancela la cuenta y se registra de nuevo conserva los dias ya transcurridos y la plaza que
+tenia, o el hecho de no tenerla.
 TARIFA TECNICA: ademas de la comision, queda a cargo exclusivo del Anfitrion una tarifa
 tecnica igual al {TECNICA}% del importe de la transaccion mas {FISSO} EUR por transaccion
 ({TECNICA_EST}% mas {FISSO} EUR en los anuncios con precio en moneda distinta del euro, ya
@@ -404,10 +425,17 @@ charge. Le paiement est effectue via un prestataire agree (Stripe) ; BookinVIP n
 conserve pas les donnees de la carte.
 
 5. COUTS A LA CHARGE DE L'HOTE
-Commission de plateforme : {PROMO}% pendant les {GG} premiers jours suivant
-l'inscription, puis {FASE1}% jusqu'a un an, puis {REGIME}% en regime courant, sur les
-reservations issues de la place de marche ; {DIRETTO}% sur les reservations issues du
-lien direct de l'Hote.
+Commission de plateforme sur les reservations issues de la place de marche : pendant les {GG}
+premiers jours suivant la publication du premier logement de l'Hote, {PROMO}% pour les {POSTI}
+premiers Hotes de la region ouverte a ce moment par la Plateforme et {AVVIO}% pour tous les
+autres ; ensuite, pour tous, {FASE1}% jusqu'a un an a compter de la meme date et {REGIME}% en
+regime courant. Sur les reservations issues du lien direct de l'Hote : {DIRETTO}% a toute
+periode.
+La region ouverte et les places restantes sont indiquees sur le site. La place est attribuee
+lorsque l'Hote publie le premier logement, selon la region resultant du CIN (le code
+d'identification italien), et reste acquise meme si la Plateforme ouvre ensuite une autre
+region. Qui supprime son compte et s'inscrit de nouveau conserve les jours deja ecoules et la
+place qu'il avait, ou le fait de ne pas en avoir.
 FRAIS TECHNIQUES : outre la commission, restent a la charge exclusive de l'Hote des frais
 techniques egaux a {TECNICA}% du montant de la transaction plus {FISSO} EUR par transaction
 ({TECNICA_EST}% plus {FISSO} EUR pour les annonces libellees dans une devise autre que
@@ -490,9 +518,17 @@ Die Zahlung erfolgt ueber einen zugelassenen Zahlungsdienstleister (Stripe); Boo
 speichert keine Kartendaten.
 
 5. KOSTEN ZULASTEN DES GASTGEBERS
-Plattformprovision: {PROMO}% in den ersten {GG} Tagen ab der Registrierung, danach
-{FASE1}% bis zu einem Jahr, danach {REGIME}% im Regelbetrieb, auf Buchungen aus dem
-Marktplatz; {DIRETTO}% auf Buchungen ueber den Direktlink des Gastgebers.
+Plattformprovision auf Buchungen aus dem Marktplatz: in den ersten {GG} Tagen ab der
+Veroeffentlichung der ersten Unterkunft des Gastgebers {PROMO}% fuer die ersten {POSTI}
+Gastgeber der zu diesem Zeitpunkt von der Plattform geoeffneten Region und {AVVIO}% fuer alle
+anderen; danach fuer alle {FASE1}% bis zu einem Jahr ab demselben Datum und {REGIME}% im
+Regelbetrieb. Auf Buchungen ueber den Direktlink des Gastgebers: {DIRETTO}% in jedem Zeitraum.
+Die geoeffnete Region und die verbleibenden Plaetze werden auf der Website angezeigt. Der Platz
+wird vergeben, wenn der Gastgeber die erste Unterkunft veroeffentlicht, nach der Region, die
+sich aus der CIN (dem italienischen Kennzeichen) ergibt, und bleibt erhalten, auch wenn die
+Plattform spaeter eine andere Region oeffnet. Wer das Konto loescht und sich erneut
+registriert, behaelt die bereits vergangenen Tage und den Platz, den er hatte, oder den
+Umstand, keinen zu haben.
 TECHNISCHES ENTGELT: neben der Provision traegt ausschliesslich der Gastgeber ein
 technisches Entgelt in Hoehe von {TECNICA}% des Transaktionsbetrags zuzueglich {FISSO} EUR
 je Transaktion ({TECNICA_EST}% zuzueglich {FISSO} EUR bei Inseraten, die nicht in Euro
@@ -576,9 +612,16 @@ O pagamento e efetuado atraves de prestador autorizado (Stripe); a BookinVIP nao
 os dados do cartao.
 
 5. CUSTOS A CARGO DO ANFITRIAO
-Comissao de plataforma: {PROMO}% nos primeiros {GG} dias apos o registo, depois {FASE1}%
-ate um ano e {REGIME}% em regime normal, sobre as reservas provenientes do marketplace;
-{DIRETTO}% sobre as reservas provenientes da ligacao direta do Anfitriao.
+Comissao de plataforma sobre as reservas provenientes do marketplace: nos primeiros {GG} dias
+apos a publicacao do primeiro alojamento do Anfitriao, {PROMO}% para os primeiros {POSTI}
+Anfitrioes da regiao aberta nesse momento pela Plataforma e {AVVIO}% para todos os outros;
+depois, para todos, {FASE1}% ate um ano a contar da mesma data e {REGIME}% em regime normal.
+Sobre as reservas provenientes da ligacao direta do Anfitriao: {DIRETTO}% em qualquer periodo.
+A regiao aberta e os lugares restantes sao indicados no site. O lugar e atribuido quando o
+Anfitriao publica o primeiro alojamento, segundo a regiao que resulta do CIN (o codigo de
+identificacao italiano), e mantem-se mesmo que a Plataforma abra depois outra regiao. Quem
+apaga a conta e se regista de novo conserva os dias ja decorridos e o lugar que tinha, ou o
+facto de nao o ter.
 TAXA TECNICA: alem da comissao, fica a cargo exclusivo do Anfitriao uma taxa tecnica
 igual a {TECNICA}% do montante da transacao mais {FISSO} EUR por transacao ({TECNICA_EST}%
 mais {FISSO} EUR nos anuncios com preco em moeda diferente do euro, dado que o prestador de
@@ -648,7 +691,8 @@ BookinVIP は宿泊施設を所有・運営・管理しません。宿泊契約�
 表示価格はシステムが算出し署名したものであり、ブラウザから変更することはできません。ゲストは追加のプラットフォーム手数料を一切負担せず、提示価格のみを支払います。決済は認可された決済代行会社（Stripe）を通じて行われ、BookinVIP はカード情報を保存しません。
 
 5. ホストが負担する費用
-プラットフォーム手数料：登録から {GG} 日間は {PROMO}%、その後1年までは {FASE1}%、以降は {REGIME}%（マーケットプレイス経由の予約）。ホストの直接リンク経由の予約は {DIRETTO}%。
+プラットフォーム手数料（マーケットプレイス経由の予約）：ホストの最初の宿の公開から {GG} 日間は、その時点でプラットフォームが開放している州の先着 {POSTI} 名のホストは {PROMO}%、それ以外のホストは {AVVIO}%。その後は全員、同じ日から1年まで {FASE1}%、以降は {REGIME}%。ホストの直接リンク経由の予約は、期間を問わず {DIRETTO}%。
+開放中の州と残りの枠はサイトに表示されます。枠は、ホストが最初の宿を公開した時点で、CIN（イタリアの識別コード）が示す州に基づいて割り当てられ、その後プラットフォームが別の州を開放しても維持されます。アカウントを削除して再登録した場合も、すでに経過した日数と、枠の有無は引き継がれます。
 技術手数料：上記手数料に加え、取引金額の {TECNICA}% に1件あたり {FISSO} ユーロを加えた技術手数料をホストが専ら負担します（ユーロ以外の通貨で価格を設定した掲載については {TECNICA_EST}% に {FISSO} ユーロ。決済代行会社が両替手数料を課すためです）。これは手数料が {PROMO}% の期間を含むすべての期間において常に発生し、入金および送金に要する費用を賄うものです。ゲストが利用するカードの種別および取引金額によっては、プラットフォームが実際に負担する費用が本手数料を下回ることも上回ることもあります。
 
 6. 入金および送金
@@ -693,7 +737,8 @@ BookinVIP 不拥有、不经营也不控制任何住宿。住宿合同直接在�
 所示价格由系统计算并签名，无法通过浏览器修改。房客支付的是“干净价格”：无需承担任何平台佣金。支付通过持牌支付机构（Stripe）完成；BookinVIP 不保存银行卡信息。
 
 5. 房东承担的费用
-平台佣金：自注册起前 {GG} 天为 {PROMO}%，其后至一年为 {FASE1}%，之后为 {REGIME}%（适用于来自平台市场的预订）；来自房东专属链接的预订为 {DIRETTO}%。
+平台佣金（适用于来自平台市场的预订）：自房东发布首个房源起前 {GG} 天，平台当时开放的大区中前 {POSTI} 名房东为 {PROMO}%，其他所有房东为 {AVVIO}%；其后对所有房东，自同一日期起至一年为 {FASE1}%，之后为 {REGIME}%。来自房东专属链接的预订在任何时期均为 {DIRETTO}%。
+当前开放的大区和剩余名额会在网站上公布。名额在房东发布首个房源时，根据 CIN（意大利识别码）所示的大区分配；即使平台之后开放其他大区，名额仍予保留。删除账户后重新注册的，已过去的天数以及原有名额（或没有名额的状态）均予保留。
 技术服务费：除佣金外，房东需单独承担相当于交易金额 {TECNICA}% 加每笔 {FISSO} 欧元的技术服务费（以欧元以外货币定价的房源为 {TECNICA_EST}% 加 {FISSO} 欧元，因为支付机构会收取货币转换费用），在任何时期均应支付——包括佣金为 {PROMO}% 的期间——用以支付收款与付款的成本。视房客所用银行卡的卡组织及交易金额而定，平台实际承担的成本可能低于或高于该服务费。
 
 6. 收款与转账
@@ -728,7 +773,8 @@ def _componi(modello: str, versione: str) -> str:
     return modello.format(
         VER=versione, SOC=GESTORE["ragione_sociale"], PIVA=GESTORE["piva"],
         IND=GESTORE["indirizzo"], EMAIL=GESTORE["email"],
-        PROMO=p["promo"], GG=p["giorni_promo"], FASE1=p["fase1"],
+        PROMO=p["promo"], GG=p["giorni_promo"], POSTI=p["posti"], AVVIO=p["avvio"],
+        FASE1=p["fase1"],
         REGIME=p["regime"], DIRETTO=p["diretto"], TECNICA=p["tecnica"],
         TECNICA_EST=p["tecnica_estera"], FISSO=p["fisso"],
         ANNI_CHAT=ANNI_CONSERVAZIONE_CHAT, GIORNI_CHECKIN=GIORNI_CONSERVAZIONE_CHECKIN,

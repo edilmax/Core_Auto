@@ -94,12 +94,16 @@ BPS_DIRETTO = _num(_f98, r'BPS_DIRETTO\s*=\s*(\d+)')
 LANCIO_BPS_FASE1 = _num(_f98, r'LANCIO_BPS_FASE1\s*=\s*(\d+)')
 LANCIO_BPS_REGIME = _num(_f98, r'LANCIO_BPS_REGIME\s*=\s*(\d+)')
 LANCIO_GIORNI_GRATIS = _num(_f98, r'LANCIO_GIORNI_GRATIS\s*=\s*(\d+)')
+LANCIO_BPS_AVVIO = _num(_f98, r'LANCIO_BPS_AVVIO\s*=\s*(\d+)')
+LANCIO_POSTI_ZERO = _num(_f98, r'LANCIO_POSTI_ZERO\s*=\s*(\d+)')
 
 _mancanti = [n for n, v in (("PAGAMENTO_BPS", PSP_BPS),
                             ("PAGAMENTO_BPS_ESTERA", PSP_BPS_ESTERA),
                             ("PAGAMENTO_FISSO_CENTS", PSP_FISSO),
                             ("COMMISSIONE_BPS", COMM_BPS),
                             ("BPS_DIRETTO", BPS_DIRETTO),
+                            ("LANCIO_BPS_AVVIO", LANCIO_BPS_AVVIO),
+                            ("LANCIO_POSTI_ZERO", LANCIO_POSTI_ZERO),
                             ("LANCIO_BPS_FASE1", LANCIO_BPS_FASE1),
                             ("LANCIO_BPS_REGIME", LANCIO_BPS_REGIME)) if v is None]
 if _mancanti:
@@ -140,8 +144,9 @@ CARTE = [
 
 # ── 3) LE ETA' DELL'HOST (la rampa) ──────────────────────────────────────────
 CANALI = [
-    ("promo, primi %d gg" % LANCIO_GIORNI_GRATIS, 0),
-    ("link diretto host",                          BPS_DIRETTO),
+    ("primi %d gg, col posto" % LANCIO_GIORNI_GRATIS, 0),
+    ("primi %d gg, senza posto" % LANCIO_GIORNI_GRATIS, LANCIO_BPS_AVVIO),
+    ("link diretto host",                         BPS_DIRETTO),
     ("da 90 gg a 1 anno",                          LANCIO_BPS_FASE1),
     ("oltre 1 anno (regime)",                      LANCIO_BPS_REGIME),
 ]
@@ -222,8 +227,10 @@ def main(argv=None):
     print("    commissione a regime ............. %d bps = %.2f%%" % (COMM_BPS, COMM_BPS / 100.0))
     print("    link diretto ..................... %d bps = %.2f%%"
           % (BPS_DIRETTO, BPS_DIRETTO / 100.0))
-    print("    rampa: 0%% per %d gg -> %.0f%% -> %.0f%%"
-          % (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1 / 100.0, LANCIO_BPS_REGIME / 100.0))
+    print("    rampa: per %d gg 0%% ai primi %d host della regione aperta e %.0f%% agli altri,"
+          % (LANCIO_GIORNI_GRATIS, LANCIO_POSTI_ZERO, LANCIO_BPS_AVVIO / 100.0))
+    print("           poi per tutti -> %.0f%% -> %.0f%%"
+          % (LANCIO_BPS_FASE1 / 100.0, LANCIO_BPS_REGIME / 100.0))
     print("  I COSTI STRIPE: MISURATI sull'API vera il 2026-08-09 (chiave di prova,")
     print("    120 addebiti + 60 rimborsi). Extra-UE = 3,25% + 0,25 EUR, conversione +2%.")
     print("    Il listino (stripe.com/it/pricing) dichiara 3,15%: prende piu' di quanto dice.")

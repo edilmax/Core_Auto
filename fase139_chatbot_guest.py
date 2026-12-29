@@ -297,23 +297,28 @@ class ChatbotGuest:
         """I numeri VERI di fase98: la rampa di lancio e la tariffa di pagamento, con
         l'esempio calcolato DALLE COSTANTI (se qualcuno cambia i numeri, l'esempio segue)."""
         from fase98_policy_commissione import (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1,
-                                               LANCIO_GIORNI_FASE1, LANCIO_BPS_REGIME)
-        spesa = 10000 * 500 // 10000 + 25           # 5% + 0,25 EUR su 100 EUR
-        netto = 10000 - spesa                       # 9475 = 94,75 EUR nei primi 90 giorni
+                                               LANCIO_GIORNI_FASE1, LANCIO_BPS_REGIME,
+                                               LANCIO_BPS_AVVIO, LANCIO_POSTI_ZERO)
+        spesa = 10000 * 500 // 10000 + 25           # la tariffa di pagamento su 100 EUR
+        netto = 10000 - spesa                       # chi ha uno dei posti a zero
+        netto_avvio = netto - LANCIO_BPS_AVVIO      # tutti gli altri: 1 bps di 100 EUR = 1 cent
+        dati = (LANCIO_GIORNI_GRATIS, LANCIO_POSTI_ZERO, LANCIO_BPS_AVVIO // 100,
+                LANCIO_BPS_FASE1 // 100, LANCIO_GIORNI_FASE1, LANCIO_BPS_REGIME // 100,
+                LANCIO_GIORNI_GRATIS, netto / 100, netto_avvio / 100)
         risposta = (
-            "Commissioni HOST: i primi %d giorni da quando ti registri paghi 0%%; poi "
+            "Commissioni HOST: per i primi %d giorni da quando pubblichi la prima casa paghi "
+            "0%% se sei fra i primi %d host della regione aperta, %d%% altrimenti; poi per tutti "
             "%d%% fino a %d giorni; a regime %d%%. A questo si aggiunge la tariffa di "
             "pagamento: 5%% + 0,25 EUR per transazione (7%% se la valuta e' estera: il "
             "gateway converte). L'OSPITE che paga online paga 0%% di commissioni. Esempio: su "
-            "100 EUR nei primi %d giorni ti restano %.2f EUR."
-            % (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1 // 100, LANCIO_GIORNI_FASE1,
-               LANCIO_BPS_REGIME // 100, LANCIO_GIORNI_GRATIS, netto / 100)) if it else (
-            "HOST fees: your first %d days cost 0%%; then %d%% up to %d days; %d%% at "
-            "scale. Plus the payment fee: 5%% + 0.25 EUR per transaction (7%% for foreign "
-            "currency). A GUEST who pays online pays 0%% commission. Example: on 100 EUR in "
-            "your first %d days you keep %.2f EUR."
-            % (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1 // 100, LANCIO_GIORNI_FASE1,
-               LANCIO_BPS_REGIME // 100, LANCIO_GIORNI_GRATIS, netto / 100))
+            "100 EUR nei primi %d giorni ti restano %.2f EUR se hai uno di quei posti, %.2f EUR "
+            "altrimenti." % dati) if it else (
+            "HOST fees: for the first %d days from when you publish your first place you pay "
+            "0%% if you are among the first %d hosts of the open region, %d%% otherwise; then "
+            "for everyone %d%% up to %d days; %d%% at scale. Plus the payment fee: 5%% + 0.25 EUR "
+            "per transaction (7%% for foreign currency). A GUEST who pays online pays 0%% "
+            "commission. Example: on 100 EUR in your first %d days you keep %.2f EUR if you hold "
+            "one of those places, %.2f EUR otherwise." % dati)
         return self._out("host", risposta, "fase98")
 
     def _fiducia_home(self, it: bool) -> Dict[str, Any]:

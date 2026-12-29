@@ -6,7 +6,11 @@ mai in chiaro + hash robusto, login (giusto/sbagliato/sospeso, niente leak utent
 firmato verificabile + scadenza + manomissione, sospensione invalida il token.
 """
 import logging
+import os
+import shutil
 import sqlite3
+import tempfile
+import threading
 import unittest
 
 from fase59_concierge import FirmaQuote
@@ -461,12 +465,12 @@ class TestToken(unittest.TestCase):
 
 
 class TestPromozioneNonSiRicicla(unittest.TestCase):
-    """LA PROMOZIONE 0% DEI PRIMI 90 GIORNI NON SI RICICLA.
+    """CHI SI CANCELLA E TORNA VIENE RICONOSCIUTO: la sua data d'iscrizione e' quella vera.
 
-    La commissione a rampa (0% primi 90 giorni · 8% fino a un anno · 10% a regime) parte da
-    `creato_ts`. La cancellazione totale (fase156) fa DELETE e non lasciava tracce: bastava
-    farsi cancellare e ri-registrarsi per avere altri 90 giorni a commissione zero, e
-    nessuno se ne sarebbe accorto.
+    La cancellazione totale (fase156) fa DELETE e non lasciava tracce: bastava farsi
+    cancellare e ri-registrarsi per ripartire da capo, e nessuno se ne sarebbe accorto.
+    Dalla voce 322 la commissione guarda la prima casa online e il posto, che passano dalle
+    stesse impronte (`TestIPostiDelloZeroSonoContati`); qui si prova la data d'iscrizione.
 
     Ora, PRIMA di cancellare, restano SOLO IMPRONTE IRREVERSIBILI (HMAC con la nostra
     chiave) di email, telefono, codice fiscale, P.IVA e CIN degli annunci -- MAI i dati.
@@ -476,8 +480,8 @@ class TestPromozioneNonSiRicicla(unittest.TestCase):
     Email e telefono si cambiano in dieci secondi. CODICE FISCALE e CIN no: quelli li
     rilascia lo Stato. Per questo sono le chiavi che contano davvero.
 
-    ⚠️ E la direzione OPPOSTA vale quanto l'altra: un host DAVVERO NUOVO deve avere i suoi
-    90 giorni. Riconoscerlo per sbaglio significherebbe RUBARGLI dei soldi -- stesso peso
+    ⚠️ E la direzione OPPOSTA vale quanto l'altra: un host DAVVERO NUOVO deve partire da
+    oggi. Riconoscerlo per sbaglio significherebbe RUBARGLI dei soldi -- stesso peso
     di un falso allarme.
     """
 
@@ -757,7 +761,7 @@ class TestI52PuntiSopravvissutiDellaNotteDel7Settembre(unittest.TestCase):
     # ── riga 189: il deposito delle impronte grida CON la traccia ──────────────────
     def test_riga189_deposito_impronte_su_archivio_rotto_grida_ERROR_con_la_traccia(self):
         e = self._host()
-        self._rompi(self.reg, "SELECT * FROM host")
+        self._rompi(self.reg, "SELECT h.*, l.inizio_ts")
         with self.assertLogs(LOGGER_REGISTRO, level="ERROR") as cm:
             self.assertEqual(0, self.reg.deposita_impronte(e.host_id))
         self._pretendi_traccia(cm, logging.ERROR)
@@ -1132,6 +1136,297 @@ class TestI52PuntiSopravvissutiDellaNotteDel7Settembre(unittest.TestCase):
         self._rompi(self.reg, "DELETE FROM host", cursore=_CursoreSenzaConteggio())
         self.assertEqual(0, self.reg.cancella_host(e.host_id),
                          "cancella_host ha risposto un conteggio negativo")
+
+
+class TestIPostiDelloZeroSonoContati(unittest.TestCase):
+    """Voce 322: lo zero dei primi mesi ha posti contati, una regione alla volta. Qui si
+    guarda il REGISTRO (chi ha quale posto e da quando); quanto si paga davvero lo prova
+    `test_promo_lancio_e2e.TestPrimiVentiDellaRegioneAperta` su un preventivo."""
+
+    GIORNO = 86400
+    NIENTE = {"giorni": None, "posto": 0, "regione": "", "inizio_ts": None}
+
+    def setUp(self):
+        self.orologio = {"t": 2_000_000_000}
+        self.reg = crea_registro_host(":memory:", SEG, orologio=lambda: self.orologio["t"])
+        self.assertTrue(self.reg.apri_regione("Lazio"))
+
+    def _cin(self, n, provincia="058"):
+        return "IT%s091C2%08d" % (provincia, n)
+
+    def _iscrivi(self, nome, reg=None, **kw):
+        e = (reg or self.reg).registra(nome + "@posti.it", "passwordlunga",
+                                       accetta_termini=True, **kw)
+        self.assertTrue(e.ok, e.errore)
+        return e.host_id
+
+    def _pubblica(self, nome, cin, **kw):
+        h = self._iscrivi(nome, **kw)
+        return h, self.reg.prima_casa_online(h, cin)
+
+    def _se_ne_va(self, host_id, *cin):
+        self.assertGreater(self.reg.deposita_impronte(host_id, extra=cin), 0)
+        self.assertEqual(self.reg.cancella_host(host_id), 1)
+
+    def _rompi(self, parola):
+        reale = self.reg._conn_factory()._con
+        self.reg._conn_factory = lambda: _ConnEsplosiva(reale, parola)
+        return reale
+
+    # ── i posti ─────────────────────────────────────────────────────────────────────
+    def test_i_posti_si_danno_in_ordine_e_finiscono(self):
+        from fase98_policy_commissione import LANCIO_POSTI_ZERO
+        posti = [self._pubblica("h%d" % n, self._cin(n))[1]["posto"]
+                 for n in range(LANCIO_POSTI_ZERO + 2)]
+        self.assertEqual(posti, list(range(1, LANCIO_POSTI_ZERO + 1)) + [0, 0])
+        a = self.reg.regione_aperta()
+        self.assertEqual((a["regione"], a["posti"], a["presi"]),
+                         ("Lazio", LANCIO_POSTI_ZERO, LANCIO_POSTI_ZERO))
+
+    def test_il_posto_di_chi_si_cancella_non_torna_libero(self):
+        """Se tornasse libero, venti host che vanno via regalerebbero altri venti zeri."""
+        h, stato = self._pubblica("primo", self._cin(1))
+        self.assertEqual(stato["posto"], 1)
+        self._se_ne_va(h, self._cin(1))
+        self.assertEqual(self.reg.regione_aperta()["presi"], 1)
+        self.assertEqual(self._pubblica("secondo", self._cin(2))[1]["posto"], 2)
+
+    def test_chi_si_cancella_non_lascia_il_suo_nome_ma_il_posto_resta_preso(self):
+        """Diritto all'oblio: con l'identificativo ancora scritto qui la cancellazione intera
+        risponde «non riuscita» (`fase156`). E il posto non dipende dalle impronte: `muto` se
+        ne va senza averle depositate."""
+        primo = self._pubblica("primo", self._cin(1))[0]
+        muto = self._pubblica("muto", self._cin(2))[0]
+        senza = self._pubblica("senza", self._cin(3, "015"))[0]
+        resta = self._pubblica("resta", self._cin(4))[0]
+        self._se_ne_va(primo, self._cin(1))
+        self.assertEqual(self.reg.cancella_host(muto), 1)
+        self._se_ne_va(senza, self._cin(3, "015"))
+        righe = [tuple(r) for r in self.reg._conn_factory().execute(
+            "SELECT host_id, regione, posto, inizio_ts FROM lancio_host ORDER BY posto")]
+        for andato in (primo, muto, senza):
+            self.assertNotIn(andato, repr(righe))
+        self.assertEqual([r[1:] for r in righe],
+                         [("Lazio", 1, 0), ("Lazio", 2, 0), ("Lazio", 3, self.orologio["t"])])
+        self.assertEqual(righe[2][0], resta)
+        self.assertEqual(self.reg.regione_aperta()["presi"], 3)
+        self.assertEqual(self._pubblica("dopo", self._cin(5))[1]["posto"], 4)
+
+    def test_due_host_nello_stesso_istante_non_prendono_lo_stesso_ultimo_posto(self):
+        """Gara vera su un archivio su file: resta UN posto e arrivano in dodici insieme."""
+        from fase98_policy_commissione import LANCIO_POSTI_ZERO
+        cartella = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cartella, ignore_errors=True)
+        reg = crea_registro_host(os.path.join(cartella, "host.db"), SEG)
+        self.assertTrue(reg.apri_regione("Lazio"))
+        for n in range(LANCIO_POSTI_ZERO - 1):
+            reg.prima_casa_online(self._iscrivi("g%d" % n, reg), self._cin(n))
+        gara = [self._iscrivi("gara%d" % n, reg) for n in range(12)]
+        via, presi, lucchetto = threading.Barrier(len(gara)), [], threading.Lock()
+
+        def pubblica(n, h):
+            via.wait(30)
+            stato = reg.prima_casa_online(h, self._cin(500 + n))
+            with lucchetto:
+                presi.append(stato["posto"])
+        fili = [threading.Thread(target=pubblica, args=(n, h)) for n, h in enumerate(gara)]
+        for f in fili:
+            f.start()
+        for f in fili:
+            f.join(60)
+        self.assertEqual(sorted(presi), [0] * 11 + [LANCIO_POSTI_ZERO])
+        self.assertEqual(reg.regione_aperta()["presi"], LANCIO_POSTI_ZERO)
+        tutti = [r["posto"] for r in reg.anzianita_host(limit=100) if r["posto"]]
+        self.assertEqual(sorted(tutti), list(range(1, LANCIO_POSTI_ZERO + 1)))
+
+    # ── la regione aperta ───────────────────────────────────────────────────────────
+    def test_riaprire_una_regione_CONTINUA_il_suo_conto(self):
+        self.assertEqual(self._pubblica("a", self._cin(1))[1]["posto"], 1)
+        self.assertTrue(self.reg.apri_regione("Lombardia"))
+        self.assertEqual(self.reg.regione_aperta()["presi"], 0)
+        self.assertEqual(self._pubblica("b", self._cin(2, "015"))[1]["posto"], 1)
+        self.assertEqual(self._pubblica("fuori", self._cin(3))[1]["posto"], 0)
+        self.assertTrue(self.reg.apri_regione("Lazio"))
+        self.assertEqual(self.reg.regione_aperta()["presi"], 1)
+        self.assertEqual(self._pubblica("c", self._cin(4))[1]["posto"], 2)
+
+    def test_riaprire_quella_GIA_aperta_non_cambia_la_data(self):
+        prima = self.reg.regione_aperta()
+        self.orologio["t"] += 5 * self.GIORNO
+        self.assertTrue(self.reg.apri_regione("Lazio"))
+        self.assertEqual(self.reg.regione_aperta(), prima)
+
+    def test_un_nome_che_non_e_una_regione_non_apre_e_non_chiude_niente(self):
+        prima = self.reg.regione_aperta()
+        for storto in ("", None, "lazio", " Lazio", "Atlantide", 5, True, ["Lazio"], {}):
+            self.assertIs(self.reg.apri_regione(storto), False, "accettata %r" % (storto,))
+        self.assertEqual(self.reg.regione_aperta(), prima)
+
+    def test_senza_regione_aperta_si_dice_nessuna_e_nessuno_ha_il_posto(self):
+        reg = crea_registro_host(":memory:", SEG, orologio=lambda: self.orologio["t"])
+        a = reg.regione_aperta()
+        self.assertEqual((a["regione"], a["aperta_ts"], a["presi"]), ("", None, 0))
+        h = self._iscrivi("solo", reg)
+        self.assertEqual(reg.prima_casa_online(h, self._cin(1)),
+                         {"giorni": 0, "posto": 0, "regione": "Lazio",
+                          "inizio_ts": self.orologio["t"]})
+
+    def test_aprire_la_regione_DOPO_non_da_il_posto_a_chi_era_gia_online(self):
+        h, stato = self._pubblica("milanese", self._cin(1, "015"))
+        self.assertEqual(stato["posto"], 0)
+        self.assertTrue(self.reg.apri_regione("Lombardia"))
+        self.assertEqual(self.reg.prima_casa_online(h, self._cin(2, "015"))["posto"], 0)
+
+    def test_un_CIN_senza_regione_fa_partire_i_giorni_ma_AVVISA(self):
+        h = self._iscrivi("ignota")
+        with self.assertLogs(LOGGER_REGISTRO, level="WARNING") as cm:
+            stato = self.reg.prima_casa_online(h, "IT999091C2AB1234Z")
+        self.assertEqual((stato["giorni"], stato["posto"], stato["regione"]), (0, 0, ""))
+        self.assertIn("IT999", cm.output[0])
+        self.assertNotIn("091C2AB1234Z", cm.output[0], "nel registro c'e' il CIN intero")
+
+    def test_senza_CIN_non_si_avvisa_nessuno(self):
+        orecchio = _Orecchio()
+        logging.getLogger(LOGGER_REGISTRO).addHandler(orecchio)
+        self.addCleanup(logging.getLogger(LOGGER_REGISTRO).removeHandler, orecchio)
+        h = self._iscrivi("estero")
+        self.assertEqual(self.reg.prima_casa_online(h)["posto"], 0)
+        self.assertEqual(orecchio.records, [])
+
+    # ── chi torna ───────────────────────────────────────────────────────────────────
+    def test_chi_torna_la_TERZA_volta_ritrova_ancora_giorni_e_posto(self):
+        inizio = self.orologio["t"]
+        for giro in range(3):
+            h, stato = self._pubblica("giro%d" % giro, self._cin(7),
+                                      telefono="+39 333 700000%d" % giro)
+            self.assertEqual(stato, {"giorni": 40 * giro, "posto": 1, "regione": "Lazio",
+                                     "inizio_ts": inizio}, "al giro %d" % giro)
+            self._se_ne_va(h, self._cin(7))
+            self.orologio["t"] += 40 * self.GIORNO
+        self.assertEqual(self.reg.regione_aperta()["presi"], 1)
+
+    def test_un_impronta_senza_casa_si_aggiorna_quando_la_casa_arriva(self):
+        """Prima iscrizione cancellata senza pubblicare, seconda pubblicata e cancellata: la
+        terza deve ritrovare i giorni della seconda, non ripartire da zero."""
+        tel = "+39 333 8000000"
+        self._se_ne_va(self._iscrivi("mai", telefono=tel))
+        h, stato = self._pubblica("poi", self._cin(1), telefono=tel)
+        self.assertEqual((stato["giorni"], stato["posto"]), (0, 1))
+        self._se_ne_va(h, self._cin(1))
+        self.orologio["t"] += 100 * self.GIORNO
+        stato = self._pubblica("ancora", self._cin(2), telefono=tel)[1]
+        self.assertEqual((stato["giorni"], stato["posto"]), (100, 1))
+
+    def test_fra_due_storie_vale_la_piu_VECCHIA_e_resta_scritta(self):
+        t0 = self.orologio["t"]
+        a, _ = self._pubblica("a", self._cin(1), telefono="+39 333 9000001")
+        self._se_ne_va(a, self._cin(1))
+        self.orologio["t"] += 10 * self.GIORNO
+        b, _ = self._pubblica("b", self._cin(2), telefono="+39 333 9000002")
+        self._se_ne_va(b, self._cin(2))
+        self.orologio["t"] += 10 * self.GIORNO
+        c, stato = self._pubblica("c", self._cin(1), telefono="+39 333 9000002")
+        self.assertEqual((stato["inizio_ts"], stato["posto"]), (t0, 1))
+        self._se_ne_va(c, self._cin(1))
+        # ora anche il telefono di «b» porta la storia piu' vecchia
+        stato = self._pubblica("d", self._cin(3), telefono="+39 333 9000002")[1]
+        self.assertEqual((stato["inizio_ts"], stato["posto"]), (t0, 1))
+
+    def test_una_storia_piu_NUOVA_non_ne_copre_una_vecchia(self):
+        t0 = self.orologio["t"]
+        a, _ = self._pubblica("a", self._cin(1))
+        self._se_ne_va(a, self._cin(1))
+        self.orologio["t"] += 50 * self.GIORNO
+        b, _ = self._pubblica("b", self._cin(2))
+        self.reg.deposita_impronte(b, extra=(self._cin(1),))
+        self.assertEqual(self._pubblica("c", self._cin(1))[1]["inizio_ts"], t0)
+
+    def test_un_deposito_di_PRIMA_di_questa_regola_vale_la_data_di_iscrizione(self):
+        """Archivio gia' in produzione: le impronte vecchie non hanno il giorno della prima
+        casa. Vale la data d'iscrizione, senza posto: mai regalare altri giorni."""
+        con = sqlite3.connect(":memory:", check_same_thread=False)
+        con.execute("CREATE TABLE host_impronte (impronta TEXT PRIMARY KEY, "
+                    "creato_ts INTEGER NOT NULL, ts INTEGER NOT NULL)")
+        vecchia = self.orologio["t"] - 200 * self.GIORNO
+        con.execute("INSERT INTO host_impronte VALUES (?,?,?)",
+                    (FirmaQuote(SEG).impronta(self._cin(1)), vecchia, vecchia))
+        con.commit()
+        reg = RegistroHost(lambda: _ConnCondivisa(con), FirmaQuote(SEG),
+                           orologio=lambda: self.orologio["t"])
+        self.assertTrue(reg.apri_regione("Lazio"))
+        h = self._iscrivi("tornato", reg)
+        self.assertEqual(reg.prima_casa_online(h, self._cin(1)),
+                         {"giorni": 200, "posto": 0, "regione": "", "inizio_ts": vecchia})
+        nuovo = self._iscrivi("nuovo", reg)
+        self.assertEqual(reg.prima_casa_online(nuovo, self._cin(2))["posto"], 1)
+
+    # ── ingressi storti e archivio rotto ────────────────────────────────────────────
+    def test_un_host_che_non_c_e_non_prende_il_posto(self):
+        for storto in ("", None, 123, "h_inesistente"):
+            self.assertEqual(self.reg.prima_casa_online(storto, self._cin(1)), self.NIENTE)
+        self.assertEqual(self.reg.regione_aperta()["presi"], 0)
+
+    def test_senza_un_host_vero_non_si_prende_il_lucchetto_dell_archivio(self):
+        """Il lucchetto di scrittura mette in fila tutti gli altri: per un nome vuoto o che non
+        e' un nome si legge soltanto."""
+        for storto in ("", None, 123):
+            fatti = []
+            reale = self.reg._conn_factory()._con
+            reale.set_trace_callback(fatti.append)
+            try:
+                self.assertEqual(self.reg.prima_casa_online(storto, self._cin(1)), self.NIENTE)
+            finally:
+                reale.set_trace_callback(None)
+            self.assertTrue(fatti, "premessa rotta: non si vede cosa arriva all'archivio")
+            self.assertEqual([f for f in fatti if f.startswith("BEGIN")], [], repr(storto))
+
+    def test_giorni_illeggibili_non_regalano_niente_e_gridano(self):
+        h, _stato = self._pubblica("rotto", self._cin(1))
+        self._rompi("FROM host h")
+        with self.assertLogs(LOGGER_REGISTRO, level="ERROR") as cm:
+            self.assertEqual(self.reg.lancio_di(h), self.NIENTE)
+        self._pretendi_traccia(cm)
+
+    def test_i_giorni_si_contano_sull_ora_data_e_mai_sotto_zero(self):
+        h, stato = self._pubblica("tempo", self._cin(1))
+        t0 = stato["inizio_ts"]
+        self.assertEqual(self.reg.lancio_di(h, ora_ts=t0 + 90 * self.GIORNO - 1)["giorni"], 89)
+        self.assertEqual(self.reg.lancio_di(h, ora_ts=t0 + 90 * self.GIORNO)["giorni"], 90)
+        self.assertEqual(self.reg.lancio_di(h, ora_ts=t0 - 5)["giorni"], 0)
+        self.orologio["t"] += 3 * self.GIORNO
+        for storto in (True, "9", 1.5, None):
+            self.assertEqual(self.reg.lancio_di(h, ora_ts=storto)["giorni"], 3)
+            self.assertEqual(self.reg.anzianita_host(ora_ts=storto)[0]["giorni"], 3)
+
+    def _pretendi_traccia(self, cm):
+        self.assertEqual([r.levelno for r in cm.records], [logging.ERROR])
+        self.assertIsInstance(cm.records[0].exc_info, tuple)
+        self.assertTrue(issubclass(cm.records[0].exc_info[0], sqlite3.OperationalError))
+
+    def test_regione_non_scritta_su_archivio_rotto_e_un_NO_e_grida(self):
+        self._rompi("INSERT INTO lancio_regioni")
+        with self.assertLogs(LOGGER_REGISTRO, level="ERROR") as cm:
+            self.assertIs(self.reg.apri_regione("Lombardia"), False)
+        self._pretendi_traccia(cm)
+        self.assertEqual(self.reg.regione_aperta()["regione"], "Lazio")
+
+    def test_regione_illeggibile_non_e_NESSUNA_regione_e_grida(self):
+        self._rompi("FROM lancio_regioni")
+        with self.assertLogs(LOGGER_REGISTRO, level="ERROR") as cm:
+            self.assertIsNone(self.reg.regione_aperta())
+        self._pretendi_traccia(cm)
+
+    def test_prima_casa_non_scritta_grida_non_da_il_posto_e_libera_l_archivio(self):
+        h = self._iscrivi("sfortunato")
+        reale = self._rompi("INSERT OR REPLACE INTO lancio_host")
+        with self.assertLogs(LOGGER_REGISTRO, level="ERROR") as cm:
+            stato = self.reg.prima_casa_online(h, self._cin(1))
+        self._pretendi_traccia(cm)
+        self.assertEqual(stato, {"giorni": 0, "posto": 0, "regione": "", "inizio_ts": None})
+        self.assertFalse(reale.in_transaction, "l'archivio e' rimasto chiuso a meta' scrittura")
+        # e al giro dopo, ad archivio sano, il posto arriva
+        self.reg._conn_factory = lambda: _ConnCondivisa(reale)
+        self.assertEqual(self.reg.prima_casa_online(h, self._cin(1))["posto"], 1)
 
 
 class TestIlViesMutoNonToglieLaConferma(unittest.TestCase):

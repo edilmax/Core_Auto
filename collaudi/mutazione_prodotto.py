@@ -72,10 +72,22 @@ def classifica_mutante(primo_giro_verde, riverifiche):
 MUTANTI = [
     # ── I SOLDI ────────────────────────────────────────────────────────────────
     ("fase98_policy_commissione.py",
-     "    if g < gg:",
-     "    if g <= gg:",
+     "    if g < gg and posto_zero is True:",
+     "    if g <= gg and posto_zero is True:",
      "test_fase98_policy_commissione test_promo_lancio test_promo_lancio_e2e",
-     "un giorno in piu' di commissione 0%: ricavo regalato su ogni host"),
+     "un giorno in piu' di commissione 0%: ricavo regalato a ogni host col posto"),
+
+    ("fase98_policy_commissione.py",
+     "    if g < gg and posto_zero is True:",
+     "    if g < gg:",
+     "test_fase98_policy_commissione test_promo_lancio test_promo_lancio_e2e",
+     "lo zero a tutti, non solo a chi ha uno dei posti della regione (voce 322)"),
+
+    ("fase98_policy_commissione.py",
+     "    elif g < gg:",
+     "    elif g <= gg:",
+     "test_fase98_policy_commissione test_promo_lancio test_promo_lancio_e2e",
+     "un giorno in piu' di tariffa d'avvio per chi non ha il posto"),
 
     ("fase98_policy_commissione.py",
      "fase1 = min(LANCIO_BPS_FASE1, regime)",

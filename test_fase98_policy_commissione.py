@@ -117,27 +117,66 @@ class TestStatoScaglioneBordi(unittest.TestCase):
     dall'8% al 10% — un sovrapprezzo del 2% su ogni prenotazione di quella fascia —
     l'intera suite restava verde. Qui si presidiano tutti i bordi."""
 
-    def test_i_tre_scaglioni_ai_bordi_esatti(self):
-        from fase98_policy_commissione import (LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
+    def test_gli_scaglioni_ai_bordi_esatti_col_posto_e_senza(self):
+        """Voce 322: nei primi giorni lo zero e' solo di chi ha il posto, tutti gli altri
+        pagano la tariffa d'avvio; dopo, la rampa e' la stessa per tutti e due."""
+        from fase98_policy_commissione import (LANCIO_BPS_AVVIO, LANCIO_BPS_FASE1,
+                                               LANCIO_BPS_REGIME,
                                                LANCIO_GIORNI_FASE1, LANCIO_GIORNI_GRATIS,
                                                stato_scaglione)
-        attesi = [
-            (0, "promo", 0),
-            (LANCIO_GIORNI_GRATIS - 1, "promo", 0),
+        dopo = [
             (LANCIO_GIORNI_GRATIS, "fase1", LANCIO_BPS_FASE1),
             (LANCIO_GIORNI_GRATIS + 1, "fase1", LANCIO_BPS_FASE1),
             (LANCIO_GIORNI_FASE1 - 1, "fase1", LANCIO_BPS_FASE1),
             (LANCIO_GIORNI_FASE1, "regime", LANCIO_BPS_REGIME),
             (LANCIO_GIORNI_FASE1 + 500, "regime", LANCIO_BPS_REGIME),
         ]
-        for giorni, scaglione, bps in attesi:
-            s = stato_scaglione(giorni)
-            self.assertEqual(s["scaglione"], scaglione,
-                             "al giorno %d lo scaglione dovrebbe essere %s"
-                             % (giorni, scaglione))
-            self.assertEqual(s["bps"], bps,
-                             "al giorno %d la commissione dovrebbe essere %d bps (%d%%), "
-                             "trovata %d" % (giorni, bps, bps // 100, s["bps"]))
+        inizio = {True: ("promo", 0), False: ("avvio", LANCIO_BPS_AVVIO)}
+        for posto, (scaglione0, bps0) in inizio.items():
+            attesi = [(0, scaglione0, bps0),
+                      (LANCIO_GIORNI_GRATIS - 1, scaglione0, bps0)] + dopo
+            for giorni, scaglione, bps in attesi:
+                s = stato_scaglione(giorni, posto_zero=posto)
+                self.assertEqual(s["scaglione"], scaglione,
+                                 "al giorno %d (posto=%s) lo scaglione dovrebbe essere %s"
+                                 % (giorni, posto, scaglione))
+                self.assertEqual(s["bps"], bps,
+                                 "al giorno %d (posto=%s) la commissione dovrebbe essere "
+                                 "%d bps, trovata %d" % (giorni, posto, bps, s["bps"]))
+
+    def test_lo_zero_va_solo_a_chi_ha_DAVVERO_il_posto(self):
+        """Un «posto» detto male (uno, un testo, niente) non regala lo zero: si paga la
+        tariffa d'avvio. Lo zero dato per errore non si riprende piu' all'host."""
+        from fase98_policy_commissione import LANCIO_BPS_AVVIO, stato_scaglione
+        self.assertEqual(stato_scaglione(0)["bps"], LANCIO_BPS_AVVIO)
+        for storto in (1, "si", "true", [1], None, 0, "", False):
+            s = stato_scaglione(0, posto_zero=storto)
+            self.assertEqual((s["scaglione"], s["bps"]), ("avvio", LANCIO_BPS_AVVIO),
+                             "posto_zero=%r ha regalato lo zero" % (storto,))
+
+    def test_la_tariffa_d_avvio_non_supera_mai_il_regime(self):
+        """Se un giorno il regime scendesse sotto la tariffa d'avvio, chi e' appena
+        arrivato pagherebbe piu' di chi c'e' da anni."""
+        from fase98_policy_commissione import LANCIO_BPS_AVVIO, stato_scaglione
+        s = stato_scaglione(0, bps_regime_config=LANCIO_BPS_AVVIO - 100)
+        self.assertEqual((s["scaglione"], s["bps"]), ("avvio", LANCIO_BPS_AVVIO - 100))
+        self.assertEqual(s["prossimo_bps"], LANCIO_BPS_AVVIO - 100)
+
+    def test_a_promo_spenta_il_posto_non_vale_niente(self):
+        from fase98_policy_commissione import LANCIO_BPS_REGIME, stato_scaglione
+        for posto in (True, False):
+            s = stato_scaglione(0, promo_attiva=False, posto_zero=posto)
+            self.assertEqual((s["scaglione"], s["bps"]), ("regime", LANCIO_BPS_REGIME))
+            self.assertIsNone(s["giorni_al_prossimo"])
+
+    def test_giorni_ignoti_col_posto_si_paga_il_regime(self):
+        """Il posto da solo non basta: senza una data d'inizio leggibile niente zero."""
+        from fase98_policy_commissione import LANCIO_BPS_REGIME, stato_scaglione
+        for giorni in (None, -1, "0", True, 1.5):
+            s = stato_scaglione(giorni, posto_zero=True)
+            self.assertEqual((s["scaglione"], s["bps"]), ("regime", LANCIO_BPS_REGIME),
+                             "giorni=%r col posto ha dato lo zero" % (giorni,))
+            self.assertIs(s["anzianita_nota"], False)
 
     def test_lo_scaglione_centrale_NON_E_quello_di_regime(self):
         """Il cuore del buco: se i due coincidessero, l'host della fascia centrale
@@ -157,26 +196,68 @@ class TestStatoScaglioneBordi(unittest.TestCase):
         """Monotonia: un host non deve mai pagare MENO invecchiando (e mai piu' del
         regime), altrimenti la rampa avrebbe un buco da qualche parte."""
         from fase98_policy_commissione import LANCIO_BPS_REGIME, stato_scaglione
-        precedente = -1
-        for giorni in range(0, 800, 7):
-            bps = stato_scaglione(giorni)["bps"]
-            self.assertGreaterEqual(bps, precedente,
-                                    "al giorno %d la commissione SCENDE" % giorni)
-            self.assertLessEqual(bps, LANCIO_BPS_REGIME,
-                                 "al giorno %d si supera il regime" % giorni)
-            precedente = bps
+        for posto in (True, False):
+            precedente = -1
+            for giorni in range(0, 800, 7):
+                bps = stato_scaglione(giorni, posto_zero=posto)["bps"]
+                self.assertGreaterEqual(bps, precedente,
+                                        "al giorno %d la commissione SCENDE" % giorni)
+                self.assertLessEqual(bps, LANCIO_BPS_REGIME,
+                                     "al giorno %d si supera il regime" % giorni)
+                precedente = bps
 
     def test_i_giorni_al_prossimo_scatto_sono_veri(self):
         """Il pannello mostra "mancano N giorni": se fosse sbagliato, si prometterebbe
         all'host una data che non arriva."""
         from fase98_policy_commissione import LANCIO_GIORNI_GRATIS, stato_scaglione
-        for giorni in (0, 10, LANCIO_GIORNI_GRATIS - 1):
-            s = stato_scaglione(giorni)
-            self.assertEqual(s["giorni_al_prossimo"], LANCIO_GIORNI_GRATIS - giorni,
-                             "conteggio sbagliato al giorno %d" % giorni)
-            fra = stato_scaglione(giorni + s["giorni_al_prossimo"])
-            self.assertEqual(fra["bps"], s["prossimo_bps"],
-                             "lo scatto promesso non corrisponde a quello che accade")
+        for posto in (True, False):
+            for giorni in (0, 10, LANCIO_GIORNI_GRATIS - 1):
+                s = stato_scaglione(giorni, posto_zero=posto)
+                self.assertEqual(s["giorni_al_prossimo"], LANCIO_GIORNI_GRATIS - giorni,
+                                 "conteggio sbagliato al giorno %d" % giorni)
+                fra = stato_scaglione(giorni + s["giorni_al_prossimo"], posto_zero=posto)
+                self.assertEqual(fra["bps"], s["prossimo_bps"],
+                                 "lo scatto promesso non corrisponde a quello che accade")
+
+
+class TestRegioneDalCin(unittest.TestCase):
+    """La regione della casa si legge dal CIN («IT» + codice ISTAT della provincia). Se la
+    tabella sbaglia, un host della regione aperta perde lo zero, o uno di fuori lo prende."""
+
+    def test_venti_regioni_e_ogni_provincia_in_una_sola(self):
+        from fase98_policy_commissione import _PROVINCE_ISTAT, REGIONI, regione_da_cin
+        codici = [c for riga in _PROVINCE_ISTAT.values() for c in riga.split()]
+        self.assertEqual(len(REGIONI), 20)
+        self.assertEqual(len(codici), 111)
+        self.assertEqual(len(set(codici)), 111, "una provincia sta in due regioni")
+        self.assertTrue(all(len(c) == 3 and c.isdigit() for c in codici))
+        for regione, riga in _PROVINCE_ISTAT.items():
+            for c in riga.split():
+                self.assertEqual(regione_da_cin("IT%s091C2AB1234Z" % c), regione)
+
+    def test_capoluoghi_noti_nella_regione_giusta(self):
+        """Contro la tabella stessa: codici presi dall'elenco ISTAT, uno per regione."""
+        from fase98_policy_commissione import regione_da_cin
+        noti = {"001": "Piemonte", "007": "Valle d'Aosta", "010": "Liguria",
+                "015": "Lombardia", "022": "Trentino-Alto Adige", "027": "Veneto",
+                "032": "Friuli-Venezia Giulia", "037": "Emilia-Romagna", "042": "Marche",
+                "048": "Toscana", "054": "Umbria", "058": "Lazio", "063": "Campania",
+                "066": "Abruzzo", "070": "Molise", "072": "Puglia", "076": "Basilicata",
+                "079": "Calabria", "082": "Sicilia", "092": "Sardegna"}
+        for codice, regione in noti.items():
+            self.assertEqual(regione_da_cin("IT%s001A1ABCDEFGH" % codice), regione)
+
+    def test_un_cin_storto_non_ha_regione(self):
+        from fase98_policy_commissione import regione_da_cin
+        for storto in (None, "", 0, 58, b"IT058091C2AB1234Z", ["IT058"], {}, True,
+                       "IT", "IT05", "IT000091C2AB1234Z", "IT999091C2AB1234Z",
+                       "FR058091C2AB1234Z", "058091C2AB1234Z", "ITA58091C2AB1234Z",
+                       "I T058091C2AB1234Z"):
+            self.assertEqual(regione_da_cin(storto), "", "da %r" % (storto,))
+
+    def test_maiuscole_e_spazi_intorno_non_cambiano_la_regione(self):
+        from fase98_policy_commissione import regione_da_cin
+        self.assertEqual(regione_da_cin("  it058091c2ab1234z "), "Lazio")
 
 
 class TestGliOTTOPUNTITrovatiDalGiudice(unittest.TestCase):
