@@ -1090,7 +1090,8 @@ document.getElementById('lang').value = LANG;
         const t1=document.createElement('b'); t1.textContent=it.titolo||it.slug;
         const t2=document.createElement('span'); t2.textContent=' — '+(it.prezzo||'')+(it.cin?' · CIN: '+it.cin:'');
         b.appendChild(t1); b.appendChild(t2);
-        b.onclick=()=>{ window.apri(it.slug); };   // qui `apri` e' il pulsante 💬 (voce 433)
+        // voce 433: qui `apri` e' il pulsante 💬, e la chat aperta copre «Prenota»: la si chiude
+        b.onclick=()=>{ slugCorrente=it.slug; apri.onclick(); window.apri(it.slug); };
         msgs.appendChild(b); msgs.scrollTop=msgs.scrollHeight;
       } }
     }catch(err){ riga(typeof t==='function'?t('errore'):String(err.message||err), false); }

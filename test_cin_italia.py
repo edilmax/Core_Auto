@@ -272,6 +272,22 @@ with (new Proxy(noti, {has: (o, k) => k in o || !(k in globalThis),
             "await caselle.cbForm.onsubmit({preventDefault() {}});"
             "caselle.cbMsgs.figli.filter(x => x.className === 'bot cbAnnuncio').forEach(x => x.onclick())"))
 
+    def test_toccata_la_casa_la_chat_si_fa_da_parte_e_sa_di_quale_si_parla(self):
+        """Voce 433, seconda parte (trovata dalla seconda chat col browser): il riquadro restava
+        davanti a «Prenota», e alla domanda dopo la chat non sapeva quale casa era aperta."""
+        self._una_in_italia_e_una_fuori()
+        s, r = self.g("POST", "/api/chatbot", {"testo": "trovami un alloggio", "citta": "Roma"})
+        self.assertEqual(["casa-es", "casa-it"], [c["slug"] for c in r["lista"]], "PREMESSA")
+        self.assertEqual(["", False, "casa-it", True, "casa-it"], self._nella_pagina(
+            r"(?ms)^\(function\(\)\{\n  const apri=document\.getElementById\('cbApri'\).*?^\}\)\(\);", r,
+            "api = async (_, o) => { esito.push(JSON.parse(o.body).slug); return DATI; };"
+            "const chiedi = async x => { caselle.cbInput.value = x;"
+            "  await caselle.cbForm.onsubmit({preventDefault() {}}); };"
+            "caselle.cbPannello.hidden = true; caselle.cbApri.onclick();"
+            "await chiedi('trovami un alloggio'); esito.push(caselle.cbPannello.hidden);"
+            "caselle.cbMsgs.figli.filter(x => x.className === 'bot cbAnnuncio')[1].onclick();"
+            "esito.push(caselle.cbPannello.hidden); await chiedi('avete il wifi?')"))
+
     def test_la_finestra_della_home_lo_scrive_davvero(self):
         self._una_in_italia_e_una_fuori()
         for slug, atteso in (("casa-it", "CIN: " + CIN_OK), ("casa-es", "")):
