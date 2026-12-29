@@ -653,7 +653,7 @@ class TestDebtStatus(unittest.TestCase):
         inizio = sorgente.index("async function apri(slug){")
         prova = """
 const pezzi = {}, document = {getElementById: id => pezzi[id] = pezzi[id] ||
-  {style: {}, classList: {add() {}}, value: '1', textContent: '', innerHTML: ''}};
+  {style: {}, dataset: {}, classList: {add() {}}, value: '1', textContent: '', innerHTML: ''}};
 const t = k => k, mt = t, esc = String, money = String, stelle = () => '', fmtCentro = String;
 const fraseErrore = String, valutaOspite = () => 'EUR', conScudo = () => {}, LANG = 'it';
 const window = {}, location = {search: ''}, setInterval = () => 0, clearInterval = () => 0;

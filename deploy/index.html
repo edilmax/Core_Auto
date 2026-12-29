@@ -834,6 +834,7 @@ async function apri(slug){
         || q.errore==='troppi_ospiti');
       mq.innerHTML=`<div class="msg err">${esc(guasto ? fraseErrore(q.errore) : t('non_disp'))}</div>`;
       document.getElementById('btnPrenota').style.display='none'; }
+    document.getElementById('modal').dataset.slug=slug;   // lo legge la chat (voce 433)
     document.getElementById('modal').classList.add('open');
   }catch(e){ alert(t('errore')+': '+e.message); }
 }
@@ -1040,12 +1041,9 @@ document.getElementById('lang').value = LANG;
         msgs=document.getElementById('cbMsgs'), form=document.getElementById('cbForm'),
         input=document.getElementById('cbInput');
   if(!apri||!pan||!msgs||!form||!input) return;
-  let salutato=false, occupato=false, slugCorrente='';
-  // contesto: se l'ospite ha appena aperto una scheda, il concierge lo SA (desk vero)
-  document.addEventListener('click', e=>{
-    const b=e.target.closest && e.target.closest('#risultati button[data-slug]');
-    if(b) slugCorrente=b.dataset.slug||'';
-  }, true);
+  let salutato=false, occupato=false;
+  // contesto: se l'ospite ha una scheda aperta, il concierge lo SA (desk vero); chiusa, si cerca
+  const casa=document.getElementById('modal');
   function riga(testo, mio){
     const d=document.createElement('div'); d.className=mio?'io':'bot';
     d.textContent=testo; msgs.appendChild(d); msgs.scrollTop=msgs.scrollHeight;
@@ -1077,7 +1075,7 @@ document.getElementById('lang').value = LANG;
       const pm=parseFloat((document.getElementById('prezzomax')||{}).value);
       const op=(document.getElementById('ospiti')||{}).value;
       const r=await api('/api/chatbot',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({testo:testo, lang:LANG, slug:slugCorrente,
+        body:JSON.stringify({testo:testo, lang:LANG, slug:casa.classList.contains('open')?casa.dataset.slug:'',
                              check_in:ci?ci.value:'', check_out:co?co.value:'',
                              citta:(document.getElementById('citta')||{}).value||'',
                              party:parseInt(op,10)||null,
@@ -1091,7 +1089,7 @@ document.getElementById('lang').value = LANG;
         const t2=document.createElement('span'); t2.textContent=' — '+(it.prezzo||'')+(it.cin?' · CIN: '+it.cin:'');
         b.appendChild(t1); b.appendChild(t2);
         // voce 433: qui `apri` e' il pulsante 💬, e la chat aperta copre «Prenota»: la si chiude
-        b.onclick=()=>{ slugCorrente=it.slug; apri.onclick(); window.apri(it.slug); };
+        b.onclick=()=>{ apri.onclick(); window.apri(it.slug); };
         msgs.appendChild(b); msgs.scrollTop=msgs.scrollHeight;
       } }
     }catch(err){ riga(typeof t==='function'?t('errore'):String(err.message||err), false); }

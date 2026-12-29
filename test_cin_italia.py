@@ -193,20 +193,21 @@ console.log(JSON.stringify(%s.map(cardHtml)));""" % (
         self.assertIn("CIN: &lt;img src=x>", disegni[2])
         self.assertNotRegex(disegni[0], r"(hidden|display:\s*none)[^>]*>CIN", "c'e' ma non si vede")
 
-    def _nella_pagina(self, regola, dati, raccogli):
+    def _nella_pagina(self, regola, dati, raccogli, quanti=1):
         """Esegue con node il pezzo VERO di `deploy/index.html` che `regola` trova, coi `dati` del
         server, e torna quello che `raccogli` mette in `esito`. Cio' che il pezzo usa e qui non
         serve e' un oggetto che accetta tutto: si guarda solo quello che il pezzo SCRIVE."""
         qui = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(qui, "deploy", "index.html"), encoding="utf-8") as f:
             pezzi = re.findall(regola, f.read())
-        self.assertEqual(1, len(pezzi), "PREMESSA: il pezzo non si trova nella pagina")
+        self.assertEqual(quanti, len(pezzi), "PREMESSA: il pezzo non si trova nella pagina")
         node = shutil.which("node")
         if not node:
             self.skipTest("Node non installato: il pezzo della pagina non si puo' eseguire qui")
         prova = """const U = new Proxy(function () {}, {apply: () => U, construct: () => U, set: () => true,
   get: (_, k) => k === 'then' ? undefined : k === Symbol.toPrimitive ? () => '' : U});
-const casella = () => new Proxy({style: {}, figli: [], textContent: '',
+const casella = (c = new Set()) => new Proxy({style: {}, figli: [], textContent: '', dataset: {},
+  classList: {add: x => c.add(x), remove: x => c.delete(x), contains: x => c.has(x)},
   appendChild(x) { this.figli.push(x); }}, {get: (o, k) => k in o ? o[k] : U});
 const caselle = {}, esito = [], DATI = %s;
 const noti = {esito, caselle, DATI, r: DATI, msgs: casella(), api: async () => DATI,
@@ -218,7 +219,7 @@ with (new Proxy(noti, {has: (o, k) => k in o || !(k in globalThis),
     get: (o, k) => k in o ? o[k] : k === Symbol.unscopables ? undefined : U})) {
   %s
   (async () => { %s; console.log(JSON.stringify(esito)); })();
-}""" % (json.dumps(dati), pezzi[0], raccogli)
+}""" % (json.dumps(dati), "".join(pezzi), raccogli)
         e = subprocess.run([node, "-e", prova], capture_output=True, text=True, timeout=60)  # nosec B603  # noqa: S603
         self.assertEqual(0, e.returncode, e.stderr[-600:])
         return json.loads(e.stdout)
@@ -274,19 +275,27 @@ with (new Proxy(noti, {has: (o, k) => k in o || !(k in globalThis),
 
     def test_toccata_la_casa_la_chat_si_fa_da_parte_e_sa_di_quale_si_parla(self):
         """Voce 433, seconda parte (trovata dalla seconda chat col browser): il riquadro restava
-        davanti a «Prenota», e alla domanda dopo la chat non sapeva quale casa era aperta."""
+        davanti a «Prenota», e alla domanda dopo la chat non sapeva quale casa era aperta. Terza parte
+        (ancora lei): chiusa la scheda la chat restava legata a quella casa e non cercava piu'
+        niente, e di una casa aperta dalla mappa non sapeva. Qui gira la funzione vera che apre."""
         self._una_in_italia_e_una_fuori()
         s, r = self.g("POST", "/api/chatbot", {"testo": "trovami un alloggio", "citta": "Roma"})
         self.assertEqual(["casa-es", "casa-it"], [c["slug"] for c in r["lista"]], "PREMESSA")
-        self.assertEqual(["", False, "casa-it", True, "casa-it"], self._nella_pagina(
-            r"(?ms)^\(function\(\)\{\n  const apri=document\.getElementById\('cbApri'\).*?^\}\)\(\);", r,
-            "api = async (_, o) => { esito.push(JSON.parse(o.body).slug); return DATI; };"
+        self.assertEqual(["", False, True, "casa-it", "", "casa-es", ""], self._nella_pagina(
+            r"(?ms)^async function apri\(slug\)\{.*?^\}\n|^document\.getElementById\('close'\)\.onclick.*?\n"
+            r"|^\(function\(\)\{\n  const apri=document\.getElementById\('cbApri'\).*?^\}\)\(\);", r,
+            "api = async (dove, o) => { if (dove !== '/api/chatbot') return {};"
+            "  esito.push(JSON.parse(o.body).slug); return DATI; };"
+            "let aperta; window.apri = x => aperta = apri(x);"
             "const chiedi = async x => { caselle.cbInput.value = x;"
             "  await caselle.cbForm.onsubmit({preventDefault() {}}); };"
             "caselle.cbPannello.hidden = true; caselle.cbApri.onclick();"
             "await chiedi('trovami un alloggio'); esito.push(caselle.cbPannello.hidden);"
             "caselle.cbMsgs.figli.filter(x => x.className === 'bot cbAnnuncio')[1].onclick();"
-            "esito.push(caselle.cbPannello.hidden); await chiedi('avete il wifi?')"))
+            "await aperta; esito.push(caselle.cbPannello.hidden); await chiedi('avete il wifi?');"
+            "caselle.close.onclick(); await chiedi(\"cercami un'altra casa a Roma\");"
+            "await apri('casa-es'); await chiedi('e qui?');"
+            "caselle.close.onclick(); await chiedi('quanto guadagna un host?')", 3))
 
     def test_la_finestra_della_home_lo_scrive_davvero(self):
         self._una_in_italia_e_una_fuori()
