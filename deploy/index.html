@@ -387,7 +387,7 @@
 const API = location.origin.startsWith('http') ? '' : 'http://127.0.0.1:8080';
 const SERVIZI = ['wifi','piscina','parcheggio','aria_condizionata','animali_ammessi','colazione'];
 const SUPP = ['it','en','es','fr','de','pt','ja','zh'];
-let I18N = {ui:{},servizi:{}}, LANG = 'it', QUOTE = null, attivi = new Set(), GEO = null;
+let I18N = {ui:{},servizi:{}}, LANG = 'it', QUOTE = null, attivi = new Set(), GEO = null, APERTURA = null;
 
 function t(k){ return (I18N.ui && I18N.ui[k]) || k; }
 // SICUREZZA: i campi dell'host (titolo/citta/paese/foto) arrivano dal DB COSI' COME LI HA
@@ -700,8 +700,12 @@ let BUONO='';
 })();
 
 async function apri(slug){
+  // Voce 436: vale l'ultima casa toccata. Una risposta lenta di quella di prima non scrive piu' niente:
+  // l'ospite leggeva il nome di una casa e ne prenotava un'altra.
+  const mia = APERTURA = {};
   try{
     const a = await api('/api/catalogo/'+encodeURIComponent(slug)+'?lang='+LANG);
+    if(mia!==APERTURA) return;
     if(a.errore){ alert(t('errore')+': '+fraseErrore(a.errore)); return; }
     const imgs = (a.immagini||[]).map(i=>i.url).filter(Boolean);
     LB_IMGS = imgs;
@@ -724,12 +728,15 @@ async function apri(slug){
     // CIN: esposizione OBBLIGATORIA negli annunci italiani (Reg. UE 2024/1028 + DL 145/2023)
     document.getElementById('mCin').textContent = a.cin ? ('CIN: ' + a.cin) : '';
     document.getElementById('mMsg').innerHTML='';
+    // il prezzo della casa di prima sparisce col suo titolo: finche' non arriva il nuovo non si prenota
+    QUOTE=null; document.getElementById('mQuote').innerHTML=''; document.getElementById('btnPrenota').style.display='none';
     // il modulo di segnalazione si apre con l'indirizzo di QUESTO annuncio gia' scritto (fase205)
     document.getElementById('mSegnala').href='/contatti?lang='+LANG+'&annuncio='+encodeURIComponent(location.origin+'/?apri='+encodeURIComponent(slug))+'#segnala';
     // recensioni verificate (solo chi ha pagato)
     const rec = document.getElementById('mRecensioni'); rec.innerHTML='';
     try{
       const rr = await api('/api/recensioni/'+encodeURIComponent(slug));
+      if(mia!==APERTURA) return;
       if(rr.recensioni && rr.recensioni.length){
         rec.innerHTML = barreCategorie(rr.riepilogo) + '<div style="margin:.5rem 0;font-size:.9rem">'+
           rr.recensioni.slice(0,4).map(x=>{
@@ -740,10 +747,14 @@ async function apri(slug){
       }
     }catch(e){console.warn('bookinvip-ospite',e)}
     const FONTE = new URLSearchParams(location.search).get('fonte')||'marketplace';
+    const soggiorno = ()=>['checkin','checkout','ospiti'].map(i=>document.getElementById(i).value).join();
+    const chiesto = soggiorno();
     const q = await api('/api/concierge/quote', {method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({alloggio_id:slug, check_in:document.getElementById('checkin').value,
         check_out:document.getElementById('checkout').value, party:parseInt(document.getElementById('ospiti').value)||1,
         fonte:FONTE, valuta_ospite:valutaOspite(), credito_token:BUONO||undefined})});
+    if(mia!==APERTURA) return;
+    if(chiesto!==soggiorno()) return apri(slug);   // date o ospiti cambiati mentre arrivava: si rifa' con quelli nuovi
     const mq = document.getElementById('mQuote');
     if(q.quote_token){
       QUOTE = q.quote_token;
@@ -1059,7 +1070,8 @@ document.getElementById('lang').value = LANG;
   // solo, ma se l'ospite l'ha gia' aperto o chiuso non inseguisce nessuno.
   setTimeout(function(){
     let vista=false; try{ vista=sessionStorage.getItem('cbVista')==='1'; }catch(e){ console.warn('bookinvip-ospite', e); }
-    if(!vista && pan.hidden){ apri.click(); }
+    // toccata una casa non si presenta piu': da telefono coprirebbe «Prenota» (voce 437)
+    if(!vista && pan.hidden && !APERTURA){ apri.click(); }
   }, 30000);
   // gestore d'invio DIRETTO sull'id: la guardia test_i_moduli_hanno_un_gestore_di_invio
   // pretende getElementById('cbForm').onsubmit nel sorgente (forme indirette = tasto morto)

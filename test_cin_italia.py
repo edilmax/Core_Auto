@@ -209,12 +209,12 @@ console.log(JSON.stringify(%s.map(cardHtml)));""" % (
 const casella = (c = new Set()) => new Proxy({style: {}, figli: [], textContent: '', dataset: {},
   classList: {add: x => c.add(x), remove: x => c.delete(x), contains: x => c.has(x)},
   appendChild(x) { this.figli.push(x); }}, {get: (o, k) => k in o ? o[k] : U});
-const caselle = {}, esito = [], DATI = %s;
-const noti = {esito, caselle, DATI, r: DATI, msgs: casella(), api: async () => DATI,
+const caselle = {}, esito = [], dopo = [], DATI = %s;
+const noti = {esito, caselle, dopo, DATI, r: DATI, msgs: casella(), api: async () => DATI,
   esc: s => String(s).replace(/</g, '&lt;'), money: c => '' + c, t: k => k, mt: k => k,
   L: {layerGroup: () => U, marker: () => ({addTo() { return this; }, bindPopup(h) { esito.push(h); }})},
   document: {createElement: casella, getElementById: id => caselle[id] = caselle[id] || casella(),
-    addEventListener: U}, setTimeout: U, window: {L: U, apri: x => esito.push(x)}};
+    addEventListener: U}, setTimeout: f => dopo.push(f), window: {L: U, apri: x => esito.push(x)}};
 with (new Proxy(noti, {has: (o, k) => k in o || !(k in globalThis),
     get: (o, k) => k in o ? o[k] : k === Symbol.unscopables ? undefined : U})) {
   %s
@@ -296,6 +296,73 @@ with (new Proxy(noti, {has: (o, k) => k in o || !(k in globalThis),
             "caselle.close.onclick(); await chiedi(\"cercami un'altra casa a Roma\");"
             "await apri('casa-es'); await chiedi('e qui?');"
             "caselle.close.onclick(); await chiedi('quanto guadagna un host?')", 3))
+
+    APRE = r"(?ms)^let I18N = .*?\n|^async function apri\(slug\)\{.*?^\}\n"
+
+    def test_si_prenota_la_casa_toccata_per_ultima_anche_se_la_prima_risponde_dopo(self):
+        """Voce 436 (trovata dalla seconda chat col browser): la risposta lenta della prima casa si
+        scriveva sopra la seconda. L'ospite leggeva il nome di una e prenotava l'altra. Il ritardo si
+        prova su ognuna delle tre risposte che la scheda aspetta."""
+        giuste = ["casa-es", "prezzo di casa-es", "casa-es", "★ casa-es"]
+        self.assertEqual([giuste] * 3, self._nella_pagina(
+            self.APRE, {},
+            "for (const passo of ['/api/catalogo/', '/api/recensioni/', '/api/concierge/quote']) {"
+            "  let lenta; api = (dove, o) => new Promise(ok => {"
+            "    const slug = o ? JSON.parse(o.body).alloggio_id : /casa-../.exec(dove)[0];"
+            "    const rispondi = () => ok({titolo: slug, quote_token: 'prezzo di ' + slug,"
+            "      recensioni: [{voto: slug}]});"
+            "    if (slug === 'casa-it' && dove.startsWith(passo)) lenta = rispondi; else rispondi(); });"
+            "  const prima = apri('casa-it'); await new Promise(r => setImmediate(r));"
+            "  await apri('casa-es'); lenta(); await prima;"
+            "  esito.push([caselle.mTitolo.textContent, QUOTE, caselle.modal.dataset.slug,"
+            "    /★ casa-../.exec(caselle.mRecensioni.innerHTML)[0]]); }", 2))
+
+    def test_cambiate_le_date_mentre_arriva_il_prezzo_vale_quello_delle_date_nuove(self):
+        """Voce 436, terza strada (seconda chat): la scheda si apre quando arriva il prezzo, e con la
+        rete lenta intanto si fa in tempo a cambiare le date o gli ospiti. Si prenotavano quelli di
+        prima, che la scheda non scrive. Senza cambi si chiede una volta sola."""
+        self.assertEqual([["2,1,1", 2], ["1,2,1", 2], ["1,1,2", 2], ["1,1,1", 1]], self._nella_pagina(
+            self.APRE, {},
+            "const campi = ['checkin', 'checkout', 'ospiti']; setInterval = () => 0;"
+            "for (const campo of [...campi, null]) {"
+            "  campi.forEach(c => document.getElementById(c).value = '1'); let lenta, chiesti = 0;"
+            "  api = (dove, o) => new Promise(ok => { const d = o ? JSON.parse(o.body) : {};"
+            "    const rispondi = () => ok({titolo: 'casa', scade_a: 9e9,"
+            "      quote_token: [d.check_in, d.check_out, d.party].join()});"
+            "    if (o && !chiesti++) lenta = rispondi; else rispondi(); });"
+            "  const aperta = apri('casa-it'); await new Promise(r => setImmediate(r));"
+            "  if (campo) document.getElementById(campo).value = '2';"
+            "  lenta(); await aperta; esito.push([QUOTE, chiesti]); }", 2))
+
+    def test_con_una_casa_aperta_se_ne_tocca_un_altra_e_il_prezzo_vecchio_sparisce(self):
+        """Voce 436, l'altra strada: la chat sta sopra la scheda, quindi con una casa aperta se ne
+        puo' toccare un'altra. Finche' il prezzo nuovo non arriva non si prenota niente; se la casa
+        nuova non si legge, resta com'era quella di prima."""
+        self.assertEqual([["casa-it", "prezzo di casa-it", ""], ["casa-it", "prezzo di casa-it", ""],
+                          ["casa-es", None, "none", ""], ["casa-es", "prezzo di casa-es", ""]],
+                         self._nella_pagina(
+            self.APRE, {},
+            "const giro = () => new Promise(r => setImmediate(r)); let lenta; setInterval = () => 0;"
+            "const letto = () => [caselle.mTitolo.textContent, QUOTE, caselle.btnPrenota.style.display];"
+            "api = (dove, o) => new Promise(ok => {"
+            "  const slug = o ? JSON.parse(o.body).alloggio_id : /casa-../.exec(dove)[0];"
+            "  if (slug === 'casa-no') return ok({errore: 'non_trovato'});"
+            "  const rispondi = () => ok({titolo: slug, quote_token: 'prezzo di ' + slug, scade_a: 9e9});"
+            "  if (slug === 'casa-es' && o) lenta = rispondi; else rispondi(); });"
+            "await apri('casa-it'); esito.push(letto());"
+            "await apri('casa-no'); esito.push(letto());"
+            "const seconda = apri('casa-es'); await giro();"
+            "esito.push([...letto(), caselle.mQuote.innerHTML]);"
+            "lenta(); await seconda; esito.push(letto())", 2))
+
+    def test_la_chat_non_si_apre_da_sola_sopra_la_casa_che_si_sta_guardando(self):
+        """Voce 437 (trovata dalla seconda chat): dopo mezzo minuto la chat si presentava da sola e
+        sul telefono copriva «Prenota». Se una casa e' stata toccata non si presenta piu'."""
+        self.assertEqual(["si presenta", "toccata una casa"], self._nella_pagina(
+            self.APRE + r"|^\(function\(\)\{\n  const apri=document\.getElementById\('cbApri'\).*?^\}\)\(\);",
+            {}, "caselle.cbPannello.hidden = true; caselle.cbApri.click = () => esito.push('si presenta');"
+            "dopo.forEach(f => f()); esito.push('toccata una casa');"
+            "apri('casa-it'); dopo.forEach(f => f())", 3))
 
     def test_la_finestra_della_home_lo_scrive_davvero(self):
         self._una_in_italia_e_una_fuori()
