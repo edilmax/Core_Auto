@@ -752,9 +752,9 @@
  "72fdfe0f61ed": {
   "blocco": 6,
   "comando": "python collaudi/esame_chat.py --scrivi",
-  "commit": "51cb717",
+  "commit": "1a88739",
   "condizione": "ogni messaggio fra ospite e host mostra il giorno e l'ora in cui e' stato scritto, uguali nelle tre pagine (ospite, host, admin), e nessuna conversazione vecchia sparisce dall'elenco senza che la pagina lo dica",
-  "denominatore": 8,
+  "denominatore": 9,
   "esito": true,
   "impronta": "e2babad554f0",
   "impronte_moduli": {
@@ -775,7 +775,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-29T13:35:47"
+  "quando": "2026-12-29T16:18:39"
  },
  "7916d7ea7a27": {
   "blocco": 4,

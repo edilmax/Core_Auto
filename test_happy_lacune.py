@@ -47,6 +47,7 @@ from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
 from fase90_marketing import CanaleStub
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
+from fase187_fuso_orario import giorno_e_ora
 
 # ORACOLO INDIPENDENTE della campagna: il contratto e' «un post per ogni TEMA in ogni
 # LINGUA chiesta». I temi sono tre (host · guest · referral), quindi 3 x lingue.
@@ -299,8 +300,11 @@ class TestThreadMessaggi(_BaseLacune):
         self.assertIsInstance(msgs, list)
         self.assertEqual(len(msgs), 2)
         for m in msgs:
-            self.assertEqual(set(m), {"mittente", "testo", "ts"})
+            self.assertEqual(set(m), {"mittente", "testo", "ts", "quando"})
             self.assertEqual(m["mittente"], self.host_id)
+            # voce 306: l'istante salvato, scritto con l'ora di questa casa (i valori esatti,
+            # estate e inverno, li prova test_fase113_endpoint)
+            self.assertEqual(m["quando"], giorno_e_ora(m["ts"], "Europe/Rome"))
         self.assertEqual([m["testo"] for m in msgs],
                          ["Benvenuto, il check-in e' dalle 15.",
                           "Le chiavi sono nella cassetta accanto al portone."])

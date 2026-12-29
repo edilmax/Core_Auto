@@ -76,6 +76,7 @@ GUASTI = {
     "taglio-muto": "il server manda solo le prime cinquanta conversazioni e non lo dice",
     "pulsante-muto": "la pagina ne mostra cinquanta e non dice che ce ne sono altre",
     "archivio-guasto": "se l'archivio non si legge l'elenco sembra vuoto",
+    "chat-muta": "l'host apre una chat, l'archivio non si legge e gli sembra che nessuno abbia scritto",
 }
 # (pagina, pezzo del suo programma, con che cosa si rompe)
 RITOCCHI = {
@@ -83,6 +84,7 @@ RITOCCHI = {
     "host-muta": ("host", "${escH(m.quando||'')}", ""),
     "admin-muta": ("admin", "${esc(m.quando||'')}", ""),
     "pulsante-muto": ("host", "lst.length>viste.length?", "false?"),
+    "chat-muta": ("host", "if(d.errore){ b.textContent=", "if(false){ b.textContent="),
 }
 
 NON_GUARDA = (
@@ -317,9 +319,14 @@ def misura(cartella, ritocco=None):
     apre = chat._cf
     chat._cf = lambda: sqlite3.connect(":memory:")       # si apre e dentro non c'e' niente
     muta = _elenco_dell_host(sito, pagine, host)[0]
+    aperte = _scritto_da(sito, pagine, voucher, host, rif)
     chat._cf = apre
     anello("se l'archivio non si legge l'elenco lo dice, non sembra vuoto",
            ("⚠️" in muta, "cv_vuoto" in muta), (True, False))
+    anello("...e lo dice anche la chat aperta, in tutte e tre le pagine",
+           {nome: re.findall("⚠️|❌|riprova|no_msg|nessun_msg|Nessun messaggio", scritto)
+            for nome, scritto in aperte.items()},
+           {"ospite": ["riprova"], "host": ["⚠️"], "admin": ["❌"]})
     return anelli
 
 

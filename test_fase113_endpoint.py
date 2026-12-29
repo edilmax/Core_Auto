@@ -276,16 +276,17 @@ class TestOgniMessaggioDiceIlGiornoEL_Ora(unittest.TestCase):
     def test_NESSUNA_CONVERSAZIONE_SPARISCE_DALL_ELENCO(self):
         self._casa("Europe/Rome")
         self.msg._now = lambda: self.INVERNO
-        quante = 230                                          # oltre ogni taglio di prima
+        quante = 1200                                         # oltre ogni taglio «tondo»
         for i in range(quante):
-            self.assertTrue(self.msg.invia("RIF-%03d" % i, self.hid_a, "ospite", "ospite", "ciao"))
+            self.assertTrue(self.msg.invia("RIF-%04d" % i, self.hid_a, "ospite", "ospite", "ciao"))
+        self.assertTrue(self.msg.invia("RIF-A", self.hid_a, "ospite", "ospite", "la prima"))
         self.assertTrue(self.msg.invia("RIF-A", self.hid_a, "ospite", "ospite", "l'ultima"))
         s, c = self._conversazioni()
         self.assertEqual(200, s)
         viste = [x["prenotazione_id"] for x in c["conversazioni"]]
-        self.assertEqual(["RIF-A"] + ["RIF-%03d" % i for i in reversed(range(quante))], viste)
+        self.assertEqual(["RIF-A"] + ["RIF-%04d" % i for i in reversed(range(quante))], viste)
         prima = c["conversazioni"][0]
-        self.assertEqual(("l'ultima", 1, "2026-12-29 14:05 (Rome)", "Casa di A", "2027-03-01",
+        self.assertEqual(("l'ultima", 2, "2026-12-29 14:05 (Rome)", "Casa di A", "2027-03-01",
                           "2027-03-03"),
                          tuple(prima.get(k) for k in ("ultimo_testo", "messaggi", "quando",
                                                       "alloggio", "check_in", "check_out")))
@@ -325,7 +326,7 @@ const RISPOSTA = %s;
 const getJson = async () => RISPOSTA, fetchTempo = async () => ({status: 200, json: async () => RISPOSTA});
 """
     MESSAGGI = {"messaggi": [
-        {"mittente": "ospite", "testo": "arrivo tardi", "ts": 1, "quando": "2026-07-01 14:05 (Rome)"},
+        {"mittente": "ospite", "testo": "arrivo <i>tardi</i>", "ts": 1, "quando": "2026-07-01 14:05 (Rome)"},
         {"mittente": "h", "testo": "va bene", "ts": 2, "quando": "<i>2026</i>"}]}
 
     @staticmethod
@@ -357,15 +358,31 @@ const getJson = async () => RISPOSTA, fetchTempo = async () => ({status: 200, js
     def test_LE_TRE_PAGINE_SCRIVONO_L_ORA_ACCANTO_AL_MESSAGGIO(self):
         for pagina, scritto in self._scritto_nelle_pagine().items():
             with self.subTest(pagina=pagina):
-                self.assertIn("arrivo tardi", scritto)
+                self.assertIn("arrivo &lt;i&gt;tardi&lt;/i&gt;", scritto)
                 self.assertIn("2026-07-01 14:05 (Rome)", scritto)
                 self.assertIn("&lt;i&gt;2026", scritto)
                 self.assertNotIn("<i>", scritto)
 
+    def test_IN_OGNI_PAGINA_SI_CAPISCE_CHI_HA_SCRITTO(self):
+        # chi guarda vede i suoi messaggi a destra e quelli dell'altro a sinistra; l'admin legge i nomi
+        attesi = {"host": ["left", "right"], "ospite": ["right", "left"], "admin": ["Cliente", "Host"]}
+        scritte = self._scritto_nelle_pagine()
+        self.assertEqual(set(attesi), set(scritte))
+        for pagina, scritto in scritte.items():
+            with self.subTest(pagina=pagina):
+                primo, trovato, secondo = scritto.partition("va bene")
+                self.assertTrue(trovato, scritto)
+                dell_ospite, trovato, dell_host = primo.partition("arrivo ")
+                self.assertTrue(trovato, scritto)
+                segni = r"text-align:\s*(left|right)|(Cliente|Host):</b>"
+                self.assertEqual([[attesi[pagina][0]], [attesi[pagina][1]]],
+                                 [[a or b for a, b in re.findall(segni, pezzo)]
+                                  for pezzo in (dell_ospite, dell_host)], scritto)
+
     def test_L_ELENCO_DELL_HOST_DICE_QUANTE_NE_MANCANO_E_LE_APRE(self):
         righe = [{"prenotazione_id": "r%03d" % i, "codice": "BVIP-%04d" % i, "alloggio": "Casa <b>",
-                  "check_in": "2027-03-01", "check_out": "2027-03-03", "messaggi": 1,
-                  "ultimo_mittente": "ospite", "ultimo_testo": "ciao",
+                  "check_in": "2027-03-01", "check_out": "2027-03-03", "messaggi": 7,
+                  "ultimo_mittente": "ospite" if i else "h", "ultimo_testo": "ciao <i>%d</i>" % i,
                   "quando": "2026-12-29 14:05 (Rome)"} for i in range(63)]
         host = self._pagina("host.html")
         pezzo = self._pezzo(host, r"(?ms)^let CV_RIF=null.*?^async function caricaConversazioni\(.*?^\}")
@@ -379,8 +396,10 @@ const getJson = async () => RISPOSTA, fetchTempo = async () => ({status: 200, js
         self.assertEqual((50, 63), (chiuso.count("apriConv("), aperto.count("apriConv(")))
         self.assertIn("(13)", chiuso)                         # quante non si vedono, scritto
         self.assertNotIn("<button", aperto)
-        for scritto in ("BVIP-0000", "Casa &lt;b&gt;", "2027-03-01", "2026-12-29 14:05 (Rome)"):
+        for scritto in ("BVIP-0000", "Casa &lt;b&gt;", "2027-03-01", "2026-12-29 14:05 (Rome)", "7 msg",
+                        "🏠 ciao &lt;i&gt;0&lt;/i&gt;", "👤 ciao &lt;i&gt;1&lt;/i&gt;"):
             self.assertIn(scritto, chiuso)
+        self.assertNotIn("<i>", aperto)
 
     def test_SE_CADE_LA_RETE_L_ELENCO_LO_DICE(self):
         host = self._pagina("host.html")

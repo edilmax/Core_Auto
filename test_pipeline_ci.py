@@ -17495,6 +17495,7 @@ class TestLEsameDellaChatNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "taglio-muto": (QUANTE, TUTTE, LA_PIU_VECCHIA),
         "pulsante-muto": (QUANTE, TUTTE, LA_PIU_VECCHIA),
         "archivio-guasto": ("se l'archivio non si legge l'elenco lo dice, non sembra vuoto",),
+        "chat-muta": ("...e lo dice anche la chat aperta, in tutte e tre le pagine",),
     }
 
     def _esame(self):
