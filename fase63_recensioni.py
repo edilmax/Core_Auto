@@ -43,6 +43,8 @@ logger = logging.getLogger("core_auto.recensioni")
 
 VOTO_MIN, VOTO_MAX = 1, 5
 LIMITE_TESTO = 2000
+# La stessa chiave firma anche il pass della porta e il voucher: il diritto dice che cos'e'.
+TIPO_DIRITTO = "recensione"
 LINGUE_NOTE = ("en", "it", "es", "fr", "de", "pt", "ja", "zh")
 # Sotto-voti stile Booking/Agoda (2026-07-20, richiesta fondatore): la gente guarda
 # proprio queste voci. Fisse e in ordine di vetrina; ogni voce e' OPZIONALE (NULL se
@@ -77,8 +79,9 @@ class EmettitoreDiritto:
                non_prima_ts: Optional[int] = None) -> str:
         """non_prima_ts (nbf): la recensione NON e' valida prima di questo istante
         (= il check-out): come Booking/Agoda si recensisce DOPO il soggiorno, mai prima.
-        Nel token FIRMATO -> non aggirabile. Assente = diritti vecchi ancora validi."""
+        Nel token FIRMATO -> non aggirabile. Assente = nessuna attesa."""
         payload: Dict[str, Any] = {
+            "tipo": TIPO_DIRITTO,
             "prenotazione_id": str(prenotazione_id),
             "alloggio_id": str(alloggio_id),
         }
@@ -141,8 +144,8 @@ class RegistroRecensioni:
         categorie: dict opzionale {nome_categoria: voto 1..5} stile Booking/Agoda —
         sottoinsieme di CATEGORIE; chiave sconosciuta o voto fuori scala = rifiuto."""
         dati = self._firma.decodifica(token)
-        if dati is None:
-            return EsitoRecensione(False, "diritto_non_valido")   # firma rotta/assente
+        if dati is None or dati.get("tipo") != TIPO_DIRITTO:      # firma rotta/assente, o un altro
+            return EsitoRecensione(False, "diritto_non_valido")   # gettone nostro (voce 420)
         exp = dati.get("exp")
         if exp is not None and (not _intero(exp) or exp < self._now()):
             return EsitoRecensione(False, "diritto_scaduto")

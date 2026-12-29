@@ -168,8 +168,26 @@ class TestLEsameDelleSchermateNonPuoBarare(unittest.TestCase):
         rapporto = _rapporto({t: ("failed", "TESTO di %s FOTO di %s" % (z, z)) for t, z in E.TITOLI.items()})
         with mock.patch.object(E, "giro", return_value=(3, rapporto, [])):
             self.assertFalse(any(ok for _, ok, _ in E.autoprova()))
-        with mock.patch.object(E, "giro", return_value=(1, rapporto, [])):
+        with mock.patch.object(E, "giro", side_effect=self._giri(rapporto, 0, _rapporto(TUTTE_VERDI))):
             self.assertTrue(all(ok for _, ok, _ in E.autoprova()))
+
+    @staticmethod
+    def _giri(rosso, rc_innocuo, innocuo):
+        """`giro` finto: le falsificazioni danno `rosso`, i cambi innocui il loro esito."""
+        return lambda falsifica="", aggiorna=False: (
+            (rc_innocuo, innocuo, []) if falsifica in E.INNOCUE else (1, rosso, []))
+
+    def test_una_foto_che_dipende_da_cio_che_sta_FUORI_ferma_l_esame(self):
+        """28/12: due rossi in CI a zona identica (524 e 592 punti). Cambia l'altezza di cio' che sta
+        intorno: se una zona cade, se il giro non arriva ai test o se manca l'esito, l'esame si ferma."""
+        self.assertIn("fuori", E.INNOCUE)
+        rosso = _rapporto({t: ("failed", "TESTO di %s FOTO di %s" % (z, z)) for t, z in E.TITOLI.items()})
+        una = _rapporto(dict(TUTTE_VERDI, **{"host: i suoi incassi": ("failed", "FOTO di host-incassi")}))
+        for come, rc, dati in (("una zona cade", 1, una), ("uscita 4", 4, _rapporto(TUTTE_VERDI)),
+                               ("nessun esito", 3, None)):
+            with self.subTest(come), mock.patch.object(E, "giro", side_effect=self._giri(rosso, rc, dati)):
+                caduti = [nome for nome, ok, _ in E.autoprova() if not ok]
+                self.assertEqual(caduti, ["AUTOPROVA fuori: la prova resta verde"])
 
     def test_con_la_BASE_rossa_l_autoprova_non_parte(self):
         """Un riferimento sempre rosso farebbe «passare» ogni falsificazione: la base va prima."""

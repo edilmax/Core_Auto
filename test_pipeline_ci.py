@@ -17273,6 +17273,86 @@ class TestLEsameDeiTestiCongelatiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
 
 
+class TestLEsameDelleRecensioniNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_recensioni.py` (Blocco 6: «una recensione la scrive solo
+    chi ha soggiornato davvero»). L'esame si ESEGUE, sano e con ogni guasto dentro, pochi giri alla
+    volta, ognuno col suo server e i suoi archivi. Con un guasto non basta che gridi: deve
+    nominare l'anello che quel guasto rompe, o griderebbe per un motivo qualunque."""
+
+    ANELLI_ROTTI = {
+        "non-pagata": ("chi non ha pagato non recensisce", "chi ha cancellato non recensisce",
+                       "dopo tutti i rifiuti non e' stato scritto niente"),
+        "prima-del-soggiorno": ("chi ha pagato non recensisce PRIMA della partenza",),
+        "pagina-muta": ("la pagina dell'annuncio mostra la media e dice come le verifichiamo",
+                        "la finestra dell'annuncio lo dice in ogni lingua del sito"),
+        "dal-giorno-di-arrivo": ("...ne' DURANTE il soggiorno",),
+        "firma-non-controllata": ("un diritto ritoccato non vale",),
+        "riga-nascosta": ("la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
+        "voti-di-altre-case": (
+            "la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
+        "archivio-guasto": ("se l'archivio dei pagamenti non si legge nessuno recensisce",),
+        "qualunque-gettone": ("...nemmeno con un altro dei gettoni che ha in mano",
+                              "dopo tutti i rifiuti non e' stato scritto niente"),
+        "chiuse-ammesse": ("chi non ha pagato in tempo non recensisce",
+                           "chi e' stato annullato dall'host non recensisce"),
+        "diritto-eterno": ("tre mesi dopo la partenza il diritto e' scaduto",),
+        "media-gonfiata": ("la pagina dell'annuncio mostra la media e dice come le verifichiamo",),
+        "ora-del-server": ("...nemmeno col diritto che danno le pagine, all'ora della casa",),
+    }
+
+    def _esame(self):
+        return self._carica("esame_recensioni.py", "_esame_recensioni_sotto_guardia")
+
+    def test_VERDE_A_MACCHINA_SANA_E_ROSSO_CON_OGNI_GUASTO(self):
+        self.assertEqual(set(self._esame().GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        from concurrent.futures import ThreadPoolExecutor
+        comando = [sys.executable, os.path.join("collaudi", "esame_recensioni.py")]
+
+        def gira(g):
+            p = subprocess.run(  # nosec B603 - il nostro esame, guasti scritti qui  # noqa: S603
+                comando + (["--guasto", g] if g else []), cwd=self.RADICE,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            return p.stdout.decode("utf-8", "replace"), p.returncode
+
+        giri = [""] + sorted(self.ANELLI_ROTTI)
+        with ThreadPoolExecutor(3) as insieme:      # tre server alla volta: il PC ne regge pochi
+            uscite = dict(zip(giri, insieme.map(gira, giri)))
+        testo, codice = uscite.pop("")
+        self.assertEqual(codice, 0, testo[-3000:])
+        self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_O_SENZA_ANELLI_NON_E_UN_VERDE_E_NON_SI_SCRIVE(self):
+        from unittest import mock
+        e = self._esame()
+        tiene, quanti, motivo = e.giudica([])
+        self.assertEqual((tiene, quanti), (False, 0))
+        self.assertIn("NON ESEGUITO", motivo)
+        self.assertEqual(e.giudica([("a", True, ""), ("b", False, "")]), (False, 2, "b"))
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno paga")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "non-pagata"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
 class TestLEsameDelPannelloSoldiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_pannello_soldi.py`, l'attrezzo della casella «il pannello
     dice sempre la verita' sui suoi soldi (nessun saldo stimato)» (Blocco 7, chat A 2026-09-07).

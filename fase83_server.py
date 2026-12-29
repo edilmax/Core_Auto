@@ -811,6 +811,19 @@ def _istante_checkin(check_in: str, fuso: str = "") -> Optional[int]:
     return _istante_checkin_prudente(check_in)
 
 
+def _fuso_della_casa(sistema: Any, slug: Any) -> str:
+    """Il fuso IANA dell'alloggio ('Asia/Tokyo', ...) o '' se non impostato. Serve ad
+    ancorare check-in, pass serratura, recensioni e cancellazione all'ora LOCALE del
+    posto, mai al fuso del server o dell'ospite. '' -> i calcoli usano il ripiego
+    prudente (mai una tutela piu' stretta del giusto)."""
+    try:
+        d = sistema.catalogo.dettaglio_owner(slug)        # voce 397
+        f = d.get("fuso") if isinstance(d, dict) else ""
+        return f if isinstance(f, str) else ""
+    except Exception:
+        return ""
+
+
 def _mezzanotte_checkout(check_out: str, fuso: str = "") -> Optional[int]:
     """Mezzanotte del giorno di CHECK-OUT nel fuso dell'alloggio: da qui si puo'
     recensire (dopo il soggiorno, ora locale). Senza fuso, la mezzanotte piu' TARDI al
@@ -1071,7 +1084,13 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         except Exception:
             rie = None
     servizi = "".join("<li>%s</li>" % e(str(s)) for s in d.get("servizi", []) or [])
-    ld = json.dumps(jsonld_alloggio(d, base_url, rie), ensure_ascii=False)
+    dati_ld = jsonld_alloggio(d, base_url, rie)
+    # voce 406 (d): la media che va a Google la legge anche l'ospite, con come la verifichiamo
+    voto = dati_ld.get("aggregateRating")
+    recensioni = ("<p>Recensioni: %s / 5 (%d)</p><p>%s</p>" % (
+        voto["ratingValue"], voto["reviewCount"], e(_ui("recensioni_verifica", "it")))
+        if voto else "")
+    ld = json.dumps(dati_ld, ensure_ascii=False)
     # neutralizza la chiusura del tag <script> dentro il JSON-LD (anti-XSS): unicode-escape
     ld = ld.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
@@ -1125,7 +1144,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         "<link rel=\"canonical\" href=\"%s/alloggio/%s\">"
         "<script type=\"application/ld+json\">%s</script>%s</head><body>"
         "<h1>%s</h1><p><strong>%s</strong>%s</p><p>%s</p>"
-        "<p>Prezzo: %s %s / notte</p><ul>%s</ul>%s"
+        "<p>Prezzo: %s %s / notte</p>%s<ul>%s</ul>%s"
         # VOCE 203: la home apre un alloggio con `?apri=` (deploy/index.html), non `?slug=`
         "<p><a href=\"/?apri=%s\">Prenota su BookinVIP</a></p></body></html>"
     ) % (
@@ -1136,7 +1155,7 @@ def pagina_alloggio_html(sistema: Any, slug: str, base_url: str = "") -> Optiona
         e(d.get("descrizione", "")),
         e(_importo(d.get("prezzo_notte_cents", 0), d.get("valuta", "EUR"))),
         e(d.get("valuta", "EUR")),
-        servizi, faq_html, e(slug),
+        recensioni, servizi, faq_html, e(slug),
     )
 
 
@@ -1776,9 +1795,9 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
         _reg = getattr(sistema, "recensioni", None)
         _emet = getattr(sistema, "emettitore_recensioni", None)
         if _reg is not None and _emet is not None and _rif_v and _allog_v and _co_v:
-            import datetime as _dtv
             import json as _jsv
-            _co_data = _dtv.date.fromisoformat(_co_v)
+            import time as _tv
+            _nbf = _mezzanotte_checkout(_co_v, _fuso_della_casa(sistema, _allog_v))  # voce 423
             _cancellata = False
             try:
                 _pp = getattr(sistema, "pagamenti_pendenti", None)
@@ -1787,14 +1806,13 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
                                    in ("rimborsato", "cancellata_host"))
             except Exception:
                 _cancellata = False
-            if _dtv.date.today() >= _co_data and not _cancellata:
+            if _nbf is not None and _tv.time() >= _nbf and not _cancellata:
                 if _reg.gia_recensita(_rif_v):
                     blocco_pass = blocco_pass + (
                         "<div style='margin-top:1rem;padding-top:1rem;border-top:1px solid "
                         "#eef2f7;color:#155724;font-weight:700'>&#11088; %s</div>"
                         % e(_ui("rec_grazie", lng)))
                 else:
-                    _nbf = int(_dtv.datetime.combine(_co_data, _dtv.time.min).timestamp())
                     _diritto = _emet.emetti(_rif_v, _allog_v, non_prima_ts=_nbf)
                     _cats = _jsv.dumps(
                         [[c, _ui("rec_" + c, lng)] for c in
@@ -2115,11 +2133,10 @@ def pagina_recensione_html(sistema: Any, token: Any, lingua: Any = None) -> Opti
     emet = getattr(sistema, "emettitore_recensioni", None)
     if reg is None or emet is None or not (rif and allog and co):
         return None
-    import datetime as _dtv
     import json as _jsv
-    try:
-        co_data = _dtv.date.fromisoformat(co)
-    except Exception:
+    import time as _tv
+    nbf = _mezzanotte_checkout(co, _fuso_della_casa(sistema, allog))   # voce 423
+    if nbf is None:
         return None
     # titolo + stato dalla STESSA fonte della ricevuta (una sola query)
     titolo, cancellata = allog, False
@@ -2132,13 +2149,12 @@ def pagina_recensione_html(sistema: Any, token: Any, lingua: Any = None) -> Opti
     except Exception:
         pass
     # corpo centrale: "dopo il soggiorno" / gia' fatta / il form (STESSO del voucher)
-    if _dtv.date.today() < co_data or cancellata:
+    if _tv.time() < nbf or cancellata:
         corpo = "<p style='color:#5e6f8d'>%s</p>" % e(_ui("rec_dopo_soggiorno", lng))
     elif reg.gia_recensita(rif):
         corpo = ("<div style='color:#155724;font-weight:800;font-size:1.1rem'>"
                  "&#11088; %s</div>" % e(_ui("rec_grazie", lng)))
     else:
-        nbf = int(_dtv.datetime.combine(co_data, _dtv.time.min).timestamp())
         diritto = emet.emetti(rif, allog, non_prima_ts=nbf)   # STESSA emissione del voucher
         cats = _jsv.dumps([[c, _ui("rec_" + c, lng)] for c in
                            ("pulizia", "comfort", "posizione", "servizi", "host",
@@ -11625,16 +11641,7 @@ class RouterHTTP:
         return "en"
 
     def _fuso_alloggio(self, slug):
-        """Il fuso IANA dell'alloggio ('Asia/Tokyo', ...) o '' se non impostato. Serve ad
-        ancorare check-in, pass serratura, recensioni e cancellazione all'ora LOCALE del
-        posto, mai al fuso del server o dell'ospite. '' -> i calcoli usano il ripiego
-        prudente (mai una tutela piu' stretta del giusto)."""
-        try:
-            d = self._sys.catalogo.dettaglio_owner(slug)        # voce 397
-            f = d.get("fuso") if isinstance(d, dict) else ""
-            return f if isinstance(f, str) else ""
-        except Exception:
-            return ""
+        return _fuso_della_casa(self._sys, slug)
 
     def _consuma_credito(self, corpo, ref):
         """Segna come USATO il Credito Fondatore/Viaggio applicato a questa prenotazione (fase167).
