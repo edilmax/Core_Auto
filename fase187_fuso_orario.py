@@ -130,3 +130,18 @@ def mezzanotte_locale(data_iso: object, fuso: object) -> Optional[int]:
     """Epoch UTC della MEZZANOTTE (00:00) di quel giorno nel fuso dell'alloggio.
     Serve al diritto di recensione (si recensisce dal giorno del check-out, ora locale)."""
     return istante_locale(data_iso, 0, fuso)
+
+
+def giorno_e_ora(ts: object, fuso: object) -> str:
+    """'2026-12-29 14:05 (Rome)': un istante scritto con l'ora della CASA, uguale per chiunque lo
+    legga (voce 306). Senza un fuso usabile l'ora e' UTC, e lo dice. '' se l'istante non e' un
+    numero o esce dal calendario."""
+    if not isinstance(ts, int) or isinstance(ts, bool):
+        return ""
+    tz = _zi(fuso) if isinstance(fuso, str) else None
+    try:
+        quando = _dt.datetime.fromtimestamp(ts, tz=tz or _dt.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return ""
+    luogo = str(fuso).rsplit("/", 1)[-1].replace("_", " ") if tz else "UTC"
+    return "%s (%s)" % (quando.strftime("%Y-%m-%d %H:%M"), luogo)

@@ -726,8 +726,12 @@ class TestLaListaUnicaContaANCHELeDecisioniEIlGiaProvato(unittest.TestCase):
                   # cosa manca e ci siamo dimenticati». Stavano in RIPRENDI, nel piano no.
                   (1, "nessun bonifico parte da solo"), (5, "ritenuta del 21%"),
                   (6, "giorno e l'ora"), (7, "bambino di dieci anni"), (7, "ogni bonifico"),
-                  (7, "cancellare la propria iscrizione"), (7, "Telegram"))
-        mancano = [(ordine, parola) for ordine, parola in attese
+                  (7, "cancellare la propria iscrizione"), (7, "Telegram"),
+                  # lo stesso giorno, trovate dalla seconda chat rileggendo quelle sette: tre voci
+                  # «prima dei primi host» (313, 315 con la 322, 317 con la 319) ancora fuori dal piano
+                  (3, "il JavaScript delle pagine"), (4, "primi venti host"),
+                  (4, "40 giorni di soggiorno"))
+        mancano =[(ordine, parola) for ordine, parola in attese
                    if parola not in testi.get(ordine, "")]
         self.assertFalse(mancano, "queste cose decise non sono caselle del piano (blocco, parola "
                                   "cercata): %r -- una chat nuova le dimentichera' di nuovo" % mancano)
@@ -17459,6 +17463,72 @@ class TestLEsameDeiContattiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             self.assertEqual(e.principale(["--scrivi", "--guasto", "soldi-non-fermi"]), 1)
         registra.assert_not_called()
         self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
+class TestLEsameDellaChatNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_chat.py` (Blocco 6: «ogni messaggio fra ospite e host
+    mostra il giorno e l'ora»). L'esame si ESEGUE, sano e con ogni guasto dentro: server vero e
+    programma delle pagine in Node. Ogni guasto deve far nominare gli anelli che rompe E SOLO
+    QUELLI, o un anello che grida sempre passerebbe per uno che ha visto. Senza Node l'esame si
+    ferma, e questa guardia e' rossa: non si salta."""
+
+    OSPITE, HOST, ADMIN = (
+        "la pagina %s scrive accanto a ogni messaggio il giorno e l'ora della casa" % chi
+        for chi in ("dell'ospite", "dell'host", "di chi decide"))
+    QUANTE = "l'elenco dell'host dice quante conversazioni non sta mostrando"
+    TUTTE = "...e col pulsante si leggono tutte, senza che ne manchi una"
+    LA_PIU_VECCHIA = "...e la piu' vecchia dice l'ora della sua casa"
+    ANELLI_ROTTI = {
+        "senza-ora": (OSPITE, HOST, ADMIN, LA_PIU_VECCHIA),
+        "ora-del-server": (OSPITE, HOST, ADMIN, LA_PIU_VECCHIA),
+        "ospite-muta": (OSPITE,),
+        "host-muta": (HOST,),
+        "admin-muta": (ADMIN,),
+        "taglio-muto": (QUANTE, TUTTE, LA_PIU_VECCHIA),
+        "pulsante-muto": (QUANTE, TUTTE, LA_PIU_VECCHIA),
+        "archivio-guasto": ("se l'archivio non si legge l'elenco lo dice, non sembra vuoto",),
+    }
+
+    def _esame(self):
+        return self._carica("esame_chat.py", "_esame_chat_sotto_guardia")
+
+    def test_VERDE_A_MACCHINA_SANA_E_ROSSO_CON_OGNI_GUASTO(self):
+        self.assertEqual(set(self._esame().GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_chat.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        self.assertEqual(codice, 0, testo[-3000:])
+        self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                self.assertEqual(verdetto.split(" anelli: ", 1)[-1].strip(),
+                                 "; ".join(self.ANELLI_ROTTI[guasto]), testo[-3000:])
+
+    def test_SENZA_PREMESSA_NON_E_UN_VERDE_E_NON_SI_SCRIVE(self):
+        from unittest import mock
+        e = self._esame()
+        muto = io.StringIO()
+        with mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno paga")):
+                self.assertEqual(e.principale(["--scrivi"]), 1)
+                self.assertEqual(e.principale(["--scrivi", "--guasto", "senza-ora"]), 1)
+            with mock.patch.object(e.shutil, "which", return_value=None), \
+                    self.assertRaises(e.PremessaMancante):
+                e._node("1")
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
+        self.assertIn("`--guasto` non scrive", muto.getvalue())
 
     def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
         e = self._esame()

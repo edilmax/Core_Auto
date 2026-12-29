@@ -2,14 +2,14 @@
  "060057a71575": {
   "blocco": 6,
   "comando": "python collaudi/esame_recensioni.py --scrivi",
-  "commit": "a97a7b3",
+  "commit": "51cb717",
   "condizione": "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
   "denominatore": 23,
   "esito": true,
-  "impronta": "1d5eb8c49070",
+  "impronta": "e2babad554f0",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
-   "fase113_messaggistica": "3b55ae5bcc29",
+   "fase113_messaggistica": "f31887f8db46",
    "fase117_wishlist": "59bc3013d29e",
    "fase121_geo_ricerca": "2a001dc8b497",
    "fase123_web_push": "674827600458",
@@ -25,7 +25,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-29T11:00:08"
+  "quando": "2026-12-29T13:35:39"
  },
  "0d33183e3804": {
   "blocco": 3,
@@ -569,16 +569,16 @@
  "555972b586e3": {
   "blocco": 2,
   "comando": "python collaudi/esame_feed_due_versi.py --scrivi",
-  "commit": "2a31822",
+  "commit": "51cb717",
   "condizione": "il feed esterno vale nei due versi: una notte chiusa da un feed si riapre quando sparisce da QUEL feed (e da nessun altro), con lo stato di prima, e solo se l'host non l'ha toccata nel frattempo; i blocchi esterni sono oggetti con origine, non sovrascritture dell'inventario; l'eco del nostro calendario riesportato dall'OTA non chiude le nostre notti; un feed che passa da N eventi a zero non riapre niente e diventa un'anomalia",
   "denominatore": 14,
   "esito": true,
-  "impronta": "d2d26df417d7",
+  "impronta": "79786a07e200",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
    "fase152_notifiche_prenotazione": "541ff4516b0e",
-   "fase187_fuso_orario": "831d20429805",
+   "fase187_fuso_orario": "d40f7a09092c",
    "fase203_ical_orologio": "ea15acf5d4f9",
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
@@ -590,7 +590,7 @@
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-28T05:59:07"
+  "quando": "2026-12-29T13:35:28"
  },
  "5c447a0ee514": {
   "blocco": 5,
@@ -748,6 +748,34 @@
   },
   "motivo": "",
   "quando": "2026-12-27T14:44:36"
+ },
+ "72fdfe0f61ed": {
+  "blocco": 6,
+  "comando": "python collaudi/esame_chat.py --scrivi",
+  "commit": "51cb717",
+  "condizione": "ogni messaggio fra ospite e host mostra il giorno e l'ora in cui e' stato scritto, uguali nelle tre pagine (ospite, host, admin), e nessuna conversazione vecchia sparisce dall'elenco senza che la pagina lo dica",
+  "denominatore": 8,
+  "esito": true,
+  "impronta": "e2babad554f0",
+  "impronte_moduli": {
+   "fase107_traduzione_annunci": "e0fc5c8e8eb1",
+   "fase113_messaggistica": "f31887f8db46",
+   "fase117_wishlist": "59bc3013d29e",
+   "fase121_geo_ricerca": "2a001dc8b497",
+   "fase123_web_push": "674827600458",
+   "fase129_traduzione_recensioni": "2d80591ac6cd",
+   "fase137_fedelta_guest": "5394500c8163",
+   "fase139_chatbot_guest": "2a9d42628748",
+   "fase166_geocoder": "162da4a35b88",
+   "fase175_poi_osm": "c1ad5e11dd94",
+   "fase26_ricerca": "c51cf25fe989",
+   "fase57_vetrina": "10077b695de9",
+   "fase61_localizzazione": "17a0ddd90dd7",
+   "fase63_recensioni": "c5f39fa785d2",
+   "fase74_sensory_engine": "6f64cb3f6e59"
+  },
+  "motivo": "",
+  "quando": "2026-12-29T13:35:47"
  },
  "7916d7ea7a27": {
   "blocco": 4,
@@ -1565,14 +1593,14 @@
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "db6338f",
+  "commit": "51cb717",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
-  "impronta": "1d5eb8c49070",
+  "impronta": "e2babad554f0",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
-   "fase113_messaggistica": "3b55ae5bcc29",
+   "fase113_messaggistica": "f31887f8db46",
    "fase117_wishlist": "59bc3013d29e",
    "fase121_geo_ricerca": "2a001dc8b497",
    "fase123_web_push": "674827600458",
@@ -1588,21 +1616,21 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-29T07:02:18"
+  "quando": "2026-12-29T13:35:15"
  },
  "ec84faaea398": {
   "blocco": 2,
   "comando": "python collaudi/esame_prenotazioni.py --scrivi",
-  "commit": "2a31822",
+  "commit": "51cb717",
   "condizione": "la macchina a stati copre cancellazioni, modifiche, no-show e sovra-affitto",
   "denominatore": 34,
   "esito": true,
-  "impronta": "d2d26df417d7",
+  "impronta": "79786a07e200",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
    "fase152_notifiche_prenotazione": "541ff4516b0e",
-   "fase187_fuso_orario": "831d20429805",
+   "fase187_fuso_orario": "d40f7a09092c",
    "fase203_ical_orologio": "ea15acf5d4f9",
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
@@ -1614,7 +1642,7 @@
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-28T05:59:50"
+  "quando": "2026-12-29T13:35:33"
  },
  "eec63adbaf5b": {
   "blocco": 3,
@@ -1641,16 +1669,16 @@
  "f10f35b6a7b3": {
   "blocco": 2,
   "comando": "python collaudi/esame_ical.py --scrivi",
-  "commit": "2a31822",
+  "commit": "51cb717",
   "condizione": "iCal ha una difesa dal RITARDO 15 min-2 ore (oggi: zero, e' la finestra delle prenotazioni fantasma)",
   "denominatore": 24,
   "esito": true,
-  "impronta": "d2d26df417d7",
+  "impronta": "79786a07e200",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
    "fase152_notifiche_prenotazione": "541ff4516b0e",
-   "fase187_fuso_orario": "831d20429805",
+   "fase187_fuso_orario": "d40f7a09092c",
    "fase203_ical_orologio": "ea15acf5d4f9",
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
@@ -1662,7 +1690,7 @@
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-28T05:59:37"
+  "quando": "2026-12-29T13:35:16"
  },
  "f132bc4f619c": {
   "blocco": 10,
@@ -1725,16 +1753,16 @@
  "f5d22a937896": {
   "blocco": 2,
   "comando": "python collaudi/esame_gare.py --scrivi",
-  "commit": "2a31822",
+  "commit": "51cb717",
   "condizione": "il blocco atomico regge sotto gara (misurato: 10 giri x 24 agenti, 1 conferma)",
   "denominatore": 51,
   "esito": true,
-  "impronta": "d2d26df417d7",
+  "impronta": "79786a07e200",
   "impronte_moduli": {
    "fase111_cancellazione": "cdaa0ff5cea8",
    "fase135_ical_bidirezionale": "7400c7b99498",
    "fase152_notifiche_prenotazione": "541ff4516b0e",
-   "fase187_fuso_orario": "831d20429805",
+   "fase187_fuso_orario": "d40f7a09092c",
    "fase203_ical_orologio": "ea15acf5d4f9",
    "fase34_prenotazioni": "87f010d9f3cd",
    "fase36_booking_api": "519033218af6",
@@ -1746,7 +1774,7 @@
    "fase82_ical_sync": "81c2f47d846a"
   },
   "motivo": "",
-  "quando": "2026-12-28T05:59:32"
+  "quando": "2026-12-29T13:35:28"
  },
  "fb42414c3b6b": {
   "blocco": 3,

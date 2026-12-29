@@ -392,13 +392,14 @@ BLOCCHI = (
             "PaymentIntent, evento, rimborso, trasferimento, bonifico, contestazione) esistono "
             "nella descrizione ufficiale pubblicata da Stripe (OpenAPI, alla versione API che "
             "usiamo): un campo che leggiamo e Stripe non manda piu' fa fallire la prova",
-            # ⛔ IN CODA (29/12/2026). PROPOSTA DI CLAUDE, detta al fondatore quel giorno: puo' toglierla.
+            # ⛔ IN CODA (29/12/2026). PROPOSTA DI CLAUDE, non una richiesta del fondatore: puo' toglierla.
             # Letto nel codice: il giro orario butta via l'esito degli invarianti (`_invarianti_orari`
             # in fase83), scrive l'allarme e i bonifici vanno avanti. Non e' un tetto in euro, che il
             # fondatore ha respinto.
             "se i conti dei soldi non tornano, o non si riescono a leggere, nessun bonifico parte da "
-            "solo finche' una persona non ha guardato: il fondatore e' avvisato subito, i soldi "
-            "restano dove sono e, tornati i conti, partono una volta sola",
+            "solo: un conto storto di una prenotazione ferma quella, uno che non si sa di chi e' li "
+            "ferma tutti; il fondatore e' avvisato subito, i soldi restano dove sono e ripartono, una "
+            "volta sola, quando una persona ha guardato e lo dice dal pannello, mai da soli",
         ),
     },
     {
@@ -488,6 +489,9 @@ BLOCCHI = (
             "ogni immagine presa da fuori che il server esegue (oggi nginx) non sta in nessuna "
             "fascia «Vulnerable» degli avvisi ufficiali del suo progetto, letti OGNI GIORNO da una "
             "macchina: un avviso nuovo e' rosso lo stesso giorno, non quando Dependabot propone",
+            # ⛔ IN CODA (29/12/2026): voce 313, «prima dei primi 10 host». CodeQL e semgrep leggono solo Python.
+            "il JavaScript delle pagine lo legge a ogni richiesta di unione almeno un analizzatore di "
+            "sicurezza di primo rango, e ogni rilievo e' curato o spiegato: nessuno resta da leggere",
         ),
     },
     {
@@ -532,6 +536,17 @@ BLOCCHI = (
             "Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al "
             "centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante "
             "prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
+            # ⛔ IN CODA (29/12/2026): decise dal fondatore a Natale (voci 315, 317, 319, 322), «prima dei
+            # primi host», e nessuna casella le contava. Il codice da' ancora lo 0% a tutti, sblocca i
+            # 40 euro dopo tre prenotazioni e regala il Credito Viaggio.
+            "lo 0% per 90 giorni ce l'hanno solo i primi venti host della regione aperta, contati da "
+            "quando pubblicano una casa; tutti gli altri pagano il 3% per 90 giorni, poi vale per tutti "
+            "la rampa di oggi; la regione dopo la apre il fondatore dal pannello, e ogni pagina, email "
+            "e contratto dice questa regola con la tariffa tecnica accanto (voci 315 e 322)",
+            "i regali sono quelli decisi e ci restiamo dentro coi conti: i 40 euro a chi invita "
+            "arrivano dopo 40 giorni di soggiorno veri del nuovo host, i 10 euro al nuovo host si usano "
+            "dal quarto mese, e il Credito Viaggio dopo una penale e' spento, senza una pagina o "
+            "un'email che lo prometta ancora (voci 317 e 319)",
         ),
     },
     {
@@ -626,7 +641,7 @@ BLOCCHI = (
             "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e "
             "conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
             # ⛔ IN CODA (29/12/2026): voce 306. Il fondatore, 23/12: «e' una prova se qualcosa va
-            # storto e noi ci tuteliamo». L'ora e' gia' nell'archivio: nessuna delle tre pagine la scrive.
+            # storto e noi ci tuteliamo». La misura `esame_chat.py`.
             "ogni messaggio fra ospite e host mostra il giorno e l'ora in cui e' stato scritto, uguali "
             "nelle tre pagine (ospite, host, admin), e nessuna conversazione vecchia sparisce "
             "dall'elenco senza che la pagina lo dica",
@@ -651,14 +666,16 @@ BLOCCHI = (
             # questo piano non le contava. Si fanno prima dei primi dieci host.
             "i pannelli dell'host e dell'admin li capisce anche un bambino di dieci anni: davanti solo "
             "quello che c'e' da fare oggi, i soggiorni finiti in archivio, una ricerca sola, ogni "
-            "avviso accanto al pulsante premuto; visto usare a una persona che non conosce il sito",
+            "avviso accanto al pulsante premuto; visto usare a una persona che non conosce il sito "
+            "(⛔ non lo puo' dire una macchina)",
             "l'host legge ogni bonifico col suo dettaglio: quale prenotazione, quanto, quando e' "
             "partito, a che punto e', e gli stessi numeri li dice Stripe",
             "un host puo' cancellare la propria iscrizione da solo, e staccare il conto Stripe, dal suo "
             "pannello: non con soldi o soggiorni aperti, e chi torna viene riconosciuto anche con "
             "contatti e casa nuovi, col codice fiscale (voce 441)",
             "Telegram e' provato dal vero: l'host lo collega, il pannello dice se e' collegato, "
-            "approva e rifiuta una richiesta dal telefono e il calendario si aggiorna da solo",
+            "approva e rifiuta una richiesta dal telefono e il calendario si aggiorna da solo "
+            "(⛔ non lo puo' dire una macchina)",
         ),
     },
     {
