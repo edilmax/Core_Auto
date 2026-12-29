@@ -721,7 +721,12 @@ class TestLaListaUnicaContaANCHELeDecisioniEIlGiaProvato(unittest.TestCase):
         p = self._piano()
         testi = {b["ordine"]: " ".join(b["finito_quando"]) for b in p.BLOCCHI}
         attese = ((5, "fattura elettronica"), (5, "2024/1028"), (5, "contattarci"),
-                  (6, "soggiornato davvero"))
+                  (6, "soggiornato davvero"),
+                  # 29/12/2026, il fondatore: «cerano altre caselle da cotruire era raggionamento di
+                  # cosa manca e ci siamo dimenticati». Stavano in RIPRENDI, nel piano no.
+                  (1, "nessun bonifico parte da solo"), (5, "ritenuta del 21%"),
+                  (6, "giorno e l'ora"), (7, "bambino di dieci anni"), (7, "ogni bonifico"),
+                  (7, "cancellare la propria iscrizione"), (7, "Telegram"))
         mancano = [(ordine, parola) for ordine, parola in attese
                    if parola not in testi.get(ordine, "")]
         self.assertFalse(mancano, "queste cose decise non sono caselle del piano (blocco, parola "

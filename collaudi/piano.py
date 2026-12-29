@@ -392,6 +392,13 @@ BLOCCHI = (
             "PaymentIntent, evento, rimborso, trasferimento, bonifico, contestazione) esistono "
             "nella descrizione ufficiale pubblicata da Stripe (OpenAPI, alla versione API che "
             "usiamo): un campo che leggiamo e Stripe non manda piu' fa fallire la prova",
+            # ⛔ IN CODA (29/12/2026). PROPOSTA DI CLAUDE, detta al fondatore quel giorno: puo' toglierla.
+            # Letto nel codice: il giro orario butta via l'esito degli invarianti (`_invarianti_orari`
+            # in fase83), scrive l'allarme e i bonifici vanno avanti. Non e' un tetto in euro, che il
+            # fondatore ha respinto.
+            "se i conti dei soldi non tornano, o non si riescono a leggere, nessun bonifico parte da "
+            "solo finche' una persona non ha guardato: il fondatore e' avvisato subito, i soldi "
+            "restano dove sono e, tornati i conti, partono una volta sola",
         ),
     },
     {
@@ -584,6 +591,11 @@ BLOCCHI = (
             "la forma del CIN, e la validita' si verifica a campione sullo sportello ufficiale "
             "dello Stato (Reg. UE 2024/1028 art. 7) con l'esito comunicato a host e autorita' -- "
             "l'accesso per la piattaforma chiesto al Ministero quando il software funziona",
+            # ⛔ IN CODA (29/12/2026): costruita e SPENTA, e nessuna casella lo diceva. Sul sito vero la
+            # accende solo il fondatore, col commercialista. Prima si chiudono le voci 425 e 430.
+            "la ritenuta del 21% sugli affitti brevi e' pronta e provata sulla copia -- a chi si "
+            "applica, quanto si trattiene, quando si versa, la certificazione all'host -- e il "
+            "commercialista ha detto se va accesa e da quando (⛔ non lo puo' dire una macchina)",
         ),
     },
     {
@@ -613,6 +625,11 @@ BLOCCHI = (
             # resta dopo il lancio, e per questo qui non c'e'.
             "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e "
             "conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
+            # ⛔ IN CODA (29/12/2026): voce 306. Il fondatore, 23/12: «e' una prova se qualcosa va
+            # storto e noi ci tuteliamo». L'ora e' gia' nell'archivio: nessuna delle tre pagine la scrive.
+            "ogni messaggio fra ospite e host mostra il giorno e l'ora in cui e' stato scritto, uguali "
+            "nelle tre pagine (ospite, host, admin), e nessuna conversazione vecchia sparisce "
+            "dall'elenco senza che la pagina lo dica",
         ),
     },
     {
@@ -629,6 +646,19 @@ BLOCCHI = (
         "finito_quando": (
             "un host si iscrive, carica un annuncio e incassa SENZA che nessuno lo aiuti",
             "il pannello dice sempre la verita' sui suoi soldi (nessun saldo stimato)",
+            # ⛔ IN CODA (29/12/2026). Il fondatore: «cerano altre caselle da cotruire era raggionamento
+            # di cosa manca e ci siamo dimenticati». Erano voci di RIPRENDI (34, 303-307, 309, 321) e
+            # questo piano non le contava. Si fanno prima dei primi dieci host.
+            "i pannelli dell'host e dell'admin li capisce anche un bambino di dieci anni: davanti solo "
+            "quello che c'e' da fare oggi, i soggiorni finiti in archivio, una ricerca sola, ogni "
+            "avviso accanto al pulsante premuto; visto usare a una persona che non conosce il sito",
+            "l'host legge ogni bonifico col suo dettaglio: quale prenotazione, quanto, quando e' "
+            "partito, a che punto e', e gli stessi numeri li dice Stripe",
+            "un host puo' cancellare la propria iscrizione da solo, e staccare il conto Stripe, dal suo "
+            "pannello: non con soldi o soggiorni aperti, e chi torna viene riconosciuto anche con "
+            "contatti e casa nuovi, col codice fiscale (voce 441)",
+            "Telegram e' provato dal vero: l'host lo collega, il pannello dice se e' collegato, "
+            "approva e rifiuta una richiesta dal telefono e il calendario si aggiorna da solo",
         ),
     },
     {
