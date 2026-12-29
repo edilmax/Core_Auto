@@ -898,8 +898,8 @@ si tolgono o restano?
 - **Opzione C** → **0 punti oggi**; il costo è che chi legge quel file fra sei mesi ritrova quattro
   righe che sembrano proteggere qualcosa.
 
-**Cosa è irreversibile:** niente. ⛔ Ma è il motore che calcola **ogni** prezzo: serve
-«autorizzato» (divieto B4), e la regola D20 pretende la guardia **vista rossa prima**.
+**Cosa è irreversibile:** niente. ⛔ Ma è il motore che calcola **ogni** prezzo: vale il
+divieto B4, e la regola D20 pretende la guardia **vista rossa prima**.
 
 **Cosa serve sapere:** niente di esterno. Questa è l'unica decisione dell'elenco che si può
 prendere **con le sole informazioni che ci sono già**: le quattro dimostrazioni esistono e sono

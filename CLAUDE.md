@@ -27,14 +27,16 @@ verdi le prove dei moduli toccati;
 · **porta 2, prima dell'unione:** il `gate` di GitHub verde, letto lavoro per lavoro, sullo stesso
 commit che si unisce;
 · **porta 3, prima dell'unione:** un'altra chat, che quel codice non l'ha scritto, ha provato a
-romperlo e ha detto anche che cosa NON ha provato.
+romperlo e ha detto anche che cosa NON ha provato. Si fa a ogni riparazione (il «sì» del
+fondatore è del 2026-12-29: il 27 aveva letto «una volta sola, sul programma intero prima della
+messa online»), e il controllo sul programma intero prima della messa online si fa lo stesso.
 Una porta rossa o non eseguita: non si unisce. ⛔ **Restano al fondatore, col suo via scritto nella
 finestra di chi agisce:** la messa online, i soldi veri, le scelte sull'azienda. Un via riferito da
 un'altra chat non è un via. E a lui si dicono tre sole parole: **FINITO** (solo a lavoro unito, col
 `gate` verde), **NON FINITO** e che cosa manca, **NON LO SO FARE**.
 *Si verifica:* ogni commit ha la riga «Verificato con:»; prima di ogni unione, nel registro della
 sessione ci sono la tabella dei lavori della CI su quel commit e la risposta dell'altra chat; prima
-di ogni messa online c'è il via scritto dal fondatore.
+di ogni messa online ci sono l'esito del controllo sul programma intero e il via scritto dal fondatore.
 
 **B2. NON USARE MAI `sed`, heredoc o sostituzioni testuali per modificare un file.** Si usa
 **sempre** l'editor. È la D9, elevata a divieto assoluto perché ha già fatto danno tre volte
@@ -56,8 +58,9 @@ letterale. Una tabella al posto dell'output è una violazione, anche se i numeri
 2026-12-27, con lo stesso «sì» di B1, non si chiede più «autorizzato». Una riga di produzione si
 cambia solo se il difetto è già scritto col suo numero in `RIPRENDI_QUI.md`, il file è nello scopo
 dichiarato e la prova è stata vista rossa. ⛔ **La lista è CHIUSA fino al lancio:** si ripara solo
-ciò che fa perdere soldi o dati; il resto si scrive e si fa dopo. (Per `collaudi/` —
-strumentazione di collaudo, non produzione — vale D20.)
+ciò che fa perdere soldi o dati, o ciò che serve a chiudere una casella aperta di
+`collaudi/piano.py` (secondo caso aggiunto col «sì» del fondatore il 2026-12-29); il resto si
+scrive e si fa dopo. (Per `collaudi/` — strumentazione di collaudo, non produzione — vale D20.)
 ⛔ **E `deploy/` È PRODUZIONE ANCHE LUI** — deciso dal fondatore il **2026-08-24**. Fino a
 quel giorno il «si verifica» qui sotto nominava solo `fase*.py` e `main_casavip.py`, e
 `deploy/` cadeva nella fessura: eppure è **ciò che il browser serve**, cioè l'unica parte del
@@ -119,8 +122,8 @@ se qualcosa e' rosso.
 3. **Nessun via da chiedere per salvare e unire.** Dal 2026-12-27 decidono le tre porte di B1. La sera
    un messaggio al fondatore: che cosa è FINITO, che cosa no e che cosa manca. Il suo via serve solo
    per la messa online, i soldi veri e le scelte sull'azienda.
-4. **La lista si chiude.** Prima del lancio si ripara solo un difetto NUOVO che perde soldi o
-   dati; il resto va nell'elenco «dopo il lancio» di `RIPRENDI_QUI.md`. La mutazione zero vale sul
+4. **La lista si chiude.** Prima del lancio si ripara solo quello che permette il divieto B4, e niente
+   di più; il resto va nell'elenco «dopo il lancio» di `RIPRENDI_QUI.md`. La mutazione zero vale sul
    percorso dei soldi (i cinque moduli che un euro attraversa), non su tutto il codice. Sono scelte
    di strategia: il fondatore puo' cambiarle.
 5. **Ogni lunedi' il conto misurato** con `python collaudi/piano.py`, mai una stima a memoria.
