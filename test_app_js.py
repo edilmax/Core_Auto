@@ -9,8 +9,12 @@ Proteggono tre cose:
 3) le MEZZE-MISURE di escape (togliere solo <>) sono vietate per sempre nelle pagine.
 """
 import io
+import json
 import os
 import re
+import shutil
+import subprocess  # nosec B404 - lancia solo node con lo script scritto nella prova
+import tempfile
 import unittest
 
 RADICE = os.path.dirname(os.path.abspath(__file__))
@@ -531,6 +535,114 @@ class TestCR2bOgniRifiutoDeiBonificiAManoHaLaSuaFrase(unittest.TestCase):
             frase = self._elenco(html, nome).get('registro_illeggibile')
             self.assertIsNotNone(frase, nome)
             self.assertEqual(8, len(re.findall(frase + r':"([^"]+)"', html)), nome)
+
+    def test_ogni_rifiuto_per_un_rimborso_ha_la_sua_frase_nelle_8_lingue(self):
+        """Voce 414 (28/12): questi codici li da' `_ospite_gia_rimborsato`, che la guardia dei due
+        pulsanti qui sopra non legge."""
+        ast, fun = self._funzioni()
+        codici = {v.value for n in ast.walk(fun['_ospite_gia_rimborsato'])
+                  if isinstance(n, ast.Dict) for k, v in zip(n.keys, n.values)
+                  if isinstance(k, ast.Constant) and k.value == 'errore'}
+        self.assertEqual({'stripe_non_risponde', 'fermato_da_una_guardia',
+                          'ospite_rimborsato_in_parte'}, codici)
+        html = _leggi('admin.html')
+        elenco = self._elenco(html, 'AU_AMANO_PERCHE')
+        for codice in codici:
+            self.assertEqual(8, len(re.findall(elenco[codice] + r':"([^"]+)"', html)), codice)
+
+
+class TestIlRimborsoDiCortesiaSiConfermaVedendoLaCifra(unittest.TestCase):
+    """Voce 414, caso b08 (28/12). L'ospite ha riavuto una parte dal sito di Stripe: l'host ha la
+    sua quota intera e la differenza la mettiamo noi, ma solo se chi gestisce ha LETTO quanto. La
+    funzione vera della pagina si ESEGUE (node) con risposte finte del server."""
+
+    SEGNI = ('{E}', '{R}', '{D}', '{r}')
+
+    def _esegui(self, lingua, risposte, si):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        html = _leggi('admin.html')
+        testi = html[html.index('const TR={'):html.index('const SUPP=')]
+        inizio = html.index('async function pagoAMano(')
+        prova = """
+%s
+const LANG = '%s', T = k => TR[LANG][k], st = {textContent: ''}, API = '';
+const document = {getElementById: () => st}, bunkerAttivo = () => true, key = () => 'k';
+const bunkerHdr = h => h, money = (c, v) => '<' + c + ' ' + v + '>', auditApri = async () => {};
+const fraseErrore = c => 'GENERICA ' + c, codRete = String;
+const risposte = %s, si = %s, domande = [], mandati = [];
+const confirm = t => { domande.push(t); return si.shift(); };
+const fetchTempo = async (u, o) => { mandati.push(JSON.parse(o.body)); const [s, d] = risposte.shift();
+  return {status: s, json: async () => d}; };
+%s
+(async () => { await pagoAMano('rif1', 17400, 'JPY');
+  console.log(JSON.stringify([domande, mandati, st.textContent])); })();
+""" % (testi, lingua, json.dumps(risposte), json.dumps(si),
+            html[inizio:html.index('async function bonificoFatto(', inizio)])
+        with tempfile.TemporaryDirectory() as cartella:      # troppo lungo per `node -e`
+            copione = os.path.join(cartella, 'prova.js')
+            with io.open(copione, 'w', encoding='utf-8') as f:
+                f.write(prova)
+            esito = subprocess.run([node, copione], capture_output=True, text=True,  # nosec B603  # noqa: S603
+                                   encoding='utf-8', timeout=60)
+        return json.loads(esito.stdout or '[null, null, null]') + [esito.stderr[-600:]]
+
+    @staticmethod
+    def _parte(nostri):
+        return [409, {'errore': 'ospite_rimborsato_in_parte', 'nostri_cents': nostri,
+                      'restano_cents': 17400 - nostri, 'importo_cents': 17400, 'valuta': 'JPY'}]
+
+    FATTO = [200, {'importo_cents': 17400, 'valuta': 'JPY'}]
+
+    # se ha sbagliato l'host la differenza non e' nostra (voce 421): va detto prima del si'
+    COLPA_DELL_HOST = {
+        'it': "Se il rimborso è per colpa dell'host, NON confermare.",
+        'en': "If the refund is the host's fault, do NOT confirm.",
+        'es': 'Si el reembolso es por culpa del anfitrión, NO confirmes.',
+        'fr': "Si le remboursement est dû à une faute de l'hôte, NE confirmez PAS.",
+        'de': 'Wenn der Gastgeber an der Erstattung schuld ist, NICHT bestätigen.',
+        'pt': 'Se o reembolso for por culpa do anfitrião, NÃO confirmes.',
+        'ja': '返金の原因がホストにある場合は、確認しないでください。',
+        'zh': '如果退款是房东的过错造成的，请勿确认。'}
+
+    def test_si_legge_la_cifra_in_ogni_lingua_e_solo_quella_si_conferma(self):
+        for lingua, avviso in self.COLPA_DELL_HOST.items():
+            with self.subTest(lingua):
+                domande, mandati, stato, err = self._esegui(
+                    lingua, [self._parte(17300), self.FATTO], [True, True])
+                self.assertEqual([{'riferimento': 'rif1'},
+                                  {'riferimento': 'rif1', 'confermo_nostri_cents': 17300}],
+                                 mandati, err)
+                self.assertEqual(2, len(domande))
+                for pezzo in ('<17400 JPY>', '<100 JPY>', '<17300 JPY>', 'rif1', avviso):
+                    self.assertIn(pezzo, domande[1])
+                for segno in self.SEGNI + ('€', 'undefined'):
+                    self.assertNotIn(segno, domande[1])
+                self.assertTrue(stato.startswith('✅'), stato)
+
+    def test_chi_dice_di_no_non_manda_niente_e_legge_perche(self):
+        domande, mandati, stato, err = self._esegui('it', [self._parte(100)], [True, False])
+        self.assertEqual((2, [{'riferimento': 'rif1'}]), (len(domande), mandati), err)
+        self.assertTrue(stato.startswith('❌'), stato)
+        self.assertIn('la differenza che metteremmo noi non è stata confermata', stato)
+        for guasto in ('GENERICA', 'undefined', 'ospite_rimborsato_in_parte'):
+            self.assertNotIn(guasto, stato)
+
+    def test_se_la_cifra_cambia_si_chiede_di_nuovo_quella_nuova(self):
+        domande, mandati, stato, err = self._esegui(
+            'it', [self._parte(100), self._parte(350), self.FATTO], [True, True, True])
+        self.assertEqual([None, 100, 350], [m.get('confermo_nostri_cents') for m in mandati], err)
+        self.assertIn('<350 JPY>', domande[2])
+        self.assertTrue(stato.startswith('✅'), stato)
+
+    def test_ogni_altro_rifiuto_non_chiede_nessuna_conferma(self):
+        for codice in ('fermato_da_una_guardia', 'stripe_non_risponde', 'garanzia_aperta'):
+            with self.subTest(codice):
+                domande, mandati, stato, err = self._esegui(
+                    'it', [[409, {'errore': codice}]], [True, True])
+                self.assertEqual((1, 1), (len(domande), len(mandati)), err)
+                self.assertTrue(stato.startswith('❌'), stato)
 
 
 if __name__ == '__main__':

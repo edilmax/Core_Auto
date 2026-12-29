@@ -645,7 +645,7 @@ class ProviderStripe:
         carta), che il bonifico all'host usa come `source_transaction` (Compito 41: «Get the
         PaymentIntent's latest_charge attribute», docs.stripe.com/connect/separate-charges-and-
         transfers, letto l'11/10/2026). LETTURA SOLA. "" = «non lo so», mai un id inventato: il
-        bonifico allora parte come prima, dal saldo disponibile, e fase83 lo dice. Un AVVISO e
+        bonifico allora aspetta il giro dopo, e fase83 lo dice (voce 414, 28/12). Un AVVISO e
         non un ERROR, come `impronta_carta`: a ogni interruzione di Stripe sarebbe posta del
         Guardiano che nessuno legge piu' (ferrea 10)."""
         if not _e_un_numero_di_stripe(payment_intent, "pi_"):
