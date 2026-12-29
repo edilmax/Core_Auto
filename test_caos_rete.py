@@ -416,6 +416,20 @@ async function __main(){
   await risolviCtr('rif_eur', 0, 34750);
   check('controversia euro: scritto 200.00 si mandano 20000 centesimi',
         corpo!==null && corpo.rimborso_ospite_cents===20000, JSON.stringify(corpo));
+
+  // 6. le migliaia (voce 435): «1.200» non e' 1,20, e una cifra che si legge in due modi non parte
+  for(const scritto of ['1.200','1.200,00','1,200.00','1200']){
+    corpo=null; document.getElementById('eur_0').value=scritto; ctrDaEur(0, 500000);
+    await risolviCtr('rif_eur', 0, 500000);
+    check('controversia: scritto '+scritto+' si mandano 120000 centesimi',
+          corpo!==null && corpo.rimborso_ospite_cents===120000, JSON.stringify(corpo));
+  }
+  corpo=null; document.getElementById('eur_0').value='1.20000'; ctrDaEur(0, 500000);
+  await risolviCtr('rif_eur', 0, 500000);
+  check('controversia: una cifra non chiara non parte e lo dice',
+        corpo===null && document.getElementById('ctrmsg_0').textContent.indexOf('1200')>=0
+        && document.getElementById('split_0').textContent.indexOf('NaN')<0,
+        JSON.stringify([corpo, document.getElementById('ctrmsg_0').textContent, document.getElementById('split_0').textContent]));
 }
 """
 

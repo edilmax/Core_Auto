@@ -595,18 +595,18 @@
  "5c447a0ee514": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella spunte --scrivi",
-  "commit": "e25f35b",
+  "commit": "9d10622",
   "condizione": "le 3 spunte obbligatorie sono bloccate lato browser E rifiutate 422 lato server",
   "denominatore": 36,
   "esito": true,
-  "impronta": "27ee5c0a8a31",
+  "impronta": "8578a4e4b01d",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
    "fase145_contratto_pdf": "070792042938",
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
-   "fase156_erasure": "066747d5b16a",
+   "fase156_erasure": "2e032b11ce3d",
    "fase163_accettazioni": "2a19f989461c",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
@@ -614,7 +614,7 @@
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-28T01:32:36"
+  "quando": "2026-12-29T08:50:04"
  },
  "60dbdb18df4f": {
   "blocco": 1,
@@ -658,13 +658,35 @@
  "63e1e98393ea": {
   "blocco": 10,
   "comando": "python collaudi/esame_legacy.py --casella uscite --scrivi",
-  "commit": "a48ccc4",
+  "commit": "9d10622",
   "condizione": "ogni modulo qui dentro ha UNA delle tre uscite: serve e si collauda · e' spento e si dice come si accende · e' estraneo e SI TOGLIE",
   "denominatore": 21,
-  "esito": false,
+  "esito": true,
   "impronta": "12b493b5fae6",
-  "motivo": "[uscite] fase25_brain: NESSUNA USCITA (non raggiunto, senza riga «come si accende», ma ha ancora test (test_fase25_brain.py) e voce nel registro: morto che si collauda e si documenta senza dire come si accende | raggiunto=False test=True voce=True accensione=False usato_vivo=-); [uscite] fase27_proposte: NESSUNA USCITA (non raggiunto, senza riga «come si accende», ma ha ancora test (test_fase27_proposte.py) e voce nel registro: morto che si collauda e si documenta senza dire come si accende | raggiunto=False test=True voce=True accensione=False usato_vivo=-); [uscite] fase30_llm: NESSUNA USCIT",
-  "quando": "2026-09-07T21:42:36"
+  "impronte_moduli": {
+   "fase164_pool_ai": "647cf86a33c5",
+   "fase165_adattatori_esterni": "7522621f822d",
+   "fase25_brain": "8178499c451a",
+   "fase27_proposte": "41667100891d",
+   "fase30_llm": "c8da5df2ac2a",
+   "fase31_conversazione": "ab0f2c546e42",
+   "fase32_governatore": "c3b03e574fa9",
+   "fase33_persistenza": "de41b845e2d8",
+   "fase40_agente_booking": "2e779dbf41e7",
+   "fase41_admin_panel": "d60a8c15a873",
+   "fase46_esploratore": "8cd58c704d6b",
+   "fase47_venditore": "f0361d001719",
+   "fase49_ponte_booking": "91a55b808d87",
+   "fase50_orchestratore": "c00a5281d228",
+   "fase51_scheduler": "7a37ffaf6e36",
+   "fase52_persistenza_metriche": "537f1bdc37ed",
+   "fase53_healthguard": "9042f6a07f37",
+   "fase54_loop": "5136f552bf15",
+   "fase55_bootstrap": "71b1da795ba8",
+   "fase56_gateway_tavoli": "4ca607c5449a"
+  },
+  "motivo": "",
+  "quando": "2026-12-29T08:50:50"
  },
  "6bb68f1abf5b": {
   "blocco": 3,
@@ -730,18 +752,18 @@
  "7916d7ea7a27": {
   "blocco": 4,
   "comando": "python collaudi/conti_stripe.py --scrivi",
-  "commit": "b0c91a1",
+  "commit": "9d10622",
   "condizione": "i costi fissi che Stripe prende ogni mese per ogni host pagato (conto attivo di Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
   "denominatore": 1,
   "esito": true,
-  "impronta": "bb065853841a",
+  "impronta": "9a94097868d0",
   "impronte_moduli": {
    "fase106_dynamic_pricing": "da3e8db92758",
    "fase119_calendario_prezzi": "639b1cc7da79",
    "fase125_confronto_guest": "119ea6fb913c",
    "fase147_tassa_comunale": "88b662186bf3",
    "fase189_price_alerts": "4bc332dab757",
-   "fase190_rate_parity": "9f33601570d0",
+   "fase190_rate_parity": "918e2bbbad36",
    "fase43_commissione": "36a13525e3a0",
    "fase44_prezzo": "ae9adeea4b07",
    "fase45_pricing": "8e36b1a277d9",
@@ -750,23 +772,23 @@
    "fase98_policy_commissione": "85af2e6e564d"
   },
   "motivo": "",
-  "quando": "2026-12-07T00:03:52"
+  "quando": "2026-12-29T08:49:46"
  },
  "7d0c5b891c14": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella lingue --scrivi",
-  "commit": "e25f35b",
+  "commit": "9d10622",
   "condizione": "termini e privacy sono leggibili in tutte le lingue dichiarate",
   "denominatore": 43,
   "esito": true,
-  "impronta": "27ee5c0a8a31",
+  "impronta": "8578a4e4b01d",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
    "fase145_contratto_pdf": "070792042938",
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
-   "fase156_erasure": "066747d5b16a",
+   "fase156_erasure": "2e032b11ce3d",
    "fase163_accettazioni": "2a19f989461c",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
@@ -774,7 +796,7 @@
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-28T01:32:38"
+  "quando": "2026-12-29T08:50:05"
  },
  "7d18024afbe0": {
   "blocco": 1,
@@ -857,18 +879,18 @@
  "8267c64a367a": {
   "blocco": 4,
   "comando": "python collaudi/esame_cifre_pubbliche.py --scrivi",
-  "commit": "4c0a70b",
+  "commit": "9d10622",
   "condizione": "ogni cifra pubblica coincide col motore (lo misura gia' `audit_millimetrico.py`)",
-  "denominatore": 84,
+  "denominatore": 86,
   "esito": true,
-  "impronta": "bb065853841a",
+  "impronta": "9a94097868d0",
   "impronte_moduli": {
    "fase106_dynamic_pricing": "da3e8db92758",
    "fase119_calendario_prezzi": "639b1cc7da79",
    "fase125_confronto_guest": "119ea6fb913c",
    "fase147_tassa_comunale": "88b662186bf3",
    "fase189_price_alerts": "4bc332dab757",
-   "fase190_rate_parity": "9f33601570d0",
+   "fase190_rate_parity": "918e2bbbad36",
    "fase43_commissione": "36a13525e3a0",
    "fase44_prezzo": "ae9adeea4b07",
    "fase45_pricing": "8e36b1a277d9",
@@ -877,23 +899,23 @@
    "fase98_policy_commissione": "85af2e6e564d"
   },
   "motivo": "",
-  "quando": "2026-11-22T21:24:27"
+  "quando": "2026-12-29T08:50:00"
  },
  "8567495fd163": {
   "blocco": 4,
   "comando": "python collaudi/esame_prezzi.py --scrivi",
-  "commit": "4c0a70b",
+  "commit": "9d10622",
   "condizione": "le relazioni metamorfiche reggono: raddoppiare le notti raddoppia il listino e la quota fissa della carta resta una sola, gli sconti seguono l'ordine dichiarato e l'inverso sposta al massimo un centesimo, la commissione tocca solo l'host, il credito viene per ultimo e non lo paga l'host, la tassa cresce esatta con paganti e notti e un esente in piu' non la cambia",
   "denominatore": 3300,
   "esito": true,
-  "impronta": "bb065853841a",
+  "impronta": "9a94097868d0",
   "impronte_moduli": {
    "fase106_dynamic_pricing": "da3e8db92758",
    "fase119_calendario_prezzi": "639b1cc7da79",
    "fase125_confronto_guest": "119ea6fb913c",
    "fase147_tassa_comunale": "88b662186bf3",
    "fase189_price_alerts": "4bc332dab757",
-   "fase190_rate_parity": "9f33601570d0",
+   "fase190_rate_parity": "918e2bbbad36",
    "fase43_commissione": "36a13525e3a0",
    "fase44_prezzo": "ae9adeea4b07",
    "fase45_pricing": "8e36b1a277d9",
@@ -902,7 +924,7 @@
    "fase98_policy_commissione": "85af2e6e564d"
   },
   "motivo": "",
-  "quando": "2026-11-22T21:24:27"
+  "quando": "2026-12-29T08:49:59"
  },
  "87cdff641d29": {
   "blocco": 1,
@@ -1036,18 +1058,18 @@
  "a5c77ac6c76a": {
   "blocco": 5,
   "comando": "python collaudi/esame_oblio.py --scrivi",
-  "commit": "e25f35b",
+  "commit": "9d10622",
   "condizione": "il giro del CANCELLAMI e' percorso intero: ogni archivio che conteneva il dato e' pulito oppure DICHIARATO trattenuto per legge col suo perche', e il dato non si rilegge dai byte di quelli da pulire",
   "denominatore": 7,
   "esito": true,
-  "impronta": "27ee5c0a8a31",
+  "impronta": "8578a4e4b01d",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
    "fase145_contratto_pdf": "070792042938",
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
-   "fase156_erasure": "066747d5b16a",
+   "fase156_erasure": "2e032b11ce3d",
    "fase163_accettazioni": "2a19f989461c",
    "fase184_marca_temporale": "dd31eb53f86c",
    "fase185_testi_legali": "8714b4d53a26",
@@ -1055,7 +1077,7 @@
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-28T01:32:33"
+  "quando": "2026-12-29T08:50:03"
  },
  "a6c9694a48f1": {
   "blocco": 2,
@@ -1645,13 +1667,60 @@
  "f132bc4f619c": {
   "blocco": 10,
   "comando": "python collaudi/esame_legacy.py --casella prova --scrivi",
-  "commit": "a48ccc4",
+  "commit": "9d10622",
   "condizione": "⛔ non si cancella niente prima di aver dimostrato che nulla di vivo lo usa",
   "denominatore": 20,
   "esito": true,
   "impronta": "12b493b5fae6",
+  "impronte_moduli": {
+   "fase164_pool_ai": "647cf86a33c5",
+   "fase165_adattatori_esterni": "7522621f822d",
+   "fase25_brain": "8178499c451a",
+   "fase27_proposte": "41667100891d",
+   "fase30_llm": "c8da5df2ac2a",
+   "fase31_conversazione": "ab0f2c546e42",
+   "fase32_governatore": "c3b03e574fa9",
+   "fase33_persistenza": "de41b845e2d8",
+   "fase40_agente_booking": "2e779dbf41e7",
+   "fase41_admin_panel": "d60a8c15a873",
+   "fase46_esploratore": "8cd58c704d6b",
+   "fase47_venditore": "f0361d001719",
+   "fase49_ponte_booking": "91a55b808d87",
+   "fase50_orchestratore": "c00a5281d228",
+   "fase51_scheduler": "7a37ffaf6e36",
+   "fase52_persistenza_metriche": "537f1bdc37ed",
+   "fase53_healthguard": "9042f6a07f37",
+   "fase54_loop": "5136f552bf15",
+   "fase55_bootstrap": "71b1da795ba8",
+   "fase56_gateway_tavoli": "4ca607c5449a"
+  },
   "motivo": "",
-  "quando": "2026-09-07T21:42:36"
+  "quando": "2026-12-29T08:50:50"
+ },
+ "f320e9363872": {
+  "blocco": 4,
+  "comando": "python collaudi/esame_parita.py --scrivi",
+  "commit": "9d10622",
+  "condizione": "il sito non mostra mai un risparmio sulle OTA che non venga da un prezzo visto davvero; chi paga online paga il prezzo dell'host e la tassa di soggiorno, niente altro; e nel pannello admin il controllo a campione sceglie annunci e date, confronta il nostro prezzo con quello che una persona ha visto sulle OTA, avvisa se da noi costa di piu' e non da' mai per a posto un annuncio non controllato",
+  "denominatore": 912,
+  "esito": true,
+  "impronta": "9a94097868d0",
+  "impronte_moduli": {
+   "fase106_dynamic_pricing": "da3e8db92758",
+   "fase119_calendario_prezzi": "639b1cc7da79",
+   "fase125_confronto_guest": "119ea6fb913c",
+   "fase147_tassa_comunale": "88b662186bf3",
+   "fase189_price_alerts": "4bc332dab757",
+   "fase190_rate_parity": "918e2bbbad36",
+   "fase43_commissione": "36a13525e3a0",
+   "fase44_prezzo": "ae9adeea4b07",
+   "fase45_pricing": "8e36b1a277d9",
+   "fase66_tassa_soggiorno": "c859506f2386",
+   "fase69_trasparenza": "19e03f01b95e",
+   "fase98_policy_commissione": "85af2e6e564d"
+  },
+  "motivo": "",
+  "quando": "2026-12-29T08:50:17"
  },
  "f5d22a937896": {
   "blocco": 2,

@@ -1642,6 +1642,50 @@ class TestContrattoSegnalazioniFase205(BaseContratto, unittest.TestCase):
                          "motivazione": "Foto di un'altra casa.", "decisa_ts": ORA}}
 
 
+class TestContrattoParitaFase190(BaseContratto, unittest.TestCase):
+    """I prezzi visti da una persona sugli altri siti (voce 314): perso l'archivio, una casa che
+    da noi costa di piu' tornerebbe fra le «mai controllate» e nessuno chiamerebbe l'host."""
+    ETICHETTA = "fase190 controllo a campione dei prezzi"
+    COLONNE = {
+        "parity_reports": ("id INTEGER PK1", "alloggio_slug TEXT NOT NULL",
+                           "ospite_email TEXT NOT NULL", "ota_nome TEXT NOT NULL",
+                           "ota_url TEXT NOT NULL", "nostro_prezzo_cents INTEGER NOT NULL",
+                           "ota_prezzo_cents INTEGER NOT NULL", "valuta TEXT NOT NULL",
+                           "stato TEXT NOT NULL", "creato_ts INTEGER NOT NULL",
+                           "risolto_ts INTEGER NOT NULL", "alloggio_num INTEGER NOT NULL",
+                           "check_in TEXT NOT NULL", "check_out TEXT NOT NULL",
+                           "ospiti INTEGER NOT NULL"),
+    }
+    INDICI = {"ix_pr_slug": "CREATE INDEX ix_pr_slug ON parity_reports(alloggio_slug, stato)"}
+    UNICI = {"parity_reports": ()}     # id INTEGER PRIMARY KEY = il rowid: nessun indice a parte
+    CHECK = {"parity_reports": ()}
+    FK = {"parity_reports": ()}
+    TRIGGER = {}
+    DENARO = ("parity_reports.nostro_prezzo_cents", "parity_reports.ota_prezzo_cents")
+
+    def costruisci(self, percorso):
+        from fase190_rate_parity import crea_gestore_rate_parity
+        return crea_gestore_rate_parity(percorso, orologio=lambda: ORA)
+
+    def esercita(self, archivio):
+        archivio.segnala(alloggio_slug="casa", alloggio_num=7, ota_nome="airbnb",
+                         nostro_prezzo_cents=20000, ota_prezzo_cents=17000,
+                         check_in="2026-08-01", check_out="2026-08-03", ospiti=2)
+        esito = archivio.esito(7, archivio.controlli())
+        visto = esito["piu_bassi"][0]
+        return {"esito": esito["esito"], "ultimo_ts": esito["ultimo_ts"],
+                "riga": {k: visto[k] for k in ("alloggio_slug", "alloggio_num", "ota_nome", "stato",
+                                               "nostro_prezzo_cents", "ota_prezzo_cents",
+                                               "check_in", "check_out", "ospiti")}}
+
+    def atteso_esercizio(self):
+        return {"esito": "costa_di_piu", "ultimo_ts": ORA,
+                "riga": {"alloggio_slug": "casa", "alloggio_num": 7, "ota_nome": "airbnb",
+                         "stato": "aperto", "nostro_prezzo_cents": 20000,
+                         "ota_prezzo_cents": 17000, "check_in": "2026-08-01",
+                         "check_out": "2026-08-03", "ospiti": 2}}
+
+
 class TestContrattoCodaEmailFase86(BaseContratto, unittest.TestCase):
     """Le email fallite da ritentare (ordine del fondatore 10/11): se l'archivio si perde,
     si perdono il voucher, il PIN di check-in e i link che non erano ancora arrivati."""
@@ -1984,6 +2028,7 @@ class TestOgniArchivioHaIlSuoContratto(unittest.TestCase):
         "db_eventi_stripe": "TestContrattoEventiStripeFase204",
         "db_coda_email": "TestContrattoCodaEmailFase86",
         "db_segnalazioni": "TestContrattoSegnalazioniFase205",
+        "db_parita": "TestContrattoParitaFase190",
     }
     # ancora SCOPERTI, per iscritto (onda 2 del contratto di persistenza): recensioni,
     # viral loop, marche temporali RFC 3161, check-in digitale, crediti single-use e le
@@ -2036,13 +2081,14 @@ class TestOgniArchivioHaIlSuoContratto(unittest.TestCase):
         ricevuto un pagamento: se quell'archivio si perde, nessuno riporta gli eventi,
         perche' a Stripe abbiamo gia' risposto 2xx. Alzato il 2026-11-10 con la coda delle
         email fallite di `fase86` (ordine del fondatore). Alzato il 2026-12-27 con le
-        segnalazioni di `fase205` (DSA art. 16).
+        segnalazioni di `fase205` (DSA art. 16). Alzato il 2026-12-28 con i prezzi visti
+        sugli altri siti di `fase190` (voce 314).
         """
         contratti = sorted(n for n, o in globals().items()
                            if isinstance(o, type) and issubclass(o, BaseContratto)
                            and o is not BaseContratto)
-        self.assertEqual(len(contratti), 20,
-                         "attesi 20 contratti di persistenza, trovati %d: %r"
+        self.assertEqual(len(contratti), 21,
+                         "attesi 21 contratti di persistenza, trovati %d: %r"
                          % (len(contratti), contratti))
         for nome in contratti:
             classe = globals()[nome]

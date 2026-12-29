@@ -797,10 +797,12 @@ class TestDoppioClicCatalogo(_Base):
         # ⛔ E al SECONDO giro (poche righe sotto) la chiave NON c'e', e non e' una svista:
         # dopo la prima cancellazione l'host non ha piu' alloggi, `ical_feed` e' per
         # alloggio, e il rapporto non nomina un archivio che non aveva motivo di aprire.
-        self.assertEqual(o1["cancellati"], {"inventario": 40, "alloggi": 1,
-                                            "messaggi": 0, "host": 1, "ical_feed": 0})
+        # `parita` (28/12, voce 314): i prezzi visti sugli altri siti per le sue case. Come
+        # `inventario`, il suo zero c'e' anche al secondo giro.
+        self.assertEqual(o1["cancellati"], {"inventario": 40, "alloggi": 1, "messaggi": 0,
+                                            "host": 1, "ical_feed": 0, "parita": 0})
         self.assertEqual(s2, 200, o2)
-        self.assertEqual(o2["cancellati"], {"inventario": 0, "alloggi": 0,
+        self.assertEqual(o2["cancellati"], {"parita": 0, "inventario": 0, "alloggi": 0,
                                             "messaggi": 0, "host": 0})
         self.assertEqual(o2["residui"], {"alloggi": 0, "inventario": 0,
                                          "messaggi": 0, "host": 0})
