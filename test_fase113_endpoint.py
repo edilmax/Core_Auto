@@ -1,4 +1,5 @@
 """Test rotte /api/messaggi (fase113 cablato nel server fase83). Puro via gestisci."""
+import glob
 import json
 import os
 import re
@@ -285,6 +286,7 @@ class TestOgniMessaggioDiceIlGiornoEL_Ora(unittest.TestCase):
         self.assertEqual(200, s)
         viste = [x["prenotazione_id"] for x in c["conversazioni"]]
         self.assertEqual(["RIF-A"] + ["RIF-%04d" % i for i in reversed(range(quante))], viste)
+        self.assertEqual([2] + [1] * quante, [x["messaggi"] for x in c["conversazioni"]])
         prima = c["conversazioni"][0]
         self.assertEqual(("l'ultima", 2, "2026-12-29 14:05 (Rome)", "Casa di A", "2027-03-01",
                           "2027-03-03"),
@@ -346,6 +348,9 @@ const getJson = async () => RISPOSTA, fetchTempo = async () => ({status: 200, js
             "host": self._node(banco + "let CV_RIF = null;\n"
                                + self._pezzo(host, r"(?ms)^async function apriConv\(.*?^\}")
                                + fine % ("apriConv('RIF-A')", "cv_msgs")),
+            "host, per riferimento": self._node(
+                banco + self._pezzo(host, r"(?ms)^async function caricaThread\(.*?^\}")
+                + "\nnodi.msg_pren = {value: 'RIF-A'};" + fine % ("caricaThread()", "msgThread")),
             "admin": self._node(banco + self._pezzo(admin, r"(?ms)^async function vediChat\(.*?^\}")
                                 + fine % ("vediChat('RIF-A', 0)", "chat_0")),
             "ospite": self._node(self.BANCO % "null" + "const BVL = {};\n"
@@ -354,6 +359,19 @@ const getJson = async () => RISPOSTA, fetchTempo = async () => ({status: 200, js
                                  + "\nrendi(%s);console.log(JSON.stringify(nodi.chBox.innerHTML));"
                                  % json.dumps(self.MESSAGGI["messaggi"])),
         }
+
+    def test_NESSUNA_VISTA_DELLA_CHAT_RESTA_FUORI_DA_QUESTE_PROVE(self):
+        # chi aggiunge un posto dove si legge la chat lo aggiunge anche qui, se no nessuno lo guarda
+        qui = os.path.dirname(os.path.abspath(__file__))
+        viste = {}
+        for dove in glob.glob(os.path.join(qui, "deploy", "*.*")) + glob.glob(os.path.join(qui, "fase*.py")):
+            if dove.endswith((".html", ".js", ".py")):
+                with open(dove, encoding="utf-8") as f:
+                    quante = len(re.findall(r"/api/(?:admin/|voucher/)?messaggi\?", f.read()))
+                if quante:
+                    viste[os.path.basename(dove)] = quante
+        self.assertEqual({"admin.html": 1, "host.html": 2, "fase83_server.py": 1}, viste)
+        self.assertEqual(sum(viste.values()), len(self._scritto_nelle_pagine()))
 
     def test_LE_TRE_PAGINE_SCRIVONO_L_ORA_ACCANTO_AL_MESSAGGIO(self):
         for pagina, scritto in self._scritto_nelle_pagine().items():
@@ -364,8 +382,9 @@ const getJson = async () => RISPOSTA, fetchTempo = async () => ({status: 200, js
                 self.assertNotIn("<i>", scritto)
 
     def test_IN_OGNI_PAGINA_SI_CAPISCE_CHI_HA_SCRITTO(self):
-        # chi guarda vede i suoi messaggi a destra e quelli dell'altro a sinistra; l'admin legge i nomi
-        attesi = {"host": ["left", "right"], "ospite": ["right", "left"], "admin": ["Cliente", "Host"]}
+        # chi guarda vede i suoi messaggi a destra e quelli dell'altro a sinistra, o legge i nomi
+        attesi = {"host": ["left", "right"], "ospite": ["right", "left"], "admin": ["Cliente", "Host"],
+                  "host, per riferimento": ["ospite", "tu"]}
         scritte = self._scritto_nelle_pagine()
         self.assertEqual(set(attesi), set(scritte))
         for pagina, scritto in scritte.items():
@@ -374,7 +393,7 @@ const getJson = async () => RISPOSTA, fetchTempo = async () => ({status: 200, js
                 self.assertTrue(trovato, scritto)
                 dell_ospite, trovato, dell_host = primo.partition("arrivo ")
                 self.assertTrue(trovato, scritto)
-                segni = r"text-align:\s*(left|right)|(Cliente|Host):</b>"
+                segni = r"text-align:\s*(left|right)|(Cliente|Host|ospite|tu):?</b>"
                 self.assertEqual([[attesi[pagina][0]], [attesi[pagina][1]]],
                                  [[a or b for a, b in re.findall(segni, pezzo)]
                                   for pezzo in (dell_ospite, dell_host)], scritto)

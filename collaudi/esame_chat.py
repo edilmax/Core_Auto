@@ -72,6 +72,8 @@ GUASTI = {
     "ora-del-server": "l'ora e' quella di Londra, non quella della casa",
     "ospite-muta": "la pagina dell'ospite non scrive l'ora",
     "host-muta": "la pagina dell'host non scrive l'ora",
+    "riquadro-muto": "il riquadro dell'host per riferimento non scrive l'ora",
+    "riquadro-firma": "il riquadro dell'host per riferimento firma «ospite» quello che ha scritto l'host",
     "admin-muta": "la pagina di chi decide non scrive l'ora",
     "taglio-muto": "il server manda solo le prime cinquanta conversazioni e non lo dice",
     "pulsante-muto": "la pagina ne mostra cinquanta e non dice che ce ne sono altre",
@@ -81,7 +83,10 @@ GUASTI = {
 # (pagina, pezzo del suo programma, con che cosa si rompe)
 RITOCCHI = {
     "ospite-muta": ("ospite", "+esc(m.quando||'')+", "+''+"),
-    "host-muta": ("host", "${escH(m.quando||'')}", ""),
+    "host-muta": ("host", "${escH(m.quando||'')}</div></div>`", "</div></div>`"),
+    "riquadro-muto": ("host", "</b> ${escH(m.quando||'')}<br>", "</b><br>"),
+    "riquadro-firma": ("host", "${m.mittente==='ospite'?T('ospite'):T('tu')}</b>",
+                       "${m.mittente==='host'?T('tu'):T('ospite')}</b>"),
     "admin-muta": ("admin", "${esc(m.quando||'')}", ""),
     "pulsante-muto": ("host", "lst.length>viste.length?", "false?"),
     "chat-muta": ("host", "if(d.errore){ b.textContent=", "if(false){ b.textContent="),
@@ -190,6 +195,9 @@ def _scritto_da(sito, pagine, voucher, host, riferimento):
         "host": comune + "let CV_RIF = null;\n"
                 + _pezzo(pagine["host"], r"(?ms)^async function apriConv\(.*?^\}")
                 + "\napriConv(%s).then(() => esci(scritto('cv_msgs')));" % json.dumps(riferimento),
+        "riquadro": comune + _pezzo(pagine["host"], r"(?ms)^async function caricaThread\(.*?^\}")
+                    + "\nnodi.msg_pren = {value: %s};" % json.dumps(riferimento)
+                    + "\ncaricaThread().then(() => esci(scritto('msgThread')));",
         "admin": comune + _pezzo(pagine["admin"], r"(?ms)^async function vediChat\(.*?^\}")
                  + "\nvediChat(%s, 0).then(() => esci(scritto('chat_0')));" % json.dumps(riferimento),
     }.items()}
@@ -285,12 +293,18 @@ def misura(cartella, ritocco=None):
     attesi = _attesi(cartella, rif, FUSI[LONTANA])
     _pretendi([t for t, _ in attesi] == [DOMANDA, RISPOSTA], "nell'archivio c'e' altro: %s" % attesi)
     pagine = _pagine(sito, voucher, ritocco)
-    for nome, scritto in _scritto_da(sito, pagine, voucher, host, rif).items():
+    scritte_da = _scritto_da(sito, pagine, voucher, host, rif)
+    riquadro = scritte_da.pop("riquadro")
+    for nome, scritto in scritte_da.items():
         visti = [(t, ora) for t, ora in re.findall(
             r"(%s|%s)\W+(%s)" % (re.escape(DOMANDA), re.escape(RISPOSTA), ORA_SCRITTA), scritto)]
         anello("la pagina %s scrive accanto a ogni messaggio il giorno e l'ora della casa"
                % {"ospite": "dell'ospite", "host": "dell'host", "admin": "di chi decide"}[nome],
                visti, attesi)
+    anello("...e il riquadro dell'host per riferimento, che dice anche chi ha scritto",
+           re.findall(r"(ospite|tu)\W+(%s)\W+(%s|%s)" % (ORA_SCRITTA, re.escape(DOMANDA),
+                                                         re.escape(RISPOSTA)), riquadro),
+           [(chi, ora, t) for chi, (t, ora) in zip(("ospite", "tu"), attesi)])
 
     uid = chat.conversazioni_host(sistema.catalogo.host_di_alloggio(SLUG))
     _pretendi(len(uid) == 2, "le conversazioni di partenza sono %d, non 2" % len(uid))
@@ -326,7 +340,7 @@ def misura(cartella, ritocco=None):
     anello("...e lo dice anche la chat aperta, in tutte e tre le pagine",
            {nome: re.findall("⚠️|❌|riprova|no_msg|nessun_msg|Nessun messaggio", scritto)
             for nome, scritto in aperte.items()},
-           {"ospite": ["riprova"], "host": ["⚠️"], "admin": ["❌"]})
+           {"ospite": ["riprova"], "host": ["⚠️"], "riquadro": ["⚠️"], "admin": ["❌"]})
     return anelli
 
 

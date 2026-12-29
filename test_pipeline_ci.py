@@ -17483,14 +17483,17 @@ class TestLEsameDellaChatNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     OSPITE, HOST, ADMIN = (
         "la pagina %s scrive accanto a ogni messaggio il giorno e l'ora della casa" % chi
         for chi in ("dell'ospite", "dell'host", "di chi decide"))
+    RIQUADRO = "...e il riquadro dell'host per riferimento, che dice anche chi ha scritto"
     QUANTE = "l'elenco dell'host dice quante conversazioni non sta mostrando"
     TUTTE = "...e col pulsante si leggono tutte, senza che ne manchi una"
     LA_PIU_VECCHIA = "...e la piu' vecchia dice l'ora della sua casa"
     ANELLI_ROTTI = {
-        "senza-ora": (OSPITE, HOST, ADMIN, LA_PIU_VECCHIA),
-        "ora-del-server": (OSPITE, HOST, ADMIN, LA_PIU_VECCHIA),
+        "senza-ora": (OSPITE, HOST, ADMIN, RIQUADRO, LA_PIU_VECCHIA),
+        "ora-del-server": (OSPITE, HOST, ADMIN, RIQUADRO, LA_PIU_VECCHIA),
         "ospite-muta": (OSPITE,),
         "host-muta": (HOST,),
+        "riquadro-muto": (RIQUADRO,),
+        "riquadro-firma": (RIQUADRO,),
         "admin-muta": (ADMIN,),
         "taglio-muto": (QUANTE, TUTTE, LA_PIU_VECCHIA),
         "pulsante-muto": (QUANTE, TUTTE, LA_PIU_VECCHIA),

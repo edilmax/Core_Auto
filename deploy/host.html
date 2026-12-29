@@ -1713,7 +1713,7 @@ async function caricaThread(){
     const box=document.getElementById('msgThread');
     if(d.errore){ box.innerHTML='<div class="msg err">⚠️ '+escH(fraseErrore(d.errore))+'</div>'; return; }
     if(!d.messaggi||!d.messaggi.length){ box.innerHTML='<div style="color:var(--testo-tenue);font-size:.85rem">'+T('no_msg')+'</div>'; return; }
-    box.innerHTML=d.messaggi.map(m=>`<div style="padding:.4rem .7rem;margin:.3rem 0;border-radius:.7rem;background:${m.mittente==='host'?'#eef6ff':'var(--sfondo)'}"><b style="font-size:.72rem;color:#4a5b7a">${m.mittente==='host'?T('tu'):T('ospite')}</b><br>${escH(m.testo||'')}</div>`).join('');
+    box.innerHTML=d.messaggi.map(m=>`<div style="padding:.4rem .7rem;margin:.3rem 0;border-radius:.7rem;background:${m.mittente==='ospite'?'var(--sfondo)':'#eef6ff'}"><b style="font-size:.72rem;color:#4a5b7a">${m.mittente==='ospite'?T('ospite'):T('tu')}</b> ${escH(m.quando||'')}<br>${escH(m.testo||'')}</div>`).join('');
   }catch(e){console.warn('bookinvip-host',e)}
 }
 document.getElementById('btnMsgInvia').onclick = async ()=>{
