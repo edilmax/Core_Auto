@@ -191,6 +191,111 @@ console.log(JSON.stringify(%s.map(cardHtml)));""" % (
         self.assertIn(">CIN: %s<" % CIN_OK, disegni[0], "il cartellino non lo scrive")
         self.assertNotIn("CIN", disegni[1])
         self.assertIn("CIN: &lt;img src=x>", disegni[2])
+        self.assertNotRegex(disegni[0], r"(hidden|display:\s*none)[^>]*>CIN", "c'e' ma non si vede")
+
+    def _nella_pagina(self, regola, dati, raccogli):
+        """Esegue con node il pezzo VERO di `deploy/index.html` che `regola` trova, coi `dati` del
+        server, e torna quello che `raccogli` mette in `esito`. Cio' che il pezzo usa e qui non
+        serve e' un oggetto che accetta tutto: si guarda solo quello che il pezzo SCRIVE."""
+        qui = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(qui, "deploy", "index.html"), encoding="utf-8") as f:
+            pezzi = re.findall(regola, f.read())
+        self.assertEqual(1, len(pezzi), "PREMESSA: il pezzo non si trova nella pagina")
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: il pezzo della pagina non si puo' eseguire qui")
+        prova = """const U = new Proxy(function () {}, {apply: () => U, construct: () => U, set: () => true,
+  get: (_, k) => k === 'then' ? undefined : k === Symbol.toPrimitive ? () => '' : U});
+const casella = () => new Proxy({style: {}, figli: [], textContent: '',
+  appendChild(x) { this.figli.push(x); }}, {get: (o, k) => k in o ? o[k] : U});
+const caselle = {}, esito = [], DATI = %s;
+const noti = {esito, caselle, DATI, r: DATI, msgs: casella(), api: async () => DATI,
+  esc: s => String(s).replace(/</g, '&lt;'), money: c => '' + c, t: k => k, mt: k => k,
+  L: {layerGroup: () => U, marker: () => ({addTo() { return this; }, bindPopup(h) { esito.push(h); }})},
+  document: {createElement: casella, getElementById: id => caselle[id] = caselle[id] || casella(),
+    addEventListener: U}, setTimeout: U, window: {L: U, apri: x => esito.push(x)}};
+with (new Proxy(noti, {has: (o, k) => k in o || !(k in globalThis),
+    get: (o, k) => k in o ? o[k] : k === Symbol.unscopables ? undefined : U})) {
+  %s
+  (async () => { %s; console.log(JSON.stringify(esito)); })();
+}""" % (json.dumps(dati), pezzi[0], raccogli)
+        e = subprocess.run([node, "-e", prova], capture_output=True, text=True, timeout=60)  # nosec B603  # noqa: S603
+        self.assertEqual(0, e.returncode, e.stderr[-600:])
+        return json.loads(e.stdout)
+
+    def _una_in_italia_e_una_fuori(self):
+        dove = {"lat_micro": 41890000, "lon_micro": 12492000}
+        self.assertEqual(201, self._pub(paese="IT", cin=CIN_OK, slug="casa-it", **dove)[0])
+        self.assertEqual(201, self._pub(paese="ES", slug="casa-es", titolo="Fuori", **dove)[0])
+
+    def test_il_cin_si_legge_anche_sulla_mappa(self):
+        """Voce 427, terza parte (trovata dalla seconda chat sulla PR 460): il fumetto della mappa ha
+        titolo e prezzo, quindi e' un annuncio anche lui."""
+        self._una_in_italia_e_una_fuori()
+        s, mappa = self.g("GET", "/api/mappa")
+        self.assertEqual({"casa-it": CIN_OK, "casa-es": ""},
+                         {f["properties"]["slug"]: f["properties"].get("cin")
+                          for f in mappa["features"]}, "il server non lo manda")
+        fumetti = self._nella_pagina(r"(?ms)^async function caricaMappaPin\(\)\{.*?^\}", mappa,
+                                     "await caricaMappaPin()")
+        self.assertEqual(2, len(fumetti), "PREMESSA")
+        for fumetto in fumetti:
+            self.assertEqual("casa-it" in fumetto, ">CIN: %s<" % CIN_OK in fumetto, fumetto)
+            self.assertEqual("casa-it" in fumetto, "CIN" in fumetto, fumetto)
+
+    def test_il_cin_si_legge_anche_nelle_case_proposte_dalla_chat(self):
+        """Voce 427, terza parte: la chat propone le case col prezzo, nella frase e nei pulsanti."""
+        self._una_in_italia_e_una_fuori()
+        for lingua in ("it", "en"):
+            s, r = self.g("POST", "/api/chatbot",
+                          {"testo": "trovami un alloggio", "citta": "Roma", "lang": lingua})
+            self.assertEqual((200, "cerca", 2), (s, r.get("intento"), len(r.get("lista") or [])), r)
+            righe = [x for x in r["risposta"].splitlines() if re.match(r"\d\. ", x)]
+            pulsanti = self._nella_pagina(
+                r"(?s)if\(r&&r\.lista&&r\.lista\.length\)\{.*?\n      \} \}", r,
+                "esito.push(...msgs.figli.map(b => b.figli.map(f => f.textContent).join('')))")
+            for scritte in (righe, pulsanti):
+                self.assertEqual(2, len(scritte), r)
+                for scritta in scritte:
+                    self.assertEqual("Fuori" not in scritta, "CIN: " + CIN_OK in scritta, scritta)
+                    self.assertEqual("Fuori" not in scritta, "CIN" in scritta, scritta)
+
+    def test_la_casa_proposta_dalla_chat_si_apre_quando_la_tocchi(self):
+        """Voce 433: nel riquadro della chat `apri` era il pulsante che lo apre, non la funzione che
+        apre l'annuncio: l'ospite toccava la casa e non succedeva niente."""
+        self._una_in_italia_e_una_fuori()
+        s, r = self.g("POST", "/api/chatbot", {"testo": "trovami un alloggio", "citta": "Roma"})
+        self.assertEqual(["casa-es", "casa-it"], [c["slug"] for c in r["lista"]], "PREMESSA")
+        self.assertEqual(["casa-es", "casa-it"], self._nella_pagina(
+            r"(?ms)^\(function\(\)\{\n  const apri=document\.getElementById\('cbApri'\).*?^\}\)\(\);", r,
+            "caselle.cbInput.value = 'trovami un alloggio';"
+            "await caselle.cbForm.onsubmit({preventDefault() {}});"
+            "caselle.cbMsgs.figli.filter(x => x.className === 'bot cbAnnuncio').forEach(x => x.onclick())"))
+
+    def test_la_finestra_della_home_lo_scrive_davvero(self):
+        self._una_in_italia_e_una_fuori()
+        for slug, atteso in (("casa-it", "CIN: " + CIN_OK), ("casa-es", "")):
+            s, casa = self.g("GET", "/api/catalogo/" + slug)
+            self.assertEqual([atteso], self._nella_pagina(
+                r"(?ms)^async function apri\(slug\)\{.*?^\}", casa,
+                "await apri('x'); esito.push(caselle.mCin.textContent)"))
+
+    def test_un_cin_storto_gia_in_archivio_non_diventa_un_pezzo_di_pagina(self):
+        """Salvato prima che la forma si guardasse: dove si scrive HTML va scritto come testo."""
+        from fase83_server import feed_rss_xml, pagina_alloggio_html
+        self._una_in_italia_e_una_fuori()
+        con = sqlite3.connect(self.dir + "/c.db")
+        try:
+            with con:
+                con.execute("UPDATE alloggi SET cin='<img src=x>' WHERE slug='casa-it'")
+        finally:
+            con.close()
+        fumetti = self._nella_pagina(r"(?ms)^async function caricaMappaPin\(\)\{.*?^\}",
+                                     self.g("GET", "/api/mappa")[1], "await caricaMappaPin()")
+        for dove, scritto in (("mappa", "".join(fumetti)), ("feed", feed_rss_xml(self.sis)),
+                              ("pagina", pagina_alloggio_html(self.sis, "casa-it"))):
+            self.assertIn("CIN: &lt;img src=x", scritto, dove)
+            self.assertNotIn("<img src=x", scritto, dove)
 
     def test_bozza_italia_senza_cin_ammessa(self):
         s, o = self._pub(paese="IT", stato="bozza", slug="casa-bozza")

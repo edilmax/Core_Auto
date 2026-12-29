@@ -7722,7 +7722,7 @@ class RouterHTTP:
                 "geometry": {"type": "Point", "coordinates": [lo / 1_000_000, la / 1_000_000]},
                 "properties": {
                     "slug": c.get("slug", ""), "titolo": c.get("titolo", ""),
-                    "citta": c.get("citta", ""),
+                    "citta": c.get("citta", ""), "cin": c.get("cin", ""),
                     "prezzo_cents": prezzo, "valuta": c.get("valuta", "EUR"),
                     "foto": c.get("thumbnail") or c.get("foto") or "",
                     "recensioni": c.get("recensioni"),
@@ -12232,6 +12232,7 @@ class RouterHTTP:
         if isinstance(r.get("lista"), list) and r.get("lista"):
             d["lista"] = [{"slug": str(e.get("slug") or "")[:80],
                            "titolo": str(e.get("titolo") or "")[:60],
+                           "cin": str(e.get("cin") or "")[:30],     # voce 427
                            "prezzo": str(e.get("prezzo") or "")[:30]}
                           for e in r["lista"][:3] if isinstance(e, dict)]
         return 200, d

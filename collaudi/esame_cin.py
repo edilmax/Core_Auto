@@ -78,11 +78,19 @@ GUASTI = {
     "cin-in-un-commento": "la pagina dell'annuncio lo ha nel sorgente e l'ospite non lo legge",
     "cartellino-senza-cin": "i cartellini della ricerca non scrivono il CIN (voce 427)",
     "feed-senza-cin": "il feed che altri siti ripubblicano non scrive il CIN (voce 427)",
+    "mappa-senza-cin": "la mappa non riceve il CIN da scrivere nel fumetto (voce 427)",
+    "fumetto-senza-cin": "la mappa lo riceve e il fumetto non lo scrive (voce 427)",
+    "chat-senza-cin": "la chat propone le case senza il CIN (voce 427)",
+    "pulsante-senza-cin": "i pulsanti della chat non scrivono il CIN (voce 427)",
 }
 
 CARTELLINO = "CIN: ${esc(a.cin)}"
+FUMETTO = "(p.cin?'CIN: '+esc(p.cin)+'<br>':'')"
+PULSANTE = "(it.cin?' · CIN: '+it.cin:'')"
 PAGINE_ROTTE = {"pannello-a-maniche-larghe": ("[A-Z0-9]{1,8}$/", "[A-Z0-9]{0,8}$/"),
-                "cartellino-senza-cin": (CARTELLINO, "")}
+                "cartellino-senza-cin": (CARTELLINO, ""),
+                "fumetto-senza-cin": (FUMETTO, "''"),
+                "pulsante-senza-cin": (PULSANTE, "''")}
 
 NON_GUARDA = (
     "se il codice ESISTE nella banca dati dello Stato: qui si giudica come e' scritto",
@@ -92,7 +100,8 @@ NON_GUARDA = (
     "gli annunci gia' online in produzione: si guardano sul server vero prima della messa online",
     "due richieste nello stesso istante (`test_la_gara_pubblica_contro_salvataggio_senza_cin`)",
     "se il pulsante si preme davvero: non si apre un browser, si legge la regola della pagina",
-    "il cartellino disegnato: qui si legge che la pagina lo scrive, lo disegna `test_cin_italia`",
+    "cartellino, fumetto della mappa e pulsanti della chat disegnati: qui si legge che la pagina lo "
+    "scrive, li disegna `test_cin_italia`",
 )
 
 
@@ -165,6 +174,21 @@ def _applica(guasto, cartella):
         def rotto(s, *a, **k):
             stato, corpo = dettaglio(s, *a, **k)
             return stato, {c: v for c, v in corpo.items() if c != "cin"}
+    elif guasto == "mappa-senza-cin":
+        dove, nome, mappa = router, "_mappa", router._mappa
+
+        def rotto(s, *a, **k):
+            stato, corpo = mappa(s, *a, **k)
+            for f in corpo.get("features") or []:
+                f["properties"].pop("cin", None)
+            return stato, corpo
+    elif guasto == "chat-senza-cin":
+        dove, nome, chat = router, "_chatbot", router._chatbot
+
+        def rotto(s, *a, **k):
+            stato, corpo = chat(s, *a, **k)
+            corpo["risposta"] = re.sub(r" - CIN: \w+", "", corpo.get("risposta") or "")
+            return stato, corpo
     else:
         return lambda: None
     originale = getattr(dove, nome)
@@ -186,7 +210,8 @@ class Host:
         slug = slug or self.nuova()
         codice, _ = self.sito.json("/api/host/pubblica", {
             "slug": slug, "titolo": "Casa a Roma", "citta": "Roma", "paese": paese, "cin": cin,
-            "prezzo_notte_cents": 10000, "capacita": 2, "stato": stato}, self.chi)
+            "prezzo_notte_cents": 10000, "capacita": 2, "stato": stato,
+            "lat_micro": 41890000, "lon_micro": 12492000}, self.chi)    # se no sulla mappa non c'e'
         return codice, slug
 
     def si_vede(self, slug):
@@ -285,6 +310,17 @@ def misura(cartella):
            [r for r in ("/feed.xml", "/rss", "/rss.xml") if not re.search(
                r"<item>(?:(?!</item>).)*/alloggio/%s<(?:(?!</item>).)*<description>[^<]*CIN: %s<"
                % (slug, VERO), _si_legge(sito.testo(r)[1]))], [])
+    home = _si_legge(sito.testo("/")[1])
+    punti = sito.json("/api/mappa?citta=Roma")[1].get("features") or []
+    anello("...e nel fumetto della mappa",
+           ([p["properties"].get("cin") for p in punti if p["properties"]["slug"] == slug],
+            FUMETTO in home), ([VERO], True))
+    # la chat propone le tre piu' nuove: qui sono proprio quelle in regola, una per ogni codice
+    proposte = sito.json("/api/chatbot", {"testo": "trovami un alloggio", "citta": "Roma"})[1]
+    anello("...e nelle case che propone la chat",
+           (sorted(re.findall(r"CIN: (\w+)", proposte.get("risposta") or "")),
+            sorted(str(c.get("cin")) for c in proposte.get("lista") or []), PULSANTE in home),
+           (sorted(IN_REGOLA), sorted(IN_REGOLA), True))
     codici = [host.salva("IT", c, slug)[0] for c in ("", "CIAOCIAO")]
     anello("a un annuncio online il CIN non si toglie e non si storpia",
            (codici, sito.json("/api/catalogo/" + slug)[1].get("cin")), ([422, 422], VERO))

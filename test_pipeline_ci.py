@@ -17444,6 +17444,10 @@ class TestLEsameDelCinNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "cin-in-un-commento": ("l'ospite lo legge nella finestra della home e nella pagina",),
         "cartellino-senza-cin": ("...e nei cartellini della ricerca",),
         "feed-senza-cin": ("...e nel feed che altri siti ripubblicano",),
+        "mappa-senza-cin": ("...e nel fumetto della mappa",),
+        "fumetto-senza-cin": ("...e nel fumetto della mappa",),
+        "chat-senza-cin": ("...e nelle case che propone la chat",),
+        "pulsante-senza-cin": ("...e nelle case che propone la chat",),
         "coda-qualunque": PULSANTI,
     }
 

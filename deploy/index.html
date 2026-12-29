@@ -628,7 +628,7 @@ async function caricaMappaPin(){
       const prezzo = (p.prezzo_cents!=null && typeof money==='function') ? money(p.prezzo_cents,p.valuta||'EUR') : '';
       const tit=esc(p.titolo);
       const m=L.marker([lat,lon]).addTo(LLAYER);
-      m.bindPopup('<b>'+tit+'</b><br>'+prezzo+'<br><a href="#" onclick="apri(\''+esc(p.slug)+'\');return false;">'+mt('vedi')+' →</a>');
+      m.bindPopup('<b>'+tit+'</b><br>'+prezzo+'<br>'+(p.cin?'CIN: '+esc(p.cin)+'<br>':'')+'<a href="#" onclick="apri(\''+esc(p.slug)+'\');return false;">'+mt('vedi')+' →</a>');
       bounds.push([lat,lon]);
     });
     if(bounds.length) LMAP.fitBounds(bounds,{padding:[30,30],maxZoom:14});
@@ -1088,9 +1088,9 @@ document.getElementById('lang').value = LANG;
       if(r&&r.lista&&r.lista.length){ for(const it of r.lista){
         const b=document.createElement('button'); b.type='button'; b.className='bot cbAnnuncio';
         const t1=document.createElement('b'); t1.textContent=it.titolo||it.slug;
-        const t2=document.createElement('span'); t2.textContent=' — '+(it.prezzo||'');
+        const t2=document.createElement('span'); t2.textContent=' — '+(it.prezzo||'')+(it.cin?' · CIN: '+it.cin:'');
         b.appendChild(t1); b.appendChild(t2);
-        b.onclick=()=>{ apri(it.slug); };
+        b.onclick=()=>{ window.apri(it.slug); };   // qui `apri` e' il pulsante 💬 (voce 433)
         msgs.appendChild(b); msgs.scrollTop=msgs.scrollHeight;
       } }
     }catch(err){ riga(typeof t==='function'?t('errore'):String(err.message||err), false); }
