@@ -846,6 +846,8 @@ async function apri(slug){
       mq.innerHTML=`<div class="msg err">${esc(guasto ? fraseErrore(q.errore) : t('non_disp'))}</div>`;
       document.getElementById('btnPrenota').style.display='none'; }
     document.getElementById('modal').dataset.slug=slug;   // lo legge la chat (voce 433)
+    document.getElementById('cbPannello').hidden=true;    // gia' aperta coprirebbe «Prenota» (voce 437)
+    document.getElementById('cbApri').setAttribute('aria-expanded','false');
     document.getElementById('modal').classList.add('open');
   }catch(e){ alert(t('errore')+': '+e.message); }
 }

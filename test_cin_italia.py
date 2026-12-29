@@ -364,6 +364,17 @@ with (new Proxy(noti, {has: (o, k) => k in o || !(k in globalThis),
             "dopo.forEach(f => f()); esito.push('toccata una casa');"
             "apri('casa-it'); dopo.forEach(f => f())", 3))
 
+    def test_la_casa_toccata_si_apre_sopra_una_chat_gia_aperta(self):
+        """Voce 437, seconda strada (trovata dalla seconda chat): la chat si era aperta PRIMA; poi si
+        tocca una casa dell'elenco e la scheda si apriva sotto, con «Prenota» coperto. Il pulsante
+        della chat lo dice anche a chi usa un lettore di schermo."""
+        casa = {"titolo": "Casa", "lingua": {}, "recensioni": []}
+        self.assertEqual([False, "aria-expanded=false", True, "casa-it"], self._nella_pagina(
+            self.APRE, casa, "const chat = document.getElementById('cbPannello'); chat.hidden = false;"
+            "document.getElementById('cbApri').setAttribute = (k, v) => esito.push(k + '=' + v);"
+            "esito.push(chat.hidden); await apri('casa-it');"
+            "esito.push(chat.hidden, caselle.modal.dataset.slug)", 2))
+
     def test_la_finestra_della_home_lo_scrive_davvero(self):
         self._una_in_italia_e_una_fuori()
         for slug, atteso in (("casa-it", "CIN: " + CIN_OK), ("casa-es", "")):

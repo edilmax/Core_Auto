@@ -1012,7 +1012,7 @@
  "a403e7ac58b6": {
   "blocco": 5,
   "comando": "python collaudi/esame_cin.py --scrivi",
-  "commit": "b30f6b3",
+  "commit": "db6338f",
   "condizione": "un CIN inventato non va online: il pannello e il server accettano solo un codice con la forma del CIN, e la validita' si verifica a campione sullo sportello ufficiale dello Stato (Reg. UE 2024/1028 art. 7) con l'esito comunicato a host e autorita' -- l'accesso per la piattaforma chiesto al Ministero quando il software funziona",
   "denominatore": 18,
   "esito": false,
@@ -1031,7 +1031,7 @@
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "la validita' si verifica a campione sullo sportello dello Stato",
-  "quando": "2026-12-29T05:01:20"
+  "quando": "2026-12-29T07:02:17"
  },
  "a5c77ac6c76a": {
   "blocco": 5,
@@ -1543,7 +1543,7 @@
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "b30f6b3",
+  "commit": "db6338f",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
@@ -1566,7 +1566,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-29T05:01:21"
+  "quando": "2026-12-29T07:02:18"
  },
  "ec84faaea398": {
   "blocco": 2,
