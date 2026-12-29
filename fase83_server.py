@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fase61_localizzazione import Localizzatore, LINGUE_SUPPORTATE
 from fase85_pagamenti_stripe import _e_una_pagina   # il numero della pagina: un controllo solo
+from fase187_fuso_orario import giorno_e_ora
 
 logger = logging.getLogger("core_auto.server")
 
@@ -1735,7 +1736,9 @@ def pagina_voucher_html(sistema: Any, token: Any, lingua: Any = None) -> Optiona
         "var t=esc(m.testo||'');t=t.replace(/(\\/uploads\\/[a-z0-9]+\\.[a-z]+(?:\\?t=[A-Za-z0-9_.=-]+)?)/g,"
         "\"<a href='$1' target='_blank'>&#128247; \"+BVL.apri_foto+\"</a>\");"
         "return \"<div style='margin:.2rem 0;text-align:\"+(mio?'right':'left')+\"'><span style='display:inline-block;"
-        "padding:.3rem .6rem;border-radius:.7rem;background:\"+(mio?'#d7e8e0':'#fff')+\"'>\"+t+\"</span></div>\";}).join('')"
+        "padding:.3rem .6rem;border-radius:.7rem;background:\"+(mio?'#d7e8e0':'#fff')+\"'>\"+t+\"</span>"
+        # voce 306: giorno e ora, gli stessi che leggono l'host e chi decide
+        "<div style='font-size:.72rem;color:#5e6f8d'>\"+esc(m.quando||'')+\"</div></div>\";}).join('')"
         "||\"<span style='color:#8a9bb5'>\"+BVL.nessun_msg+\"</span>\";b.scrollTop=b.scrollHeight;}"
         # voce 351 (26/12): un 503 o la rete caduta non sono «nessun messaggio»
         "function carica(){fetch('/api/voucher/messaggi?voucher_token='+encodeURIComponent(tk))"
@@ -3410,7 +3413,41 @@ class RouterHTTP:
         msg = getattr(self._sys, "messaggistica", None)
         if msg is None or not hid:
             return 200, {"conversazioni": []}
-        return 200, {"conversazioni": msg.conversazioni_host(hid)}
+        try:
+            righe = msg.conversazioni_host(hid)
+        except Exception:
+            logger.error("CHAT ILLEGGIBILE | HOST: %s | codice: conversazioni_illeggibili | "
+                         "messaggio: rispondo 503, l'elenco vuoto direbbe che nessuno gli ha "
+                         "scritto", _rif_per_registro(hid), exc_info=True)
+            return 503, {"errore": "storage_non_disponibile", "riprova": True}
+        from fase59_concierge import codice_prenotazione
+        case: Dict[str, Any] = {}
+        elenco = []
+        for r in righe:
+            pren, casa = self._casa_della_chat(r["prenotazione_id"], case)
+            elenco.append(dict(
+                r, codice=codice_prenotazione(r["prenotazione_id"]),
+                quando=giorno_e_ora(r["ultimo_ts"], casa.get("fuso")),
+                alloggio=casa.get("titolo") or "", check_in=pren.get("check_in") or "",
+                check_out=pren.get("check_out") or ""))
+        return 200, {"conversazioni": elenco}
+
+    def _casa_della_chat(self, rif, case):
+        """(prenotazione, casa) di cui si parla in chat, per scrivere accanto a ogni messaggio il
+        giorno e l'ora DELLA CASA (voce 306). `case` tiene quelle gia' lette. Se non si leggono la
+        chat si mostra lo stesso, con l'ora in UTC dichiarata: chi decide sui soldi ha bisogno
+        delle prove."""
+        try:
+            pren = self._sys.pagamenti_pendenti.info(rif) or {}
+            slug = str(pren.get("alloggio_id") or "")
+            if slug not in case:
+                case[slug] = self._sys.catalogo.dettaglio_owner(slug) or {}
+            return pren, case[slug]
+        except Exception:
+            logger.warning("CHAT | RIF: %s | codice: fuso_non_letto | messaggio: la casa della "
+                           "prenotazione non si legge, l'ora dei messaggi e' scritta in UTC",
+                           _rif_per_registro(rif), exc_info=True)
+            return {}, {}
 
     def _voucher_msg_invia(self, body):
         """Il CLIENTE scrive all'host dal voucher (per chiarire, es. una controversia)."""
@@ -3493,7 +3530,9 @@ class RouterHTTP:
                          "rispondo 503, chi legge riprova; non decidere su questa prenotazione "
                          "finche' non si legge", _rif_per_registro(rif), exc_info=True)
             return 503, {"errore": "storage_non_disponibile", "riprova": True}
-        return 200, {"messaggi": self._firma_prove(messaggi, rif)}
+        fuso = self._casa_della_chat(rif, {})[1].get("fuso")
+        return 200, {"messaggi": [dict(m, quando=giorno_e_ora(m.get("ts"), fuso))
+                                  for m in self._firma_prove(messaggi, rif)]}
 
     def _firma_prove(self, messaggi, rif):
         """D2: nei messaggi di QUESTA prenotazione, il link di ogni prova registrata come
