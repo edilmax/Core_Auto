@@ -282,8 +282,10 @@ class ChatbotGuest:
         for i, r in enumerate(risultati[:3], 1):
             titolo = str(r.get("titolo") or "")[:60]
             pre = _importo_chat(r.get("prezzo_notte_cents"), r.get("valuta"))
-            righe.append("%d. %s - %s a notte" % (i, titolo, pre))
-            lista.append({"slug": str(r.get("slug") or ""), "titolo": titolo, "prezzo": pre})
+            cin = str(r.get("cin") or "")       # obbligatorio in ogni annuncio (voce 427)
+            righe.append("%d. %s - %s a notte%s" % (i, titolo, pre, cin and " - CIN: " + cin))
+            lista.append({"slug": str(r.get("slug") or ""), "titolo": titolo, "prezzo": pre,
+                          "cin": cin})
         risposta = (("Ecco cosa ho trovato a %s:\n" % citta) if it else "Here's what I found in %s:\n" % citta) \
             + "\n".join(righe) + ("\nApri quella che ti piace e chiedimi i dettagli."
                                   if it else "\nOpen the one you like and ask me details.")

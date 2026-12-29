@@ -17422,6 +17422,78 @@ class TestLEsameDeiContattiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
 
 
+class TestLEsameDelCinNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_cin.py` (Blocco 5: «un CIN inventato non va online»).
+    L'esame si ESEGUE, sano e con ogni guasto dentro, e ogni guasto deve far nominare il SUO anello.
+    A macchina sana l'unico rosso ammesso e' lo sportello dello Stato, e solo finche' il testo della
+    casella lo chiede: nessuno puo' farlo sparire dall'esame."""
+
+    PULSANTI = ("il pulsante «Pubblica» dell'host non scavalca la regola",
+                "il pulsante «Pubblica» dell'amministratore non scavalca la regola")
+    ANELLI_ROTTI = {
+        "basta-che-ci-sia": ("un CIN inventato non va online",
+                             "a un annuncio online il CIN non si toglie e non si storpia") + PULSANTI,
+        "senza-cin-si-puo": ("una casa in Italia senza CIN non va online",) + PULSANTI,
+        "paese-a-parole": ("il paese scritto in un altro modo non fa saltare il CIN",) + PULSANTI,
+        "pulsanti-liberi": PULSANTI,
+        "importato-online": ("un annuncio importato non va online da solo",),
+        "estero-chiuso": ("una casa all'estero va online senza CIN",),
+        "pannello-a-maniche-larghe": ("il pannello ferma gli stessi codici che ferma il server",),
+        "pagina-senza-cin": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "catalogo-senza-cin": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "cin-in-un-commento": ("l'ospite lo legge nella finestra della home e nella pagina",),
+        "cartellino-senza-cin": ("...e nei cartellini della ricerca",),
+        "feed-senza-cin": ("...e nel feed che altri siti ripubblicano",),
+        "mappa-senza-cin": ("...e nel fumetto della mappa",),
+        "fumetto-senza-cin": ("...e nel fumetto della mappa",),
+        "chat-senza-cin": ("...e nelle case che propone la chat",),
+        "pulsante-senza-cin": ("...e nelle case che propone la chat",),
+        "coda-qualunque": PULSANTI,
+    }
+
+    def _esame(self):
+        return self._carica("esame_cin.py", "_esame_cin_sotto_guardia")
+
+    def test_A_MACCHINA_SANA_MANCA_SOLO_LO_SPORTELLO_E_OGNI_GUASTO_NOMINA_IL_SUO_ANELLO(self):
+        e = self._esame()
+        self.assertEqual(set(e.GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_cin.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        if e.CHIEDE_SPORTELLO in " ".join(e.condizione().split()):
+            self.assertEqual(codice, 1, testo[-3000:])
+            self.assertRegex(testo, r"ROSSO su \d+ anelli: %s\s*$" % re.escape(e.ANELLO_SPORTELLO))
+        else:
+            self.assertEqual(codice, 0, testo[-3000:])
+            self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_NON_SI_SCRIVE_E_UN_GUASTO_NEMMENO(self):
+        from unittest import mock
+        e = self._esame()
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno pubblica")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "pulsanti-liberi"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno pubblica", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
 class TestLEsameDelPannelloSoldiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_pannello_soldi.py`, l'attrezzo della casella «il pannello
     dice sempre la verita' sui suoi soldi (nessun saldo stimato)» (Blocco 7, chat A 2026-09-07).

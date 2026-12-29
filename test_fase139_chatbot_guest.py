@@ -272,11 +272,16 @@ class TestIlDeskDellaHome(unittest.TestCase):
         self.assertEqual("cerca", c.get("intento"))
         self.assertIn("Loft del Desk", str(c.get("risposta")),
                       "il desk non cita l'alloggio vero: %r" % (c,))
+        self.assertIn(" a notte - CIN: IT058091C2X5V0ABCD", str(c.get("risposta")),
+                      "nella risposta il CIN manca o e' attaccato al prezzo: %r" % (c,))
         lista = c.get("lista") or []
         self.assertTrue(any(e.get("slug") == "loft-desk" for e in lista),
                         "la lista cliccabile non contiene l'alloggio vero: %r" % (lista,))
         self.assertTrue(any("95" in str(e.get("prezzo")) for e in lista),
                         "manca il prezzo a notte: %r" % (lista,))
+        self.assertEqual(["IT058091C2X5V0ABCD"],
+                         [e.get("cin") for e in lista if e.get("slug") == "loft-desk"],
+                         "la lista cliccabile non porta il CIN: %r" % (lista,))
 
     def test_il_desk_risponde_all_host_con_i_numeri_veri(self):
         s, c = self.g("POST", "/api/chatbot",

@@ -1098,7 +1098,7 @@ class CatalogoVetrina:
             righe = con.execute(
                 "SELECT a.id, a.slug, a.titolo, a.citta, a.paese, a.prezzo_notte_cents, "
                 "a.capacita, a.camere, a.bagni, a.servizi_mask, a.valuta, a.lat_micro, "
-                "a.lon_micro, "
+                "a.lon_micro, a.cin, "
                 "(SELECT url FROM alloggio_immagini i WHERE i.alloggio_id=a.id "
                 " ORDER BY i.ordine, i.id LIMIT 1) AS thumb "
                 f"FROM alloggi a WHERE {clausola} ORDER BY {ordine} LIMIT ? OFFSET ?",
@@ -1273,6 +1273,7 @@ class CatalogoVetrina:
             "titolo": r["titolo"],
             "citta": r["citta"],
             "paese": r["paese"],
+            "cin": r["cin"] or "",      # la legge lo vuole anche nel cartellino (voce 427)
             "prezzo_notte_cents": int(r["prezzo_notte_cents"]),   # int
             "valuta": r["valuta"],                                # etichetta
             "capacita": int(r["capacita"]),
