@@ -261,7 +261,7 @@ class GestoreRateParity:
 def crea_gestore_rate_parity(percorso: str, *, orologio: Any = None) -> GestoreRateParity:
     if percorso == ":memory:":
         # una connessione sola: ogni `connect(":memory:")` apre un archivio nuovo e vuoto
-        unica = _ConnCondivisa(sqlite3.connect(percorso, check_same_thread=False))
+        unica = _ConnCondivisa(sqlite3.connect(":memory:", check_same_thread=False))
         return GestoreRateParity(lambda: unica, orologio=orologio)  # type: ignore[arg-type,return-value]
 
     def _cf() -> sqlite3.Connection:

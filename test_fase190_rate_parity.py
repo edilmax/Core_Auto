@@ -359,8 +359,9 @@ class TestIlControlloACampione(unittest.TestCase):
                  "valuta": casa["valuta"], "ota_prezzo_cents": casa["nostro_prezzo_cents"], **altro}
         return self.g("POST", "/api/admin/parita", corpo, self.ADMIN)
 
-    def premo_salva(self, casa, prezzo, sito="booking", risposta=None):
-        """(corpo mandato, scritta mostrata): node esegue i pezzi VERI di `admin.html` e `app.js`."""
+    def premo_salva(self, casa, prezzo, sito="booking", risposta=None, assente=False):
+        """(corpo mandato, scritta mostrata): node esegue i pezzi VERI di `admin.html` e `app.js`.
+        Con `assente` il pulsante premuto e' «non c'e'» invece di «salva»."""
         pagina, comune = letto("admin.html"), letto("app.js")
         pezzi = [re.findall(regola, pagina) for regola in (
             r"(?m)^const PZ_SITI = .*$", r"(?ms)^async function salvaPrezzo\(.*?^\}")]
@@ -380,9 +381,9 @@ const fetchTempo = async (u, o) => { corpo = JSON.parse(o.body);
   return {status: RISPOSTA[0], json: async () => RISPOSTA[1]}; };
 %s
 %s
-salvaPrezzo(0, false).then(() => console.log(JSON.stringify([corpo, detto[0], Object.keys(PZ_SITI)])));
+salvaPrezzo(0, %s).then(() => console.log(JSON.stringify([corpo, detto[0], Object.keys(PZ_SITI)])));
 """ % (json.dumps(casa), json.dumps(sito), json.dumps(prezzo), comune,
-       json.dumps(risposta or (0, None)), pezzi[0][0], pezzi[1][0])
+       json.dumps(risposta or (0, None)), pezzi[0][0], pezzi[1][0], json.dumps(assente))
         # non sulla riga di comando: con dentro app.js e' troppo lunga per Windows
         e = subprocess.run([node, "-"], input=prova, capture_output=True,  # nosec B603  # noqa: S603
                            text=True, encoding="utf-8", timeout=60)
@@ -549,6 +550,10 @@ salvaPrezzo(0, false).then(() => console.log(JSON.stringify([corpo, detto[0], Ob
                 corpo, detto = self.premo_salva(casa, scritto)
                 self.assertIsNone(corpo)
                 self.assertIn("cifra_non_chiara", detto)
+                # «non c'e'» non ha un prezzo: una cifra rimasta nella casella non lo deve fermare
+                corpo, _detto = self.premo_salva(casa, scritto, assente=True)
+                self.assertIsNotNone(corpo, "«non c'e'» fermato da una cifra che non serve")
+                self.assertEqual((True, 0), (corpo["assente"], corpo["ota_prezzo_cents"]))
         self.assertIn("const toCents = BV.toCents;", letto("host.html"), "l'host legge in un altro modo")
 
     def test_una_casa_gia_guardata_torna_anche_se_ce_ne_sono_di_mai_viste(self):
