@@ -1,5 +1,9 @@
 # B19 — IL PIANO DELLE RIPARAZIONI · una sola lista, costruita leggendo i nove referti
 
+> **Dal 2026-12-27** dove qui sotto è scritto che «serve» la parola «autorizzato» si legge: valgono
+> le tre porte del divieto B1 e la lista del divieto B4 di `CLAUDE.md`. Le righe restano com'erano,
+> perché raccontano il giorno in cui sono nate.
+
 > **Referto di misura, non una lista di lavori parallela.** ⛔ Questo file **non sostituisce
 > `RIPRENDI_QUI.md`** (REGOLA ZERO 3): è il **raggruppamento** delle voci già scritte nei nove
 > referti, ordinato per chi si fa male per primo. Quando una riga di qui diventa un lavoro,

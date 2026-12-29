@@ -38,7 +38,7 @@ COME MISURA, in quattro anelli — e nessuno e' un'opinione:
    cui uscita e' una persona nel pannello di Stripe (oggi: la controversia, per scelta dichiarata
    in `_admin_controversia_risolvi`) viene misurata e scritta come «uscita manuale dichiarata»:
    e' un fatto, non un verde. Chi vuole spuntare la casella deve o dare a quella strada un
-   pulsante (produzione: serve «autorizzato») o riscrivere la casella (il fondatore).
+   pulsante (produzione: vale il divieto B4) o riscrivere la casella (il fondatore).
 
 ⛔ D18, LE QUATTRO CONDIZIONI DI UNO STRUMENTO CHE MISURA:
    1. misura PRIMA se stesso: `precondizioni()` ferma il giro invece di stampare un numero;

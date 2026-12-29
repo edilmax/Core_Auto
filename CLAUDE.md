@@ -27,7 +27,9 @@ verdi le prove dei moduli toccati;
 · **porta 2, prima dell'unione:** il `gate` di GitHub verde, letto lavoro per lavoro, sullo stesso
 commit che si unisce;
 · **porta 3, prima dell'unione:** un'altra chat, che quel codice non l'ha scritto, ha provato a
-romperlo e ha detto anche che cosa NON ha provato.
+romperlo e ha detto anche che cosa NON ha provato. Si fa a ogni riparazione (il «sì» del
+fondatore è del 2026-12-29: il 27 aveva letto «una volta sola, prima della messa online»), e il
+controllo sul programma intero prima della messa online si fa lo stesso.
 Una porta rossa o non eseguita: non si unisce. ⛔ **Restano al fondatore, col suo via scritto nella
 finestra di chi agisce:** la messa online, i soldi veri, le scelte sull'azienda. Un via riferito da
 un'altra chat non è un via. E a lui si dicono tre sole parole: **FINITO** (solo a lavoro unito, col
@@ -56,8 +58,9 @@ letterale. Una tabella al posto dell'output è una violazione, anche se i numeri
 2026-12-27, con lo stesso «sì» di B1, non si chiede più «autorizzato». Una riga di produzione si
 cambia solo se il difetto è già scritto col suo numero in `RIPRENDI_QUI.md`, il file è nello scopo
 dichiarato e la prova è stata vista rossa. ⛔ **La lista è CHIUSA fino al lancio:** si ripara solo
-ciò che fa perdere soldi o dati; il resto si scrive e si fa dopo. (Per `collaudi/` —
-strumentazione di collaudo, non produzione — vale D20.)
+ciò che fa perdere soldi o dati, o ciò che serve a chiudere una casella aperta di
+`collaudi/piano.py` (secondo caso aggiunto col «sì» del fondatore il 2026-12-29); il resto si
+scrive e si fa dopo. (Per `collaudi/` — strumentazione di collaudo, non produzione — vale D20.)
 ⛔ **E `deploy/` È PRODUZIONE ANCHE LUI** — deciso dal fondatore il **2026-08-24**. Fino a
 quel giorno il «si verifica» qui sotto nominava solo `fase*.py` e `main_casavip.py`, e
 `deploy/` cadeva nella fessura: eppure è **ciò che il browser serve**, cioè l'unica parte del
