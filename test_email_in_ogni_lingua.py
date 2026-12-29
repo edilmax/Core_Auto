@@ -51,6 +51,9 @@ MESSAGGI = {
         "https://bookinvip.com/host", lingua=l),
     "corpo_promemoria_checkin_html": lambda l: E.corpo_promemoria_checkin_html(
         "Villa Roma", "https://bookinvip.com/v/ABC123", lingua=l),
+    "corpo_messaggio_html": lambda l: "".join(E.corpo_messaggio_html(
+        "BVIP-A5D6-60DF", "https://bookinvip.com/host.html", l, dall_ospite=chi)
+        for chi in (True, False)),
 }
 
 
