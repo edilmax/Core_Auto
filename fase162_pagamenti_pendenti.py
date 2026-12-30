@@ -621,11 +621,14 @@ class PagamentiPendenti:
             d["pren"] += 1
         return out
 
-    def notti_concluse(self, host_id: Any, oggi: Any) -> int:
+    def notti_concluse(self, host_id: Any, oggi: Any,
+                       vale: Callable[[str, Dict[str, Any]], bool]) -> int:
         """Voce 317: i giorni di soggiorno VERI di un host (una notte = un giorno), sommati su
         tutte le sue case: soggiorni pagati e finiti entro `oggi`. Fuori i cancellati e i blocchi
-        sulla carta non incassati (la riga e' gia' «pagato», i soldi no). Una data rotta non
-        conta; l'archivio illeggibile SOLLEVA: «zero giorni» sarebbe una bugia."""
+        sulla carta non incassati (la riga e' gia' «pagato», i soldi no), e quelli per cui
+        `vale(riferimento, corpo)` dice di no: se i soldi sono rimasti lo sanno altri archivi.
+        Una data rotta non conta; un corpo o un archivio illeggibile SOLLEVA: «zero giorni»
+        sarebbe una bugia."""
         import datetime as _dt
         if not (isinstance(host_id, str) and host_id):
             return 0
@@ -643,8 +646,11 @@ class PagamentiPendenti:
                 esce = _dt.date.fromisoformat(str(r["check_out"]))
             except (ValueError, TypeError):
                 continue
-            if entra < esce <= oggi and blocco_della_carta(
-                    r["corpo_json"], r["riferimento"])["stato"] in ("nessuno", "incassato"):
+            if not entra < esce <= oggi:
+                continue
+            corpo = _corpo_salvato(r["corpo_json"], "notti_concluse", r["riferimento"])
+            if (blocco_della_carta(corpo, r["riferimento"])["stato"] in ("nessuno", "incassato")
+                    and vale(r["riferimento"], corpo)):
                 notti += (esce - entra).days
         return notti
 

@@ -15109,14 +15109,16 @@ class TestPR315PezzoTreLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
 
     def test_PREMIO_REFERRAL_un_guasto_grida_con_la_causa_e_un_premio_scrive_host_puliti(self):
         cfg = types.SimpleNamespace(referral_soglia_giorni=40, referral_premio_cents=4000)
-        giorni = types.SimpleNamespace(notti_concluse=lambda h, oggi: 40)
+        giorni = types.SimpleNamespace(notti_concluse=lambda h, oggi, vale: 40)
 
         def esplode(h, premio_cents):
             raise self._GuastoVies("archivio referral illeggibile")
 
         def giro(qualifica):
             return fase83_server.premi_invito_una_passata(types.SimpleNamespace(
-                config=cfg, pagamenti_pendenti=giorni, viral=types.SimpleNamespace(
+                config=cfg, pagamenti_pendenti=giorni, garanzia=object(),
+                eventi_stripe=types.SimpleNamespace(pagamenti_contestati=set),
+                viral=types.SimpleNamespace(
                     invitati_senza_premio=lambda: ["h_3\nRIGA FINTA"],
                     qualifica_referee=qualifica)))
         with self.assertLogs("core_auto", level="ERROR") as reg:

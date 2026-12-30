@@ -20089,12 +20089,16 @@ def ospiti_per_la_questura(ospiti: Any, gruppo: bool, check_in: Any,
 def premi_invito_una_passata(sistema: Any, *, ora_ts: Any = None) -> Dict[str, Any]:
     """UNA passata dei premi a chi ha invitato un host (voce 317), con l'orologio iniettabile
     come le altre passate. Il premio scatta quando l'invitato ha fatto i giorni di soggiorno
-    della configurazione, pagati e finiti (`fase162.notti_concluse`). E' un giro a orario perche'
-    l'ultimo giorno si compie quando nessuno sta pagando. Il «una volta sola» e' dell'archivio
-    (`fase76.qualifica_referee`); chi fallisce non ferma gli altri e si ritenta l'ora dopo."""
+    della configurazione, pagati e finiti (`fase162.notti_concluse`), i cui soldi sono rimasti
+    all'host: garanzia chiusa con qualcosa per lui, e banca che non li contesta. E' un giro a
+    orario perche' l'ultimo giorno si compie quando nessuno sta pagando. Il «una volta sola» e'
+    dell'archivio (`fase76.qualifica_referee`); chi fallisce non ferma gli altri e si ritenta
+    l'ora dopo."""
     viral = getattr(sistema, "viral", None)
     pendenti = getattr(sistema, "pagamenti_pendenti", None)
-    if viral is None or pendenti is None:
+    garanzia = getattr(sistema, "garanzia", None)
+    eventi = getattr(sistema, "eventi_stripe", None)
+    if viral is None or pendenti is None or garanzia is None or eventi is None:
         return {"saltata": "senza_archivi"}
     import datetime as _dt
     import time as _t
@@ -20103,15 +20107,25 @@ def premi_invito_una_passata(sistema: Any, *, ora_ts: Any = None) -> Dict[str, A
     oggi = _dt.datetime.fromtimestamp(ora, tz=_dt.timezone.utc).date()
     try:
         invitati = viral.invitati_senza_premio()
+        contestati = eventi.pagamenti_contestati()
     except Exception:
         logger.error("PREMIO REFERRAL | codice: elenco_illeggibile | messaggio: non si legge chi e' "
-                     "arrivato da un invito, nessun premio dato, si riprova fra un'ora",
-                     exc_info=True)
+                     "arrivato da un invito, o quali pagamenti contesta la banca: nessun premio "
+                     "dato, si riprova fra un'ora", exc_info=True)
         return {"saltata": "elenco_illeggibile"}
+
+    def soldi_rimasti(rif: str, corpo: Dict[str, Any]) -> bool:
+        if contestati & {corpo.get(c) for c in ("stripe_pi", "blocco_pi", "penale_pi")}:
+            return False
+        if corpo.get("modo_pagamento") == "in_struttura":
+            return True          # i soldi li ha presi l'host di persona: li' la garanzia non nasce
+        chiusa = garanzia.stato(rif)
+        return chiusa is not None and chiusa["host_riceve_cents"] > 0
+
     premiati = 0
     for host_id in invitati:
         try:
-            giorni = pendenti.notti_concluse(host_id, oggi)
+            giorni = pendenti.notti_concluse(host_id, oggi, soldi_rimasti)
             if giorni < sistema.config.referral_soglia_giorni:
                 continue
             premio = sistema.config.referral_premio_cents

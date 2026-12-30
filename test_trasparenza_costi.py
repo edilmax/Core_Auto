@@ -994,7 +994,8 @@ class TestIRegaliScrittiSonoQuelliDelMotore(unittest.TestCase):
 
     def test_chi_invita_legge_quanto_e_quando_in_ogni_lingua(self):
         attesi = self._numeri_del_motore()
-        for pagina, chiave in (("deploy/host.html", "ref_p"), ("deploy/kit-marketing.html", "after3")):
+        for pagina, chiave in (("deploy/host.html", "ref_p"), ("deploy/kit-marketing.html", "after3"),
+                               ("deploy/partner.html", "host_p")):
             sorgente = _leggi(pagina)
             testi = re.findall(r'\b%s:"([^"]*)"' % chiave, sorgente)
             self.assertEqual(len(testi), 8, pagina)
@@ -1003,6 +1004,21 @@ class TestIRegaliScrittiSonoQuelliDelMotore(unittest.TestCase):
                     self.assertEqual(self._numeri(testo), attesi)
             fisso = re.findall(r'data-i18n="%s">(.*?)</(?:p|li)>' % chiave, sorgente)
             self.assertEqual(fisso, testi[:1], "il testo scritto nella pagina non e' l'italiano")
+
+    def test_chi_invita_legge_che_le_notti_rimborsate_non_contano(self):
+        """Il motore non conta le notti rese per intero all'ospite, da noi o dalla sua banca, e la
+        pagina diceva solo «soggiorni finiti»: chi invita contava le notti e non vedeva il premio."""
+        parole = (("rimborsate per intero", "banca"), ("fully refunded", "bank"),
+                  ("reembolsadas por completo", "banco"), ("entièrement remboursées", "banque"),
+                  ("ganz erstattet", "Bank"), ("reembolsadas por inteiro", "banco"),
+                  ("全額返金", "銀行"), ("全额退款", "银行"))
+        for pagina, chiave in (("deploy/host.html", "ref_p"), ("deploy/kit-marketing.html", "after3"),
+                               ("deploy/partner.html", "host_p")):
+            testi = re.findall(r'\b%s:"([^"]*)"' % chiave, _leggi(pagina))
+            self.assertEqual(len(testi), len(parole), pagina)
+            for testo, attese in zip(testi, parole):
+                with self.subTest(pagina=pagina, testo=testo[:40]):
+                    self.assertEqual([p for p in attese if p not in testo], [])
 
     def test_l_host_invitato_vede_quanto_lo_aspetta_e_da_che_giorno(self):
         """Il server manda il benvenuto non ancora spendibile e il giorno da cui lo e'; la pagina

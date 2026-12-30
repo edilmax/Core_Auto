@@ -434,8 +434,9 @@ class TestAFineFinestraSiIncassa(_Base):
         """Il giro dei premi a soggiorno finito, con la soglia portata alle due notti di qui."""
         import dataclasses
         self.sis.config = dataclasses.replace(self.sis.config, referral_soglia_giorni=2)
-        return fase83_server.premi_invito_una_passata(
-            self.sis, ora_ts=int(time.time()) + 400 * 86400)
+        ora = int(time.time()) + 400 * 86400
+        self.sis.garanzia.auto_rilascia(ora_ts=ora)       # ogni ora, prima dei premi: il server
+        return fase83_server.premi_invito_una_passata(self.sis, ora_ts=ora)
 
     def test_Vb_il_premio_al_referente_solo_a_blocco_incassato(self):
         """Variant-analysis 10/11 (V-b): col blocco la prenotazione e' gia' «pagata» e i soldi non

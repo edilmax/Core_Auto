@@ -453,8 +453,9 @@ class TestSimulazioneTotale(unittest.TestCase):
         import calendar
         import urllib.parse as _u
 
-        def giro(giorno):
-            ora = calendar.timegm(time.strptime(giorno + " 12:00", "%Y-%m-%d %H:%M"))
+        def giro(giorno, alle="12:00"):
+            ora = calendar.timegm(time.strptime(giorno + " " + alle, "%Y-%m-%d %H:%M"))
+            self.sis.garanzia.auto_rilascia(ora_ts=ora)    # ogni ora, prima dei premi: il server
             esito = fase83_server.premi_invito_una_passata(self.sis, ora_ts=ora)
             return esito, self.sis.viral.credito_disponibile(aid)
         aid, atok, _ = self._registra_host(80)
@@ -486,7 +487,9 @@ class TestSimulazioneTotale(unittest.TestCase):
                              "A premiato al pagamento, prima dei soggiorni")
         self.assertEqual(giro("2026-10-20"), ({"premiati": 0}, 0),
                          "trentanove giorni finiti, il quarantesimo e' in corso")
-        self.assertEqual(giro("2026-10-21"), ({"premiati": 1}, 4000))
+        self.assertEqual(giro("2026-10-21"), ({"premiati": 0}, 0),
+                         "l'ospite dell'ultima notte puo' ancora contestare: 24 ore dal check-in")
+        self.assertEqual(giro("2026-10-21", alle="20:00"), ({"premiati": 1}, 4000))
         self.assertEqual(giro("2026-10-22"), ({"premiati": 0}, 4000), "premio dato due volte")
 
     def test_12_no_overbooking(self):

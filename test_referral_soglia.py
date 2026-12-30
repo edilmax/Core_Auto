@@ -8,6 +8,7 @@ di li' quando l'ultimo giorno era compiuto. Il «una volta sola» resta dell'arc
 """
 import calendar
 import datetime
+import json
 import logging
 import os
 import shutil
@@ -22,7 +23,9 @@ from unittest import mock
 import fase83_server
 from fase76_viral_loop import crea_viral_loop
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
+from fase160_escrow_garanzia import crea_escrow_garanzia
 from fase162_pagamenti_pendenti import crea_pagamenti_pendenti
+from fase204_eventi_stripe import crea_archivio_eventi
 from test_gatekeeper import server_a_riposo
 
 
@@ -32,9 +35,11 @@ class _Cfg:
 
 
 class _SysFinto:
-    def __init__(self, viral, pendenti=None):
+    def __init__(self, viral, pendenti=None, garanzia=None, eventi_stripe=None):
         self.viral = viral
         self.pagamenti_pendenti = pendenti
+        self.garanzia = garanzia
+        self.eventi_stripe = eventi_stripe
         self.config = _Cfg()
 
 
@@ -54,22 +59,48 @@ class TestIlPremioArrivaAiGiorniDiSoggiorno(unittest.TestCase):
         self.pendenti = crea_pagamenti_pendenti(os.path.join(self.dir, "p.db"),
                                                 orologio=lambda: self.t["v"])
         self.pendenti.inizializza_schema()
-        self.sis = _SysFinto(self.viral, self.pendenti)
+        self.garanzia = crea_escrow_garanzia(os.path.join(self.dir, "g.db"),
+                                             orologio=lambda: self.t["v"])
+        self.garanzia.inizializza_schema()
+        self.eventi = crea_archivio_eventi(os.path.join(self.dir, "e.db"),
+                                           orologio=lambda: self.t["v"])
+        self.eventi.inizializza_schema()
+        self.sis = _SysFinto(self.viral, self.pendenti, self.garanzia, self.eventi)
         for chi_invita, invitato in (("referente1", "invitato1"), ("referente2", "invitato2")):
             codice = self.viral.genera_codice(chi_invita)
             self.assertTrue(self.viral.registra_referee(codice, invitato).ok)
 
-    def _soggiorno(self, rif, host, dopo, notti):
-        """Un soggiorno pagato che comincia `dopo` giorni dall'inizio e dura `notti`."""
+    def _soggiorno(self, rif, host, dopo, notti, *, arrivo=0, garanzia=True, **corpo):
+        """Un soggiorno pagato che comincia `dopo` giorni dall'inizio e dura `notti`. Come nel
+        server, chi paga online ha la garanzia, che si chiude un giorno dopo l'arrivo (alle 12
+        piu' `arrivo` ore); chi paga in struttura non ce l'ha."""
         entra = self.INIZIO + datetime.timedelta(days=dopo)
         esce = entra + datetime.timedelta(days=notti)
         self.assertTrue(self.pendenti.registra(
             rif, alloggio_id="casa-" + rif, check_in=entra.isoformat(), check_out=esce.isoformat(),
-            idem_key="k" + rif, scadenza_ts=self.t["v"] + 3600, host_id=host))
+            idem_key="k" + rif, scadenza_ts=self.t["v"] + 3600, host_id=host,
+            corpo_json=json.dumps(dict({"stripe_pi": "pi_" + rif}, **corpo))))
         self.assertIsNotNone(self.pendenti.conferma(rif))
+        if garanzia and corpo.get("modo_pagamento") != "in_struttura":
+            self.assertTrue(self.garanzia.apri(
+                rif, 30000, ora_checkin_ts=_mezzogiorno(entra) + arrivo * 3600))
+
+    def _banca(self, rif, *avvisi, dp=None):
+        """Gli avvisi di Stripe su una contestazione del pagamento `rif`: «aperta», o lo stato
+        con cui la banca l'ha chiusa."""
+        dp = dp or "dp_" + rif
+        for n, avviso in enumerate(avvisi):
+            tipo = "charge.dispute." + ("created" if avviso == "aperta" else "closed")
+            corpo = {"type": tipo, "data": {"object": {
+                "id": dp, "payment_intent": "pi_" + rif,
+                "status": "needs_response" if avviso == "aperta" else avviso}}}
+            self.assertTrue(self.eventi.salva("evt_%s_%d_%s" % (dp, n, avviso), tipo=tipo,
+                                              corpo_json=json.dumps(corpo), oggetto_id=dp))
 
     def _giro(self, giorni):
+        """Le due passate a orario del server: prima si chiudono le garanzie scadute, poi i premi."""
         self.t["v"] = _mezzogiorno(self.INIZIO + datetime.timedelta(days=giorni))
+        self.garanzia.auto_rilascia(ora_ts=self.t["v"])
         return fase83_server.premi_invito_una_passata(self.sis, ora_ts=self.t["v"])
 
     def _premi(self):
@@ -98,15 +129,110 @@ class TestIlPremioArrivaAiGiorniDiSoggiorno(unittest.TestCase):
         self.assertTrue(self.pendenti.marca_da_rimborsare("R2"))
         self.assertEqual((self._giro(100), self._premi()), ({"premiati": 0}, (0, 0)))
 
+    def test_i_soldi_resi_o_ancora_contesi_non_fanno_giorni(self):
+        """L'ospite e' stato risarcito, o si sta ancora decidendo: l'host non ha incassato, e su
+        quel soggiorno a noi non resta la commissione con cui paghiamo il premio."""
+        self._soggiorno("R0", "invitato1", 0, 39)
+        self._soggiorno("RESO", "invitato1", 50, 1)
+        self.assertTrue(self.garanzia.contesta("RESO", motivo="sporca")["ok"])
+        self.assertEqual((self._giro(60), self._premi()), ({"premiati": 0}, (0, 0)), "contestato")
+        self.assertTrue(self.garanzia.risolvi("RESO", rimborso_ospite_cents=30000)["ok"])
+        self.assertEqual((self._giro(61), self._premi()), ({"premiati": 0}, (0, 0)), "reso tutto")
+        self._soggiorno("PERSO", "invitato1", 70, 1)
+        self.assertTrue(self.garanzia.contesta("PERSO", motivo="chargeback:dp_PERSO")["ok"])
+        self.assertTrue(self.garanzia.chiudi_contestazione_persa("PERSO", motivo="persa")["ok"])
+        self.assertEqual((self._giro(80), self._premi()), ({"premiati": 0}, (0, 0)), "banca")
+        self._soggiorno("DIVISO", "invitato1", 90, 1)
+        self.assertTrue(self.garanzia.contesta("DIVISO", motivo="rumore")["ok"])
+        self.assertTrue(self.garanzia.risolvi("DIVISO", rimborso_ospite_cents=29999)["ok"])
+        self.assertEqual((self._giro(100), self._premi()), ({"premiati": 1}, (4000, 0)),
+                         "l'host ha incassato la sua parte: il soggiorno c'e' stato")
+
+    def test_si_aspetta_che_la_garanzia_dell_ultimo_soggiorno_sia_chiusa(self):
+        """Una notte sola, arrivo di sera: il giorno dopo e' finita, ma l'ospite puo' ancora
+        segnalare."""
+        self._soggiorno("R0", "invitato1", 0, 39)
+        self._soggiorno("R1", "invitato1", 39, 1, arrivo=8)
+        self.assertEqual((self._giro(40), self._premi()), ({"premiati": 0}, (0, 0)))
+        self.assertEqual((self._giro(41), self._premi()), ({"premiati": 1}, (4000, 0)))
+
+    def test_in_struttura_non_c_e_garanzia_e_i_giorni_contano(self):
+        self._soggiorno("R1", "invitato1", 0, 40, modo_pagamento="in_struttura")
+        self.assertIsNone(self.garanzia.stato("R1"), "premessa")
+        self.assertEqual((self._giro(41), self._premi()), ({"premiati": 1}, (4000, 0)))
+
+    def test_pagato_online_e_garanzia_mai_aperta_non_conta(self):
+        """Non si sa se quei soldi sono dell'host: il guasto lo grida chi apre la garanzia."""
+        self._soggiorno("R1", "invitato1", 0, 40, garanzia=False)
+        self.assertEqual((self._giro(41), self._premi()), ({"premiati": 0}, (0, 0)))
+
+    def test_una_contestazione_della_banca_dopo_la_garanzia_chiusa(self):
+        """La banca puo' togliere i soldi settimane dopo che la garanzia e' chiusa, e in struttura
+        ci toglie l'anticipo, che e' la nostra parte: la garanzia non lo sa, lo dicono gli avvisi
+        di Stripe. Contano di nuovo solo se la banca ci ha dato ragione."""
+        no, si = ({"premiati": 0}, (0, 0)), ({"premiati": 1}, (4000, 0))
+        for avvisi, atteso in ((["aperta"], no), (["aperta", "lost"], no), (["lost"], no),
+                               (["aperta", "won", "lost"], no), (["aperta", "boh"], no),
+                               (["aperta", "won"], si), (["aperta", "warning_closed"], si),
+                               (["won"], si)):
+            for modo in ("online", "in_struttura"):
+                with self.subTest(avvisi=avvisi, modo=modo):
+                    self.setUp()
+                    self._soggiorno("R1", "invitato1", 0, 40, modo_pagamento=modo)
+                    self._giro(39)                  # la garanzia si e' gia' chiusa: tutto all'host
+                    self._banca("R1", *avvisi)
+                    self.assertEqual((self._giro(60), self._premi()), atteso)
+
+    def test_ogni_pagamento_di_quel_soggiorno_e_solo_di_quello(self):
+        """Il pagamento contestato puo' essere quello del blocco sulla carta o la penale; la
+        contestazione di un altro ospite non toglie niente."""
+        self._soggiorno("R1", "invitato1", 0, 40)
+        self._soggiorno("ALTRO", "invitato2", 0, 40)
+        self._banca("ALTRO", "aperta", "lost")
+        self._banca("R1", "aperta", "won")
+        self.assertEqual((self._giro(41), self._premi()), ({"premiati": 1}, (4000, 0)))
+        for campo in ("blocco_pi", "penale_pi"):
+            with self.subTest(campo=campo):
+                self.setUp()
+                self._soggiorno("R1", "invitato1", 0, 40, blocco_incassato_ts=1,
+                                **{"stripe_pi": "pi_vecchio", campo: "pi_R1"})
+                self._banca("R1", "aperta", "won")
+                self._banca("R1", "aperta", dp="dp_seconda")
+                self.assertEqual((self._giro(41), self._premi()), ({"premiati": 0}, (0, 0)))
+
+    def test_gli_avvisi_della_banca_illeggibili_fermano_i_premi_e_si_dice(self):
+        self._soggiorno("R1", "invitato1", 0, 40)
+        self.assertTrue(self.eventi.salva("evt_rotto", tipo="charge.dispute.created",
+                                          corpo_json="{tagliato", oggetto_id="dp_x"))
+        with self.assertLogs("core_auto", level="ERROR") as reg:
+            self.assertEqual(self._giro(41), {"saltata": "elenco_illeggibile"})
+        self.assertIn("PREMIO REFERRAL", " ".join(reg.output))
+        self.assertIsInstance(reg.records[0].exc_info, tuple, "manca la riga che si e' rotta")
+        self.assertEqual(self._premi(), (0, 0))
+
+    def test_una_garanzia_illeggibile_non_da_il_premio_lo_dice_e_si_ritenta(self):
+        self._soggiorno("R1", "invitato1", 0, 40)
+        self._giro(39)
+        vero = self.garanzia.stato
+
+        def rotto(_rif):
+            raise sqlite3.OperationalError("archivio occupato")
+        self.garanzia.stato = rotto
+        with self.assertLogs("core_auto", level="ERROR") as reg:
+            self.assertEqual((self._giro(41), self._premi()), ({"premiati": 0}, (0, 0)))
+        self.assertIn("invitato1", " ".join(reg.output))
+        self.garanzia.stato = vero
+        self.assertEqual((self._giro(42), self._premi()), ({"premiati": 1}, (4000, 0)))
+
     def test_un_invitato_guasto_non_ferma_gli_altri_e_si_ritenta(self):
         self._soggiorno("R1", "invitato1", 0, 40)
         self._soggiorno("R2", "invitato2", 0, 40)
         vero = self.pendenti.notti_concluse
 
-        def rotto_per_il_primo(host_id, oggi):
+        def rotto_per_il_primo(host_id, *resto):
             if host_id == "invitato1":
                 raise sqlite3.OperationalError("archivio occupato")
-            return vero(host_id, oggi)
+            return vero(host_id, *resto)
         self.pendenti.notti_concluse = rotto_per_il_primo
         with self.assertLogs("core_auto", level="ERROR") as reg:
             self.assertEqual(self._giro(41), {"premiati": 1})
@@ -147,11 +273,15 @@ class TestIlPremioArrivaAiGiorniDiSoggiorno(unittest.TestCase):
         with _SenzaErrori(self):
             self.assertEqual(self._giro(41), {"premiati": 0})
 
-    def test_senza_i_due_archivi_il_giro_lo_dice_e_non_esplode(self):
-        self.assertEqual(fase83_server.premi_invito_una_passata(_SysFinto(None, self.pendenti)),
-                         {"saltata": "senza_archivi"})
-        self.assertEqual(fase83_server.premi_invito_una_passata(_SysFinto(self.viral, None)),
-                         {"saltata": "senza_archivi"})
+    def test_senza_uno_degli_archivi_il_giro_lo_dice_e_non_esplode(self):
+        self._soggiorno("R1", "invitato1", 0, 40)
+        self._giro(39)
+        for manca in ("viral", "pagamenti_pendenti", "garanzia", "eventi_stripe"):
+            with self.subTest(manca=manca):
+                self.sis = _SysFinto(self.viral, self.pendenti, self.garanzia, self.eventi)
+                setattr(self.sis, manca, None)
+                self.assertEqual((self._giro(41), self._premi()),
+                                 ({"saltata": "senza_archivi"}, (0, 0)))
 
     def test_nomi_ripuliti_nel_registro(self):
         """Un identificativo con un a capo dentro non deve poter scrivere una riga finta."""

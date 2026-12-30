@@ -72,6 +72,8 @@ GUASTI = {
     "cancellati-contano": "le notti annullate valgono come giorni di soggiorno",
     "soglia-corta": "bastano meno giorni di quelli decisi",
     "soggiorni-da-finire": "contano anche i soggiorni che non sono ancora finiti",
+    "resi-contano": "contano anche i soggiorni i cui soldi sono tornati all'ospite",
+    "banca-ignorata": "contano anche i pagamenti che la banca contesta",
     "premio-doppio": "a ogni giro chi ha invitato riprende il premio",
     "premio-gonfiato": "il premio e' dieci volte quello deciso",
     "benvenuto-subito": "il nuovo host spende il suo credito dal primo giorno",
@@ -89,7 +91,7 @@ NON_GUARDA = (
     "le imposte su quello che ci resta, i rimborsi e le contestazioni della banca",
     "due conti della stessa persona che si invitano e si prenotano le notti da soli: si riconosce "
     "solo lo stesso conto (voce 448)",
-    "un rimborso arrivato dopo il premio: il premio resta",
+    "un rimborso o una contestazione della banca arrivati dopo il premio: il premio resta",
     "i 5 euro della lista d'attesa, che hanno le loro prove (`test_fase158_domanda.py`)",
     "il secondo programma di inviti (`fase109`), che nessuna pagina mostra e che non si spende",
     "le pagine disegnate: i testi si leggono, non si apre un browser",
@@ -114,6 +116,7 @@ def _applica(guasto):
     from fase76_viral_loop import ViralLoopEngine
     from fase83_server import RouterHTTP
     from fase162_pagamenti_pendenti import PagamentiPendenti
+    from fase204_eventi_stripe import ArchivioEventiStripe
     notti = PagamentiPendenti.notti_concluse
 
     def righe(archivio, host_id, stato):
@@ -132,15 +135,21 @@ def _applica(guasto):
         rotto = lambda: dataclasses.replace(vera(), **configurazione[guasto])  # noqa: E731
     elif guasto == "premio-a-prenotazioni":
         dove, nome = PagamentiPendenti, "notti_concluse"
-        rotto = lambda s, h, oggi: GIORNI * (len(righe(s, h, "pagato")) >= 3)  # noqa: E731
+        rotto = lambda s, h, *_a: GIORNI * (len(righe(s, h, "pagato")) >= 3)  # noqa: E731
     elif guasto == "cancellati-contano":
         dove, nome = PagamentiPendenti, "notti_concluse"
         giorno = datetime.date.fromisoformat
-        rotto = lambda s, h, oggi: notti(s, h, oggi) + sum(  # noqa: E731
+        rotto = lambda s, h, oggi, vale: notti(s, h, oggi, vale) + sum(  # noqa: E731
             (giorno(r[1]) - giorno(r[0])).days for r in righe(s, h, "rimborsato"))
     elif guasto == "soggiorni-da-finire":
         dove, nome = PagamentiPendenti, "notti_concluse"
-        rotto = lambda s, h, oggi: notti(s, h, oggi + datetime.timedelta(days=365))  # noqa: E731
+        rotto = lambda s, h, oggi, vale: notti(  # noqa: E731
+            s, h, oggi + datetime.timedelta(days=365), vale)
+    elif guasto == "resi-contano":
+        dove, nome = PagamentiPendenti, "notti_concluse"
+        rotto = lambda s, h, oggi, _vale: notti(s, h, oggi, lambda *_a: True)  # noqa: E731
+    elif guasto == "banca-ignorata":
+        dove, nome, rotto = ArchivioEventiStripe, "pagamenti_contestati", lambda _s: set()
     elif guasto == "premio-doppio":
         dove, nome, vero = ViralLoopEngine, "invitati_senza_premio", \
             ViralLoopEngine.invitati_senza_premio
@@ -201,7 +210,16 @@ class Banco:
         self.sistema = _sistema(cartella)
         self.sito = Sito(self.sistema)
         self.archivio = os.path.join(cartella, "registro_host.db")
-        self.oggi, self.quante = datetime.date.today(), 0
+        self.oggi, self.quante, self.avvisi = datetime.date.today(), 0, 0
+
+    def avviso(self, tipo, oggetto):
+        """Un avviso di Stripe, firmato, alla porta del server."""
+        from fase87_stripe_webhook import firma_di_test
+        self.avvisi += 1
+        corpo = json.dumps({"id": "evt_%d" % self.avvisi, "type": tipo, "data": {"object": oggetto}})
+        stato, _testo = self.sito.testo("/api/payments/webhook", corpo, {
+            "Stripe-Signature": firma_di_test(corpo, SEGRETO_WEBHOOK, int(time.time()))})
+        _pretendi(stato == 200, "il server rifiuta l'avviso %s: %s" % (tipo, stato))
 
     def iscrivi(self, nome, invito=""):
         from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
@@ -256,7 +274,6 @@ class Banco:
 
     def soggiorno(self, slug, tra, notti, in_struttura=True):
         """Prenotato e pagato: (preventivo, prenotazione)."""
-        from fase87_stripe_webhook import firma_di_test
         q = self.preventivo(slug, tra, notti)
         corpo = {"quote_token": q["quote_token"], "email": "ospite@banco.local", "lang": "it"}
         if in_struttura:
@@ -265,10 +282,8 @@ class Banco:
         _pretendi(b.get("riferimento") and b.get("voucher_token"),
                   "l'ospite non prenota: %s %s" % (stato, b))
         rif = b["riferimento"]
-        avviso = json.dumps({"type": "checkout.session.completed", "data": {"object": {
-            "id": "cs_" + rif, "metadata": {"riferimento": rif}}}})
-        self.sito.testo("/api/payments/webhook", avviso, {
-            "Stripe-Signature": firma_di_test(avviso, SEGRETO_WEBHOOK, int(time.time()))})
+        self.avviso("checkout.session.completed", {
+            "id": "cs_" + rif, "payment_intent": "pi_" + rif, "metadata": {"riferimento": rif}})
         _pretendi((self.sistema.pagamenti_pendenti.info(rif) or {}).get("stato") == "pagato",
                   "la prenotazione non risulta pagata")
         return q, b
@@ -280,12 +295,31 @@ class Banco:
         return c
 
     def giro_dei_premi(self, tra):
-        """Il giro del server, a mezzogiorno di `tra` giorni da oggi."""
+        """I giri del server a mezzogiorno di `tra` giorni da oggi: si chiudono le garanzie arrivate
+        a fine finestra, poi si danno i premi."""
         import fase83_server
         giorno = datetime.datetime.combine(self.oggi + datetime.timedelta(days=tra),
                                            datetime.time(12), datetime.timezone.utc)
+        self.sistema.garanzia.auto_rilascia(ora_ts=int(giorno.timestamp()))
         esito = fase83_server.premi_invito_una_passata(self.sistema, ora_ts=giorno.timestamp())
         _pretendi("premiati" in esito, "il giro dei premi non e' partito: %s" % esito)
+
+    def reso_all_ospite(self, b):
+        """Il soggiorno contestato dall'ospite e deciso tutto a suo favore."""
+        garanzia, rif = self.sistema.garanzia, b["riferimento"]
+        importo = (garanzia.stato(rif) or {}).get("importo_host_cents", 0)
+        _pretendi(importo > 0 and garanzia.contesta(rif, motivo="casa diversa").get("ok")
+                  and garanzia.risolvi(rif, rimborso_ospite_cents=importo).get("ok"),
+                  "i soldi del soggiorno non tornano all'ospite")
+
+    def contestato_dalla_banca(self, b):
+        """La banca dell'ospite si riprende i soldi quando la garanzia e' gia' chiusa per l'host."""
+        rif = b["riferimento"]
+        _pretendi((self.sistema.garanzia.stato(rif) or {}).get("stato") == "rilasciato",
+                  "la garanzia del soggiorno non e' chiusa")
+        self.avviso("charge.dispute.created", {
+            "id": "dp_" + rif, "payment_intent": "pi_" + rif, "amount": 1000, "currency": "eur",
+            "reason": "fraudulent", "status": "needs_response"})
 
     def online_da(self, host_id, giorni=None):
         """Il giorno UTC della prima casa online, letto nel file; con `giorni` lo si sposta indietro."""
@@ -405,6 +439,25 @@ def misura(cartella):
     anello("dal quarto mese il nuovo host usa il suo credito sulla commissione",
            (aperto, b.in_piu_all_host(q, pren), b.regali(n)[0]),
            ((BENVENUTO, 0), FASE1, BENVENUTO - FASE1))
+
+    # un altro invitato: meta' dei giorni buoni, e il resto prima reso, poi conteso, poi buono
+    terzo, t = b.iscrivi("terzo", invito=b.pannello(a)["codice"])
+    b.impresa(terzo)
+    altra, prima, preso = b.pubblica(t), b.regali(a)[0], []
+    b.soggiorno(altra, 5, GIORNI // 2, in_struttura=False)
+    b.reso_all_ospite(b.soggiorno(altra, 26, GIORNI // 2, in_struttura=False)[1])
+    b.giro_dei_premi(47)
+    preso.append(b.regali(a)[0] - prima)
+    pren = b.soggiorno(altra, 26, GIORNI // 2, in_struttura=False)[1]
+    b.giro_dei_premi(40)                     # la garanzia si chiude, il soggiorno non e' finito
+    b.contestato_dalla_banca(pren)
+    b.giro_dei_premi(47)
+    preso.append(b.regali(a)[0] - prima)
+    b.soggiorno(altra, 48, GIORNI // 2, in_struttura=False)
+    b.giro_dei_premi(69)
+    preso.append(b.regali(a)[0] - prima)
+    anello("un soggiorno reso all'ospite o conteso dalla banca non fa giorni: il premio aspetta "
+           "quelli rimasti all'host", preso, [0, 0, PREMIO])
 
     # i conti: quello che si e' visto dare, contro quello che i giorni del premio ci lasciano
     da = ripagati_da(premio + BENVENUTO, b.sistema.config)

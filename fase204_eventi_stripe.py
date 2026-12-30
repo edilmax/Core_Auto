@@ -35,9 +35,10 @@ STATO: acceso -- lo crea `fase81_bootstrap_casavip.crea_sistema` e lo usa `fase8
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 
 class _ConnCondivisa:
@@ -263,6 +264,28 @@ class ArchivioEventiStripe:
             return [str(r[0] or "") for r in righe]
         finally:
             con.close()
+
+    def pagamenti_contestati(self) -> Set[str]:
+        """I `payment_intent` che la banca contesta o ci ha gia' tolto (voce 317): lo dicono solo
+        questi avvisi, perche' una contestazione puo' arrivare settimane dopo la garanzia. Sta
+        fuori dall'elenco solo chi ha avuto ragione: chiusa «won» o ritirata («warning_closed»).
+        ⛔ Un avviso illeggibile o l'archivio guasto SOLLEVA: chi chiama non da' premi."""
+        con = self._apri()
+        try:
+            righe = con.execute(
+                "SELECT tipo, corpo_json FROM eventi_stripe WHERE tipo IN "
+                "('charge.dispute.created', 'charge.dispute.closed')").fetchall()
+        finally:
+            con.close()
+        chiusure: Dict[Tuple[Any, Any], Set[Any]] = {}
+        for tipo, corpo in righe:
+            contestazione = json.loads(corpo)["data"]["object"]
+            esiti = chiusure.setdefault(
+                (contestazione["payment_intent"], contestazione["id"]), set())
+            if tipo == "charge.dispute.closed":
+                esiti.add(contestazione.get("status"))
+        return {pi for (pi, _), esiti in chiusure.items()
+                if isinstance(pi, str) and not (esiti and esiti <= {"won", "warning_closed"})}
 
     def corpo(self, evt_id: Any) -> str:
         """Il corpo GREZZO salvato all'ingresso (o "": riga assente). E' un corpo GIA'

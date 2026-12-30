@@ -451,7 +451,9 @@ margine su quella prenotazione (`_sconto_credito`, `fase59_concierge.py`).
 **I regali fra host** sono un'altra cosa (decisi il 24/12/2026):
 - **40 €** di credito a chi invita, quando il nuovo host arriva a **40 giorni di soggiorno** veri: si
   sommano le notti di tutte le sue case, solo soggiorni pagati e finiti, i cancellati non contano
-  (`notti_concluse`, `fase162_pagamenti_pendenti.py`; il giro `premi_invito_una_passata`, `fase83_server.py`);
+  (`notti_concluse`, `fase162_pagamenti_pendenti.py`; il giro `premi_invito_una_passata`, `fase83_server.py`).
+  Non contano nemmeno i soggiorni resi per intero all'ospite e quelli che la banca contesta o si è ripresa
+  (`pagamenti_contestati`, `fase204_eventi_stripe.py`). Un premio già dato non si toglie;
 - **10 €** di credito al nuovo host invitato, che si usano **dal quarto mese**, cioè finiti i primi 90
   giorni dalla prima casa online (`benvenuto_dal`, `fase76_viral_loop.py`); il pannello dice da che giorno.
 - Non sono soldi: scontano solo la commissione di chi li ha, e nessuno li può incassare.

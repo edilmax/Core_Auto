@@ -17703,15 +17703,19 @@ class TestLEsameDeiRegaliNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     MANCA_UN_GIORNO = "tre soggiorni pagati e finiti, ma un giorno in meno del dovuto: niente premio"
     PREMIO = "il premio arriva a chi ha invitato quando l'ultimo giorno e' finito, una volta sola"
     QUARTO_MESE = "dal quarto mese il nuovo host usa il suo credito sulla commissione"
+    SOLDI_RIMASTI = ("un soggiorno reso all'ospite o conteso dalla banca non fa giorni: il premio "
+                     "aspetta quelli rimasti all'host")
     CONTI = ("i giorni del premio ripagano i due regali da 50 euro a notte in su, anche a commissione "
              "zero")
     ANELLI_ROTTI = {
-        "premio-a-prenotazioni": (MANCA_UN_GIORNO, PREMIO),
+        "premio-a-prenotazioni": (MANCA_UN_GIORNO, PREMIO, SOLDI_RIMASTI),
         "cancellati-contano": (MANCA_UN_GIORNO, PREMIO),
         "soglia-corta": (MANCA_UN_GIORNO, PREMIO),
-        "soggiorni-da-finire": (PREMIO,),
-        "premio-doppio": (PREMIO, CONTI),
-        "premio-gonfiato": (PREMIO, CONTI),
+        "soggiorni-da-finire": (PREMIO, SOLDI_RIMASTI),
+        "resi-contano": (SOLDI_RIMASTI,),
+        "banca-ignorata": (SOLDI_RIMASTI,),
+        "premio-doppio": (PREMIO, SOLDI_RIMASTI, CONTI),
+        "premio-gonfiato": (PREMIO, SOLDI_RIMASTI, CONTI),
         "benvenuto-subito": (ISCRIZIONE, PANNELLO, QUARTO_MESE),
         "benvenuto-mai": (PANNELLO, QUARTO_MESE),
         "pannello-muto": (ISCRIZIONE, PANNELLO),

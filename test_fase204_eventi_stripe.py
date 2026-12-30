@@ -3,6 +3,7 @@
 (TLA+ 22/11). Le altre letture dell'archivio hanno le loro prove in `test_webhook_dedup_fatto`
 e `test_webhook_evento_archiviato`; qui c'e' il test che il giudice delle mutazioni accende per
 primo (`collaudi/mutazione_prodotto.py`: «test_» + nome del modulo)."""
+import json
 import sqlite3
 import unittest
 
@@ -100,6 +101,68 @@ class TestLeContestazioniDaGestire(unittest.TestCase):
             raise sqlite3.OperationalError("database is locked")
         with self.assertRaises(sqlite3.OperationalError):
             ArchivioEventiStripe(rotto).contestazioni_da_gestire()
+
+
+class TestIPagamentiContestati(unittest.TestCase):
+    """Voce 317: i soldi che la banca ci ha tolto, o su cui non ha ancora deciso, non sono un
+    incasso: da qui il giro dei premi sa quali pagamenti non contano."""
+
+    def setUp(self):
+        self.a = crea_archivio_eventi(":memory:", orologio=lambda: 100)
+        self.a.inizializza_schema()
+        self.n = 0
+
+    def _avviso(self, dp, pi, stato=None, *, tipo=None):
+        self.n += 1
+        tipo = tipo or "charge.dispute." + ("closed" if stato else "created")
+        corpo = json.dumps({"data": {"object": {"id": dp, "payment_intent": pi,
+                                                "status": stato or "needs_response"}}})
+        self.assertTrue(self.a.salva("evt_%d" % self.n, tipo=tipo, corpo_json=corpo,
+                                     oggetto_id=dp))
+
+    def test_resta_fuori_solo_chi_ha_avuto_ragione(self):
+        self.assertEqual(set(), self.a.pagamenti_contestati())
+        for pi, *chiusure in (("pi_aperta",), ("pi_persa", "lost"), ("pi_strana", "boh"),
+                              ("pi_due_voci", "won", "lost"), ("pi_vinta", "won"),
+                              ("pi_ritirata", "warning_closed"),
+                              ("pi_ritirata_poi_vinta", "warning_closed", "won"),
+                              ("pi_vinta_due_volte", "won", "won")):
+            self._avviso("dp_" + pi, pi)
+            for stato in chiusure:
+                self._avviso("dp_" + pi, pi, stato)
+        self._avviso("dp_solo_persa", "pi_solo_persa", "lost")
+        self._avviso("dp_solo_vinta", "pi_solo_vinta", "won")
+        self.assertEqual({"pi_aperta", "pi_persa", "pi_strana", "pi_due_voci", "pi_solo_persa"},
+                         self.a.pagamenti_contestati())
+
+    def test_due_contestazioni_sullo_stesso_pagamento_si_giudicano_una_per_una(self):
+        self._avviso("dp_1", "pi_1", "won")
+        self._avviso("dp_2", "pi_1")
+        self.assertEqual({"pi_1"}, self.a.pagamenti_contestati())
+        self._avviso("dp_2", "pi_1", "won")
+        self.assertEqual(set(), self.a.pagamenti_contestati())
+
+    def test_gli_altri_avvisi_non_sono_contestazioni(self):
+        self._avviso("cs_1", "pi_1", "complete", tipo="checkout.session.completed")
+        self.assertEqual(set(), self.a.pagamenti_contestati())
+
+    def test_un_avviso_senza_pagamento_non_accusa_nessuno(self):
+        self._avviso("dp_1", None)
+        self.assertEqual(set(), self.a.pagamenti_contestati())
+
+    def test_un_avviso_rotto_o_un_archivio_guasto_SOLLEVA(self):
+        def rotto():
+            raise sqlite3.OperationalError("database is locked")
+        with self.assertRaises(sqlite3.OperationalError):
+            ArchivioEventiStripe(rotto).pagamenti_contestati()
+        for n, corpo in enumerate(("{tagliato", "{}", "")):
+            with self.subTest(corpo=corpo):
+                self.setUp()
+                self._avviso("dp_1", "pi_1", "won")
+                self.assertTrue(self.a.salva("evt_rotto_%d" % n, tipo="charge.dispute.closed",
+                                             corpo_json=corpo, oggetto_id="dp_2"))
+                with self.assertRaises((ValueError, KeyError)):
+                    self.a.pagamenti_contestati()
 
 
 if __name__ == "__main__":

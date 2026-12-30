@@ -189,8 +189,9 @@ class TestSimulazione20Host(unittest.TestCase):
 
     def _giro_premi(self):
         """Il giro dei premi del server, a soggiorni finiti."""
-        return fase83_server.premi_invito_una_passata(
-            self.sis, ora_ts=int(time.time()) + 400 * 86400)
+        ora = int(time.time()) + 400 * 86400
+        self.sis.garanzia.auto_rilascia(ora_ts=ora)       # ogni ora, prima dei premi: il server
+        return fase83_server.premi_invito_una_passata(self.sis, ora_ts=ora)
 
     def _prenota_paga(self, slug, email, *, doppio_webhook=False):
         ci, co = self._date()
