@@ -47,8 +47,9 @@ _stripe.ProviderStripe._fetch_reale = staticmethod(
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
-from fase98_policy_commissione import (BPS_DIRETTO, LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
-                                       LANCIO_GIORNI_GRATIS)
+from fase98_policy_commissione import (BPS_DIRETTO, LANCIO_BPS_AVVIO, LANCIO_BPS_FASE1,
+                                       LANCIO_BPS_REGIME, LANCIO_GIORNI_GRATIS,
+                                       LANCIO_POSTI_ZERO)
 from fase163_accettazioni import (CONTRATTO_HOST_VERSIONE, DOCUMENTO_HOST, DOCUMENTO_PRIVACY,
                                   PRIVACY_VERSIONE, doc_sha256, privacy_sha256)
 
@@ -315,6 +316,8 @@ def b1():
               "commissione regime": "%d%%" % (LANCIO_BPS_REGIME // 100),
               "fase intermedia": "%d%%" % (LANCIO_BPS_FASE1 // 100),
               "canale diretto": "%d%%" % (BPS_DIRETTO // 100),
+              "tariffa d'avvio senza posto": "%d%%" % (LANCIO_BPS_AVVIO // 100),
+              "posti a zero": str(LANCIO_POSTI_ZERO),
               "giorni gratis": str(LANCIO_GIORNI_GRATIS)}
     # dove OGNI cifra deve comparire (le pagine legali/tariffarie e il README)
     obbligatori = ["README.md", "deploy/host.html", "contratto (IT)", "contratto (EN)"]
@@ -339,27 +342,39 @@ def c1():
     d, sis, r = costruisci()
     try:
         oggi = datetime.date.today()
-        for giorni, bps in ((0, 0), (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1), (400, LANCIO_BPS_REGIME)):
+        # La regione aperta e' la Lombardia: il CIN che comincia per 012 prende un posto a zero,
+        # quello che comincia per 058 (Lazio) no, e nei primi giorni paga la tariffa d'avvio.
+        if not sis.registro_host.apri_regione("Lombardia"):
+            viol("C1-regione-non-aperta")
+        col_posto, senza_posto = "IT012034B4ABC1DEFG", "IT058091B4ABC1DEFG"
+        for chi, cin, giorni, bps in (
+                ("zero", col_posto, 0, 0), ("avvio", senza_posto, 0, LANCIO_BPS_AVVIO),
+                ("fase1", col_posto, LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1),
+                ("regime", senza_posto, 400, LANCIO_BPS_REGIME)):
             s, o = G(r, "POST", "/api/host/registrazione",
-                     {"email": "c%d@t.local" % giorni, "password": "password1",
+                     {"email": "c%s@t.local" % chi, "password": "password1",
                       "accetta_termini": True, "accetta_clausole": True,
                       "accetta_privacy": True}, HDR)
             if s != 201:
                 viol("C1-registrazione", det="s=%s" % s)
                 continue
             hid, tk = o["host_id"], {"X-Host-Token": o["token"]}
+            slug = "casa%s" % chi
+            G(r, "POST", "/api/host/pubblica",
+              {"slug": slug, "titolo": "Casa", "citta": "Roma",
+               "paese": "IT", "cin": cin,
+               "prezzo_notte_cents": 20000, "capacita": 4}, tk)
+            # la rampa conta dalla prima casa online: si porta indietro quella data, non quella
+            # della registrazione, e se la riga non c'e' il collaudo lo dice
             con = sqlite3.connect(d + "/r.db")
             try:
-                con.execute("UPDATE host SET creato_ts=? WHERE host_id=?",
-                            (int(time.time()) - giorni * 86400 - 60, hid))
+                segnate = con.execute("UPDATE lancio_host SET inizio_ts=? WHERE host_id=?",
+                                      (int(time.time()) - giorni * 86400 - 60, hid)).rowcount
                 con.commit()
             finally:
                 con.close()
-            slug = "casa%d" % giorni
-            G(r, "POST", "/api/host/pubblica",
-              {"slug": slug, "titolo": "Casa", "citta": "Roma",
-               "paese": "IT", "cin": "IT012034B4ABC1DEFG",
-               "prezzo_notte_cents": 20000, "capacita": 4}, tk)
+            if segnate != 1:
+                viol("C1-prima-casa-non-segnata", det="%s: %d righe" % (chi, segnate))
             G(r, "POST", "/api/host/disponibilita_range",
               {"alloggio_id": slug, "da": oggi.isoformat(),
                "a": (oggi + datetime.timedelta(days=15)).isoformat(),

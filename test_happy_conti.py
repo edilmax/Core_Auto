@@ -20,10 +20,11 @@ Le cinque cose che questo file fissa:
   B-bis) PREZZI PER NOTTE DIVERSI (weekend/alta stagione): il conto SOMMA le notti del
      calendario una per una — non moltiplica il prezzo base — e lo sconto lungo e la
      commissione poggiano su quella somma vera.
-  C) RAMPA COMMISSIONI — host nuovo 0% -> 8% (>=90gg) -> 10% (>=365gg); link diretto 5%
-     sempre; tariffa tecnica SEMPRE presente anche a commissione 0; e soprattutto
-     l'OSPITE PAGA LO STESSO IMPORTO in tutti e tre gli scaglioni (0% a suo carico: la
-     commissione la sente solo l'host sul suo netto).
+  C) RAMPA COMMISSIONI — dalla prima casa online: zero per chi ha il posto nella regione
+     aperta, tariffa d'avvio per gli altri, poi i due scaglioni uguali per tutti; link diretto
+     sempre lo stesso; tariffa tecnica SEMPRE presente anche a commissione 0; e soprattutto
+     l'OSPITE PAGA LO STESSO IMPORTO in tutti gli scaglioni (la commissione la sente solo
+     l'host sul suo netto).
   D) CONTRATTO JSON — chiavi obbligatorie, tipi, denaro in centesimi INTERI (mai float, mai
      bool, mai negativo) per catalogo, catalogo/<slug>, concierge/quote, concierge/book,
      host/prenotazioni, host/payout; piu' i campi che NON devono comparire (il dettaglio
@@ -66,8 +67,9 @@ import unittest
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
-from fase98_policy_commissione import (BPS_DIRETTO, LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
-                                       LANCIO_GIORNI_FASE1, LANCIO_GIORNI_GRATIS)
+from fase98_policy_commissione import (BPS_DIRETTO, LANCIO_BPS_AVVIO, LANCIO_BPS_FASE1,
+                                       LANCIO_BPS_REGIME, LANCIO_GIORNI_FASE1,
+                                       LANCIO_GIORNI_GRATIS)
 from fase99_multicurrency import esponente
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
 
@@ -171,6 +173,7 @@ class _Base(unittest.TestCase):
             stripe_success_url="https://x/ok", stripe_cancel_url="https://x/ko"))
         self.r = crea_router(self.sis, host_key="hk", admin_key="ak",
                              base_url="https://bookinvip.com")
+        self.assertTrue(self.sis.registro_host.apri_regione("Lazio"))   # il CIN di `pubblica`
         s, c = self.g("POST", "/api/host/registrazione",
                       {"email": "host@happy.local", "password": "password1",
                        "accetta_termini": True, "accetta_clausole": True,
@@ -239,12 +242,15 @@ class _Base(unittest.TestCase):
         self.assertEqual(s, atteso, q)
         return q
 
-    def invecchia(self, giorni):
-        """Sposta indietro la data di registrazione dell'host: fa scattare la rampa."""
+    def invecchia(self, giorni, posto=1):
+        """Iscrizione e prima casa online di `giorni` fa, col posto a zero o senza (0): fa
+        scattare la rampa. Vale anche se la casa la si pubblica dopo."""
+        quando = int(time.time()) - int(giorni) * 86400 - 60
         con = sqlite3.connect(self.db_reg)
         try:
-            con.execute("UPDATE host SET creato_ts=? WHERE host_id=?",
-                        (int(time.time()) - int(giorni) * 86400 - 60, self.host_id))
+            con.execute("UPDATE host SET creato_ts=? WHERE host_id=?", (quando, self.host_id))
+            con.execute("INSERT OR REPLACE INTO lancio_host (host_id, regione, posto, inizio_ts) "
+                        "VALUES (?,'Lazio',?,?)", (self.host_id, posto, quando))
             con.commit()
         finally:
             con.close()
@@ -534,25 +540,30 @@ class TestRampaEOspiteZero(_Base):
                                   tassa_max_notti=3)
 
     def test_tre_scaglioni_esatti_ai_bordi(self):
-        """0% fino a 89 giorni, 8% da 90 a 364, 10% da 365 in poi: al giorno preciso."""
-        for giorni, bps in ((0, 0), (1, 0), (LANCIO_GIORNI_GRATIS - 1, 0),
-                            (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1),
-                            (LANCIO_GIORNI_FASE1 - 1, LANCIO_BPS_FASE1),
-                            (LANCIO_GIORNI_FASE1, LANCIO_BPS_REGIME),
-                            (LANCIO_GIORNI_FASE1 + 500, LANCIO_BPS_REGIME)):
-            self.invecchia(giorni)
-            q = self.quota(self.slug, notti=3, ospiti=2)
-            netto = 20000 * 3
-            self.assertEqual(q["commissione_cents"], netto * bps // 10000,
-                             "anzianita' %d giorni: scaglione sbagliato (%r)" % (giorni, q))
-            self.identita_conto(q, "rampa %d giorni" % giorni)
+        """Al giorno preciso, con il posto a zero e senza: cambia solo il primo scaglione."""
+        # appena pubblicata, senza toccare niente: il posto c'e' davvero
+        self.assertEqual(0, self.quota(self.slug, notti=3, ospiti=2)["commissione_cents"])
+        for posto, primo in ((1, 0), (0, LANCIO_BPS_AVVIO)):
+            for giorni, bps in ((0, primo), (1, primo), (LANCIO_GIORNI_GRATIS - 1, primo),
+                                (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1),
+                                (LANCIO_GIORNI_FASE1 - 1, LANCIO_BPS_FASE1),
+                                (LANCIO_GIORNI_FASE1, LANCIO_BPS_REGIME),
+                                (LANCIO_GIORNI_FASE1 + 500, LANCIO_BPS_REGIME)):
+                self.invecchia(giorni, posto)
+                q = self.quota(self.slug, notti=3, ospiti=2)
+                netto = 20000 * 3
+                self.assertEqual(q["commissione_cents"], netto * bps // 10000,
+                                 "posto %d, %d giorni: scaglione sbagliato (%r)"
+                                 % (posto, giorni, q))
+                self.identita_conto(q, "rampa posto %d, %d giorni" % (posto, giorni))
 
     def test_ospite_paga_lo_stesso_in_tutti_gli_scaglioni(self):
         """0% a carico dell'OSPITE: cambiando scaglione cambia solo il netto dell'HOST.
         Il totale che l'ospite paga NON si muove di un centesimo."""
         totali, netti = [], []
-        for giorni in (0, LANCIO_GIORNI_GRATIS, LANCIO_GIORNI_FASE1):
-            self.invecchia(giorni)
+        for giorni, posto in ((0, 1), (0, 0), (LANCIO_GIORNI_GRATIS, 1),
+                              (LANCIO_GIORNI_FASE1, 1)):
+            self.invecchia(giorni, posto)
             q = self.quota(self.slug, notti=4, ospiti=3)
             totali.append(q["totale_cents"])
             netti.append(q["netto_host_cents"])

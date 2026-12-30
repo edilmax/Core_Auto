@@ -2904,6 +2904,8 @@ class RouterHTTP:
             return self._contratto_host(query)
         if metodo == "GET" and path == "/api/trasparenza":
             return self._trasparenza(query, headers)
+        if metodo == "GET" and path == "/api/lancio":
+            return self._lancio_pubblico()
         # IL CONCIERGE (fase139, La Suite 2026-09-19): il desk dell'albergo anche online.
         # Pubblico MA EDUCATO: buttafuori per IP (stesso fase179 delle altre porte) e
         # testo cappato: un concierge non si lascia intasare la reception.
@@ -3167,6 +3169,10 @@ class RouterHTTP:
             return self._bunker_blocco_globale_stato(headers)
         if metodo == "POST" and path == "/api/bunker/blocco_globale":
             return self._bunker_blocco_globale_imposta(body, headers)
+        if metodo == "GET" and path == "/api/bunker/regione_lancio":
+            return self._bunker_regione_lancio(headers)
+        if metodo == "POST" and path == "/api/bunker/regione_lancio":
+            return self._bunker_regione_lancio_imposta(body, headers)
         if metodo == "GET" and path == "/api/bunker/checkin_online":
             return self._bunker_checkin_online(headers)
         if metodo == "POST" and path == "/api/bunker/checkin_online":
@@ -4561,8 +4567,23 @@ class RouterHTTP:
         if manca is not None:
             return 422, {"stato": "rifiutato", "errore": manca}
         if ok and stato == "pubblicato":
+            self._prima_casa_online(slug)
             self._avvisa_domanda_ospiti("", slug)
         return (200 if ok else 422), {"stato": stato if ok else "rifiutato"}
+
+    def _prima_casa_online(self, slug):
+        """Una casa e' andata online: se e' la prima del suo host, da adesso corrono i giorni
+        della rampa di lancio e si assegna il posto a zero (`fase88.prima_casa_online`).
+        ISOLATA: un guasto non toglie la casa da internet; ci riprova il primo preventivo."""
+        try:
+            reg = getattr(self._sys, "registro_host", None)
+            casa = self._sys.catalogo.dettaglio(slug)          # None se non e' pubblicata
+            host_id = self._sys.catalogo.host_di_alloggio(slug)
+            if reg is not None and casa and host_id:
+                reg.prima_casa_online(host_id, casa.get("cin"))
+        except Exception:
+            logger.error("PRIMA CASA ONLINE non registrata per l'annuncio %s: la rampa di lancio "
+                         "del suo host non e' partita", _rif_per_registro(slug), exc_info=True)
 
     # ── BUNKER (super-admin, fase180): 2FA + sessione blindata ──────────────
     def _bunker_login(self, body, headers):
@@ -5161,7 +5182,9 @@ class RouterHTTP:
 
         def riga_host(h):
             """Fotografia completa di UN host: tariffa + prove. Mai dati inventati."""
-            st = stato_scaglione(h.get("giorni"), promo_attiva=promo, bps_regime_config=base)
+            st = stato_scaglione(h.get("giorni"), promo_attiva=promo, bps_regime_config=base,
+                                 posto_zero=bool(h.get("posto")))
+            online = h.get("inizio_ts") is not None    # senza una casa online niente scadenze
             prove = acc.elenco(h["host_id"]) if acc is not None else []
             contratto = next((p for p in prove if p.get("documento") == "contratto_host"), {})
             privacy = next((p for p in prove if p.get("documento") == "privacy_gdpr"), {})
@@ -5179,11 +5202,14 @@ class RouterHTTP:
                 "host_id": h["host_id"], "email": h["email"],
                 "ragione_sociale": h["ragione_sociale"], "stato_account": h["stato"],
                 "registrato_utc": _utc(h.get("creato_ts")),
+                "prima_casa_online_utc": _utc(h.get("inizio_ts")),
+                "regione_lancio": h.get("regione", ""),
+                "posto_zero": h.get("posto") or "",
                 "giorni_anzianita": h.get("giorni"),
                 "scaglione": st["scaglione"],
                 "commissione_marketplace_pct": "%.2f" % (st["bps"] / 100.0),
                 "commissione_diretto_pct": "%.2f" % (st["bps_diretto"] / 100.0),
-                "giorni_al_prossimo_scatto": st["giorni_al_prossimo"],
+                "giorni_al_prossimo_scatto": st["giorni_al_prossimo"] if online else None,
                 "prossima_commissione_pct": ("" if st["prossimo_bps"] is None
                                              else "%.2f" % (st["prossimo_bps"] / 100.0)),
                 "contratto_versione": contratto.get("versione", ""),
@@ -5474,11 +5500,12 @@ class RouterHTTP:
     # tariffa sta ogni host (e quando scatta la prossima), le prove di consenso complete
     # (IP/ora/firma), e quanto ci costa davvero la tariffa tecnica Stripe sui rimborsi.
     def _bunker_scaglioni(self, query, headers):
-        """SCAGLIONI & PROMO: per ogni host data di registrazione, anzianita', scaglione
-        ATTIVO (0/8/10% marketplace + 5% diretto), giorni al prossimo scatto e DATA esatta
-        del cambio. Il numero NON viene ricalcolato qui: arriva da `fase98.stato_scaglione`,
-        la stessa funzione che il motore usa per ADDEBITARE -> impossibile divergere.
-        Filtri: `q` (host_id/email/ragione sociale) e `scaglione` (promo|fase1|regime)."""
+        """SCAGLIONI & PROMO: per ogni host data di registrazione, prima casa online, regione e
+        posto a zero, scaglione ATTIVO (marketplace e diretto), giorni al prossimo scatto e
+        DATA esatta del cambio. Il numero NON viene ricalcolato qui: arriva da
+        `fase98.stato_scaglione`, la stessa funzione che il motore usa per ADDEBITARE ->
+        impossibile divergere. Filtri: `q` (host_id/email/ragione sociale) e `scaglione`
+        (promo|avvio|fase1|regime)."""
         if not self._bunker_auth(headers, azione="scaglioni_host"):
             return 403, {"errore": "bunker_richiesto"}
         reg = getattr(self._sys, "registro_host", None)
@@ -5495,21 +5522,26 @@ class RouterHTTP:
             q = str(query.get("q") or "").strip().lower()
             filtro = str(query.get("scaglione") or "").strip().lower()
             acc = getattr(self._sys, "accettazioni", None)
-            righe, conta = [], {"promo": 0, "fase1": 0, "regime": 0, "ignoti": 0}
+            righe, conta = [], {"promo": 0, "avvio": 0, "fase1": 0, "regime": 0, "ignoti": 0}
             da_riaccettare = 0
             for h in reg.anzianita_host(limit=5000):
                 st = stato_scaglione(h.get("giorni"), promo_attiva=promo,
+                                     posto_zero=bool(h.get("posto")),
                                      bps_regime_config=base)
                 conta[st["scaglione"]] = conta.get(st["scaglione"], 0) + 1
                 if not st["anzianita_nota"]:
                     conta["ignoti"] += 1
-                data_reg, data_prossimo = "", ""
+                data_reg, data_online, data_prossimo = "", "", ""
                 if isinstance(h.get("creato_ts"), int):
-                    d0 = _dt.datetime.utcfromtimestamp(h["creato_ts"]).date()
-                    data_reg = d0.isoformat()
-                    if st["giorni_al_prossimo"] is not None:
+                    data_reg = _dt.datetime.utcfromtimestamp(h["creato_ts"]).date().isoformat()
+                al_prossimo = None            # senza una casa online i giorni non corrono
+                if isinstance(h.get("inizio_ts"), int):
+                    data_online = _dt.datetime.utcfromtimestamp(
+                        h["inizio_ts"]).date().isoformat()
+                    al_prossimo = st["giorni_al_prossimo"]
+                    if al_prossimo is not None:
                         data_prossimo = (_dt.date.today() + _dt.timedelta(
-                            days=int(st["giorni_al_prossimo"]))).isoformat()
+                            days=int(al_prossimo))).isoformat()
                 # CONSENSI (2026-07-21): chi non e' ancora in regola con la versione CORRENTE
                 # del contratto. La ri-accettazione si ATTIVA cambiando la versione del testo
                 # (fase163) — qui si VEDE chi e' rimasto indietro, prima invisibile a tutti.
@@ -5524,11 +5556,13 @@ class RouterHTTP:
                     da_riaccettare += 1
                 voce = {"host_id": h["host_id"], "email": h["email"],
                         "ragione_sociale": h["ragione_sociale"], "stato": h["stato"],
-                        "registrato_il": data_reg, "giorni": h.get("giorni"),
+                        "registrato_il": data_reg, "prima_casa_online_il": data_online,
+                        "regione": h.get("regione", ""), "posto": h.get("posto", 0),
+                        "giorni": h.get("giorni"),
                         "scaglione": st["scaglione"], "bps": st["bps"],
                         "percentuale": st["bps"] / 100.0,
                         "bps_diretto": st["bps_diretto"],
-                        "giorni_al_prossimo": st["giorni_al_prossimo"],
+                        "giorni_al_prossimo": al_prossimo,
                         "prossimo_bps": st["prossimo_bps"],
                         "prossimo_scatto_il": data_prossimo,
                         "deve_riaccettare": riacc,
@@ -5810,6 +5844,57 @@ class RouterHTTP:
                      "aliquota_bps": RITENUTA_LOCAZIONI_BREVI_BPS, "notti_max": RITENUTA_NOTTI_MAX,
                      "anno": anno, "mesi": tot["mesi"], "host": host,
                      "money_unit": "cents_integer"}
+
+    def _regione_lancio(self):
+        """Regione aperta, posti, presi e liberi (`fase88.regione_aperta`); None = non si legge."""
+        reg = getattr(self._sys, "registro_host", None)
+        stato = reg.regione_aperta() if reg is not None else None
+        if stato is not None:
+            stato["liberi"] = stato["posti"] - stato["presi"] if stato["regione"] else 0
+        return stato
+
+    def _lancio_pubblico(self):
+        """Per le pagine che promettono lo zero ai primi host: QUALE regione e' aperta e quanti
+        posti restano davvero. Pubblico, solo conteggi. Promozione spenta = nessuna regione."""
+        cfg = getattr(self._sys, "config", None)
+        if not getattr(cfg, "promo_lancio_attiva", False):
+            return 200, {"regione": "", "posti": 0, "liberi": 0}
+        stato = self._regione_lancio()
+        if stato is None:
+            return 503, {"errore": "service_unavailable"}
+        return 200, {c: stato[c] for c in ("regione", "posti", "liberi")}
+
+    def _bunker_regione_lancio(self, headers):
+        """In quale regione i primi host hanno lo zero, e quanti posti restano (super-admin)."""
+        if not self._bunker_auth(headers, azione="regione_lancio"):
+            return 403, {"errore": "bunker_richiesto"}
+        stato = self._regione_lancio()
+        if stato is None:
+            return 503, {"errore": "registro_non_leggibile"}
+        from fase98_policy_commissione import REGIONI
+        return 200, {**stato, "regioni": sorted(REGIONI)}
+
+    def _bunker_regione_lancio_imposta(self, body, headers):
+        """Apre una regione (solo super-admin). Body {regione}. Quella di prima si chiude: chi ha
+        gia' il posto lo tiene, chi pubblica da adesso lo trova solo nella regione nuova."""
+        if not self._bunker_auth(headers, azione="regione_lancio"):
+            return 403, {"errore": "bunker_richiesto"}
+        dati = self._json(body)
+        regione = dati.get("regione") if isinstance(dati, dict) else None
+        if not isinstance(regione, str):
+            return 400, {"errore": "json_non_valido"}
+        from fase98_policy_commissione import REGIONI
+        if regione not in REGIONI:
+            logger.warning("BUNKER: comando RIFIUTATO azione=regione_lancio motivo=%s",
+                           _testo_per_registro(regione))
+            return 422, {"errore": "regione_non_valida"}
+        reg = getattr(self._sys, "registro_host", None)
+        if reg is None:
+            return 503, {"errore": "registro_non_attivo"}
+        ok = reg.apri_regione(regione)
+        logger.warning("REGIONE DI LANCIO: %s | ESITO: %s | IP: %s", _testo_per_registro(regione),
+                       "aperta" if ok else "NON scritta", self._client_ip(headers))
+        return (200 if ok else 500), {**(self._regione_lancio() or {}), "impostato": ok}
 
     def _bunker_checkin_online(self, headers):
         """Lo stato dell'interruttore del check-in online (solo super-admin)."""
@@ -12847,7 +12932,8 @@ class RouterHTTP:
     def _commissione_bps_display(self, headers):
         """bps della NOSTRA commissione MARKETPLACE da mostrare in trasparenza — coerente con la
         commissione REALE addebitata da `_comm_alloggio` (fase81): con promo di lancio attiva vale
-        la RAMPA per anzianità dell'host loggato (0→8→10%), altrimenti la config. Generico (nessun
+        la RAMPA dell'host loggato (giorni dalla prima casa online e posto a zero, da
+        `fase88.lancio_di` come nel motore), altrimenti la config. Generico (nessun
         host loggato) in promo → la tariffa a regime della rampa. Fail-safe: default config."""
         cfg = getattr(self._sys, "config", None)
         base = getattr(cfg, "commissione_bps", 1000)
@@ -12862,8 +12948,9 @@ class RouterHTTP:
                 from fase98_policy_commissione import stato_scaglione
                 reg = getattr(self._sys, "registro_host", None)
                 hid = self._host_id_da_token(headers) if headers else None
-                giorni = reg.giorni_da_registrazione(hid) if (hid and reg is not None) else None
-                return stato_scaglione(giorni, promo_attiva=True,
+                lancio = reg.lancio_di(hid) if (hid and reg is not None) else {}
+                return stato_scaglione(lancio.get("giorni"), promo_attiva=True,
+                                       posto_zero=bool(lancio.get("posto")),
                                        bps_regime_config=base)["bps"]
         except Exception:
             pass
@@ -16280,12 +16367,13 @@ class RouterHTTP:
                     calendario = None
         # ANTI-RICICLO DELLA PROMOZIONE (buco MISURATO e chiuso il 2026-08-09). Il CIN lo
         # rilascia lo Stato: non si cambia con un'email nuova. Alla registrazione non
-        # esiste ancora — li' si possono confrontare solo email e telefono (fase88:334) —
+        # esiste ancora — li' si puo' confrontare solo l'email (`registra` in fase88) —
         # quindi il confronto con le impronte si rifa' QUI, la prima volta che quel codice
         # entra nel sistema. Senza questa riga bastava cancellarsi e tornare con contatti
-        # nuovi sulla STESSA casa per riprendersi 90 giorni a commissione zero.
-        # ISOLATO (un guasto non deve impedire di pubblicare) ma ERROR, non warning:
-        # se tace, la piattaforma regala la commissione e non lo sa nessuno.
+        # nuovi sulla STESSA casa per far ripartire la promozione. (Dalla voce 322 i giorni e
+        # il posto li decide `_prima_casa_online`, piu' sotto, dalle stesse impronte; qui
+        # resta la data di prima iscrizione che si mostra.)
+        # ISOLATO (un guasto non deve impedire di pubblicare) ma ERROR, non warning.
         try:
             _reg_ar = getattr(self._sys, "registro_host", None)
             _prop = hid or self._sys.catalogo.host_di_alloggio(scheda.slug)
@@ -16295,8 +16383,9 @@ class RouterHTTP:
                                 "anzianita' riportata alla PRIMA iscrizione", _prop, scheda.slug)
         except Exception:
             logger.error("ANTI-RICICLO: rilettura impronte FALLITA sull'annuncio %r: una "
-                         "ri-iscrizione sulla stessa struttura puo' aver riciclato la "
-                         "promozione", scheda.slug, exc_info=True)
+                         "ri-iscrizione sulla stessa struttura mostra la data d'iscrizione "
+                         "nuova", scheda.slug, exc_info=True)
+        self._prima_casa_online(scheda.slug)      # se e' una bozza non fa niente
         # MOTORE SEO AUTONOMO (fase173): appena l'host pubblica, il motore valuta la pagina
         # e (se IndexNow e' acceso) avvisa i motori. ISOLATO: mai rompe la pubblicazione.
         # ⛔ DOPO la risposta, in un filo suo (19/11): chiede i luoghi vicini a Overpass, che
@@ -17874,6 +17963,7 @@ class RouterHTTP:
                 return fermato
             ok = self._sys.catalogo.imposta_stato(slug, stato)
         if ok and stato == "pubblicato":
+            self._prima_casa_online(slug)
             self._avvisa_domanda_ospiti("", slug)
         return (200 if ok else 422), {"stato": stato if ok else "rifiutato"}
 

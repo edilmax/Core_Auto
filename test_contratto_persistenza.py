@@ -848,18 +848,31 @@ class TestContrattoRegistroHostFase88(BaseContratto, unittest.TestCase):
             "piva_vies_esito TEXT NOT NULL", "piva_vies_ts TEXT NOT NULL",
             "piva_vies_prova TEXT NOT NULL", "piva_vies_nome TEXT NOT NULL"),
         # ANTI-RICICLO DELLA PROMOZIONE (aggiunta il 2026-07-31, dopo che questo contratto
-        # era stato scritto): impronte IRREVERSIBILI di email, telefono, codice fiscale e CIN,
+        # era stato scritto): impronte IRREVERSIBILI di email, codice fiscale, partita IVA e CIN,
         # per impedire che un host si cancelli e si ri-iscriva ripartendo dal 0% dei primi 90
         # giorni. Non contiene dati personali in chiaro: solo il risultato della firma HMAC.
         # Schema letto dal codice E confermato sull'archivio VERO in produzione.
+        # Voce 322 (29/12/2026): le impronte portano con se' anche il giorno della prima casa
+        # online (NULL = deposito di prima di quella regola), la regione e il posto a zero.
+        # Voce 454 (30/12/2026): `chi` e' l'impronta dell'email di chi le ha lasciate.
         "host_impronte": (
-            "impronta TEXT PK1", "creato_ts INTEGER NOT NULL", "ts INTEGER NOT NULL"),
+            "impronta TEXT PK1", "creato_ts INTEGER NOT NULL", "ts INTEGER NOT NULL",
+            "inizio_ts INTEGER", "regione TEXT NOT NULL", "posto INTEGER NOT NULL",
+            "chi TEXT NOT NULL"),
+        # LO ZERO A POSTI CONTATI (voce 322): le regioni aperte in ordine (vale l'ultima) e, per
+        # ogni host, il giorno della prima casa online col suo posto. Nessun dato personale.
+        "lancio_regioni": (
+            "id INTEGER PK1", "regione TEXT NOT NULL", "aperta_ts INTEGER NOT NULL"),
+        "lancio_host": (
+            "host_id TEXT PK1", "regione TEXT NOT NULL", "posto INTEGER NOT NULL",
+            "inizio_ts INTEGER NOT NULL"),
     }
     INDICI = {}
     UNICI = {"host": ("pk(host_id)", "unique(email)"),
-             "host_impronte": ("pk(impronta)",)}
-    CHECK = {"host": (), "host_impronte": ()}
-    FK = {"host": (), "host_impronte": ()}
+             "host_impronte": ("pk(impronta)",),
+             "lancio_regioni": (), "lancio_host": ("pk(host_id)",)}
+    CHECK = {"host": (), "host_impronte": (), "lancio_regioni": (), "lancio_host": ()}
+    FK = {"host": (), "host_impronte": (), "lancio_regioni": (), "lancio_host": ()}
     TRIGGER = {}
     DENARO = ()
 

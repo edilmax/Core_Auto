@@ -545,7 +545,7 @@ class TestTestiLegaliRamiDErrore(unittest.TestCase):
         os.environ["PAGAMENTO_BPS"] = "non-un-numero"
         try:
             self.assertEqual(legali._percentuali(),
-                             {"promo": 0, "giorni_promo": 90, "fase1": 8,
+                             {"promo": 0, "giorni_promo": 90, "posti": 20, "avvio": 3, "fase1": 8,
                               "regime": 10, "diretto": 5, "tecnica": 5,
                               "tecnica_estera": 7, "fisso": "0,25"})
         finally:
@@ -1261,17 +1261,21 @@ class TestRegistroHostRamiDErrore(unittest.TestCase):
         self.fab.rompi("SELECT creato_ts FROM host WHERE host_id=?")
         self.assertEqual(self.reg.numero_host(self.e.host_id), 0)
 
-    def test_giorni_da_registrazione_ignoto_o_illeggibile_e_ENORME(self):
-        """Fail-closed sui soldi: se non si sa quando l'host si e' iscritto, NON si
-        regala lo sconto di lancio — si risponde con un'anzianita' enorme."""
-        self.assertEqual(self.reg.giorni_da_registrazione(self.e.host_id,
-                                                          ora_ts=self.orologio[0]), 0)
-        self.assertEqual(self.reg.giorni_da_registrazione("h_mai"), 10 ** 9)
-        self.fab.rompi("SELECT creato_ts FROM host WHERE host_id=?")
-        self.assertEqual(self.reg.giorni_da_registrazione(self.e.host_id), 10 ** 9)
+    def test_lancio_di_un_host_ignoto_o_illeggibile_NON_regala_niente(self):
+        """Fail-closed sui soldi: se non si sa da quando l'host ha una casa online, NON si
+        regala lo sconto di lancio — `giorni` e' None e chi calcola applica il regime."""
+        ignoto = {"giorni": None, "posto": 0, "regione": "", "inizio_ts": None}
+        self.assertEqual(self.reg.lancio_di("h_mai"), ignoto)
+        self.assertTrue(self.reg.apri_regione("Lazio"))
+        self.reg.prima_casa_online(self.e.host_id, "IT058091C2X5V0ABCD")
+        vero = {"giorni": 0, "posto": 1, "regione": "Lazio", "inizio_ts": self.orologio[0]}
+        self.assertEqual(self.reg.lancio_di(self.e.host_id, ora_ts=self.orologio[0]), vero)
+        self.fab.rompi("SELECT l.inizio_ts")
+        with self.assertLogs("core_auto.registro_host", level="ERROR"):
+            self.assertEqual(self.reg.lancio_di(self.e.host_id), ignoto)
         self.fab.sana()
-        self.assertEqual(self.reg.giorni_da_registrazione(
-            self.e.host_id, ora_ts=self.orologio[0] + 100 * 86400), 100)
+        self.assertEqual(self.reg.lancio_di(
+            self.e.host_id, ora_ts=self.orologio[0] + 100 * 86400), dict(vero, giorni=100))
 
     def test_db_che_non_sa_nemmeno_annullare_la_transazione(self):
         """Caso peggiore: la scrittura fallisce E il ROLLBACK fallisce a sua volta.
@@ -1298,22 +1302,30 @@ class TestRegistroHostRamiDErrore(unittest.TestCase):
         self.assertTrue(self.reg.login("host@x.it", "passwordlunga").ok)
 
     def test_anzianita_host_regge_una_data_di_iscrizione_ASSURDA(self):
-        """Riga con `creato_ts` testuale (dato sporco arrivato da una migrazione): il
-        report non deve rompersi ne' inventare un'anzianita' — dichiara None."""
+        """Riga con le date testuali e il posto illeggibile (dato sporco arrivato da una
+        migrazione): il report non deve rompersi ne' inventare un'anzianita' o un posto —
+        dichiara None e zero, per quell'host solo."""
+        self.reg.prima_casa_online(self.e.host_id, "IT058091C2X5V0ABCD")
         self.fab.con.execute(
             "INSERT INTO host (host_id, email, salt, pw_hash, termini_versione, "
             "termini_ts, stato, creato_ts) VALUES "
             "('h_sporco','sporco@x.it','00','00','1.0',0,'attivo','non-un-numero')")
+        self.fab.con.execute(
+            "INSERT INTO lancio_host (host_id, regione, posto, inizio_ts) VALUES "
+            "('h_sporco','Lazio','non-un-posto','non-un-numero')")
         self.fab.con.commit()
         righe = {r["host_id"]: r for r in self.reg.anzianita_host(
             ora_ts=self.orologio[0] + 10 * 86400)}
         self.assertEqual(righe["h_sporco"]["giorni"], None)
         self.assertEqual(righe["h_sporco"]["creato_ts"], None)
+        self.assertEqual(righe["h_sporco"]["inizio_ts"], None)
+        self.assertEqual(righe["h_sporco"]["posto"], 0)
         self.assertEqual(righe[self.e.host_id]["giorni"], 10)
         self.assertEqual(righe[self.e.host_id]["ragione_sociale"], "B&B Sole")
-        self.assertEqual(self.reg.giorni_da_registrazione("h_sporco"), 10 ** 9)
+        self.assertEqual(self.reg.lancio_di("h_sporco"),
+                         {"giorni": None, "posto": 0, "regione": "Lazio", "inizio_ts": None})
         self.assertEqual(len(self.reg.anzianita_host(limit=0)), 2)   # limit clampato
-        self.fab.rompi("SELECT host_id, email, ragione_sociale, stato, creato_ts ")
+        self.fab.rompi("SELECT h.host_id, h.email, h.ragione_sociale")
         self.assertEqual(self.reg.anzianita_host(), [])
 
 

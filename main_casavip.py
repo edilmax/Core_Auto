@@ -135,7 +135,8 @@ def config_da_ambiente() -> ConfigCasaVIP:
         file_referral=os.environ.get("FILE_REFERRAL", "data/referral.json"),
         valuta=os.environ.get("VALUTA", "EUR"),
         commissione_bps=int(os.environ.get("COMMISSIONE_BPS", "1000")),  # 10% a regime (marketplace)
-        # rampa di lancio (land-grab): nuovi host 0% per ~3 mesi -> 8% fino a 1 anno -> 10% a regime
+        # rampa di lancio: i primi posti della regione aperta partono a zero, gli altri dalla
+        # commissione d'avvio; poi per tutti la fase intermedia e il regime (fase98)
         promo_lancio_attiva=os.environ.get("PROMO_LANCIO", "true").lower() in ("1", "true", "yes", "si"),
         # COSTO CARTA a carico host: deve COPRIRE Stripe, che prende percentuale + QUOTA
         # FISSA (0,25 EUR) e in piu' il 2% se deve CONVERTIRE la valuta. Il 3% secco di

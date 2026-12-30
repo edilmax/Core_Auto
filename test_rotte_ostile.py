@@ -826,6 +826,19 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         sg = self.chiama("GET", "/api/bunker/scaglioni_host", 200, [("host", list)],
                          headers=BK)
         self.assertTrue(sg["host"], sg)
+        # la regione dei primi posti a commissione zero (voce 322): la apre solo il fondatore
+        rl = self.chiama("GET", "/api/bunker/regione_lancio", 200,
+                         [("regione", str), ("posti", int), ("presi", int), ("regioni", list)],
+                         headers=BK, valore={"regione": ""})
+        self.assertIn("Lazio", rl["regioni"])
+        self.chiama("POST", "/api/bunker/regione_lancio", 200, [("liberi", int)],
+                    body={"regione": "Lazio"}, headers=BK,
+                    valore={"regione": "Lazio", "impostato": True})
+        # in questo banco la promozione di lancio e' spenta: la rotta pubblica risponde, e non
+        # promette nessun posto nemmeno con una regione aperta
+        self.chiama("GET", "/api/lancio", 200,
+                    [("regione", str), ("posti", int), ("liberi", int)],
+                    valore={"regione": "", "posti": 0, "liberi": 0})
         pl_ = self.chiama("GET", "/api/bunker/prove_legali", 200, [("prove", list)],
                           headers=BK)
         self.assertTrue(pl_["prove"], "nessuna prova firmata nel bunker")
@@ -929,7 +942,7 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         inesistenti = provate - dichiarate
         self.assertEqual(inesistenti, set(),
                          "provate rotte che il router non dichiara: %s" % sorted(inesistenti))
-        self.assertEqual(len(dichiarate), 151,          # + le due dei prezzi sugli altri siti (voce 314)
+        self.assertEqual(len(dichiarate), 154,          # + le tre della regione di lancio (voce 322)
                          "il router ha %d rotte: la mappa del collaudo va aggiornata"
                          % len(dichiarate))
         # nessuna 5xx inattesa: solo le due dormienti dichiarate

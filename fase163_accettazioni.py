@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 # Bump questa versione a OGNI modifica sostanziale del testo -> gli host dovranno ri-accettare.
-CONTRATTO_HOST_VERSIONE = "2026-12-27"   # art. 6-QUATER: senza partita IVA validata solo in struttura (voce 316)
+CONTRATTO_HOST_VERSIONE = "2026-12-29"   # art. 6-BIS: lo zero dei primi mesi e' a posti contati (voce 322)
 
 # ── TESTO DEL CONTRATTO (it = lingua che fa fede) ─────────────────────────────
 _IT = """CONTRATTO HOST BOOKINVIP — Versione {VER}
@@ -117,11 +117,21 @@ pari al 7% (sette per cento) piu' 0,25 EUR, poiche' il gateway applica un onere 
 conversione valutaria. Tale tariffa e' SEMPRE dovuta, per l'intero ciclo di vita dell'Host
 sulla Piattaforma, e si applica anche nei periodi in cui la Commissione di piattaforma e'
 pari allo 0%. Riepilogo del tariffario vigente:
- (a) prenotazioni provenienti dal marketplace BookinVIP: Commissione 0% nei primi 90 (novanta)
-     giorni dalla registrazione dell'Host; 8% dal 91esimo giorno e fino a 1 (un) anno; 10% a
-     regime oltre 1 (un) anno — in ogni caso OLTRE alla tariffa tecnica;
+ (a) prenotazioni provenienti dal marketplace BookinVIP, contando i giorni dalla pubblicazione
+     del primo alloggio dell'Host: nei primi 90 (novanta) giorni Commissione 0% per i primi 20
+     (venti) Host della regione aperta in quel momento da BookinVIP e 3% (tre per cento) per
+     tutti gli altri Host; poi, per tutti, 8% fino a 1 (un) anno e 10% a regime oltre 1 (un)
+     anno — in ogni caso OLTRE alla tariffa tecnica;
  (b) prenotazioni provenienti dal link diretto dell'Host: Commissione 5%, OLTRE alla tariffa
      tecnica.
+Regione aperta e posti. La regione aperta e i posti rimasti sono indicati sul sito. Il posto e'
+assegnato una sola volta, quando l'Host pubblica il primo alloggio, in base alla regione
+risultante dal CIN di quell'alloggio, e resta suo anche se BookinVIP apre poi un'altra regione.
+Chi si registra di nuovo dopo aver cancellato l'account, apre un altro account o pubblica come
+primo alloggio uno gia' pubblicato da un altro account conserva i giorni gia' trascorsi e il
+posto, o il fatto di non averlo; vale anche se il codice fiscale o la partita IVA vengono
+comunicati dopo. Ogni posto e' di un solo account alla volta: se un altro account lo tiene
+ancora, restano i giorni ma non il posto.
 La tariffa tecnica e' destinata a coprire i costi del servizio di pagamento; a seconda del
 circuito della carta utilizzata dall'Ospite e dell'importo della transazione, il costo
 effettivamente sostenuto da BookinVIP puo' risultare inferiore o superiore alla tariffa.
@@ -307,10 +317,20 @@ automatically at the time of payment. For Listings priced in a currency other th
 the fee is 7% (seven per cent) plus EUR 0.25, as the gateway applies an additional currency
 conversion charge. This fee is ALWAYS due, for the Host's entire lifecycle on the Platform, and
 applies also during periods in which the platform Commission is 0%. Current fee schedule:
- (a) bookings from the BookinVIP marketplace: Commission 0% for the first 90 (ninety) days from
-     the Host's registration; 8% from day 91 up to 1 (one) year; 10% thereafter — in each case
-     IN ADDITION TO the technical fee;
+ (a) bookings from the BookinVIP marketplace, counting the days from the publication of the
+     Host's first listing: for the first 90 (ninety) days, Commission 0% for the first 20 (twenty)
+     Hosts of the region opened by BookinVIP at that time and 3% (three per cent) for all other
+     Hosts; then, for everyone, 8% up to 1 (one) year and 10% thereafter — in each case IN
+     ADDITION TO the technical fee;
  (b) bookings from the Host's direct link: Commission 5%, IN ADDITION TO the technical fee.
+Open region and places. The open region and the places left are shown on the site. The place is
+assigned once only, when the Host publishes the first listing, according to the region resulting
+from that listing's CIN, and is kept even if BookinVIP later opens another region. A Host who
+registers again after deleting the account, opens another account, or publishes as first listing
+one already published by another account keeps the days already elapsed and the place, or the fact
+of not having one; this also applies if the tax code or VAT number is provided later. Each place
+belongs to one account at a time: if another account still holds it, the days remain but not the
+place.
 The technical fee is intended to cover payment-service costs; depending on the card scheme used
 by the Guest and on the transaction amount, the cost actually borne by BookinVIP may be lower
 or higher than the fee. The Guest bears no commission (0% Guest model).
@@ -447,7 +467,7 @@ DOCUMENTO_PRIVACY = "privacy_gdpr"
 # nessuno dei due era rotto -- erano d'accordo con se stessi e in disaccordo fra loro
 # (famiglia 20.2 del METODO). Il ripiego qui sotto esiste solo perche' un'informativa
 # illeggibile non deve impedire una registrazione, e una guardia pretende che combaci.
-_PRIVACY_VERSIONE_RIPIEGO = "2026-10-01"
+_PRIVACY_VERSIONE_RIPIEGO = "2026-12-29"
 try:
     from fase185_testi_legali import PRIVACY_VERSIONE
 except Exception:          # pragma: no cover - il motore dei testi non si importa

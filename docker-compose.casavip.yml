@@ -55,7 +55,8 @@ services:
       CAMPAGNA_STATO_FILE: /data/campagna_stato.json   # scheduler no-burst (durevole)
       OUTREACH_OPTOUT_FILE: /data/outreach_optout.json # opt-out (durevole = obbligo legale)
       STATIC_DIR: /app/deploy
-      VIDEO_DIR: /app/video_pubblici     # spot video citta' (gated: cartella vuota = feature spenta)
+      # VIDEO_DIR resta spenta (voce 447): i filmati dicono tariffe vecchie. Rifatti i filmati, si riaccende
+      # con /app/video_pubblici; senza la variabile le pagine delle citta' escono identiche, senza video.
     volumes:
       - casavip_data:/data            # SQLite persistente
       - ./video_pubblici:/app/video_pubblici:ro   # l'app vede QUALI video esistono (embed nelle landing)

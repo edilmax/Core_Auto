@@ -73,6 +73,15 @@ class TestVideoLanding(unittest.TestCase):
             finally:
                 os.environ.pop("VIDEO_DIR", None)
 
+    def test_la_produzione_non_mostra_i_filmati_vecchi(self):
+        """Voce 447: i filmati di luglio dicono tariffe che il motore non applica piu'. Finche' non
+        sono rifatti il compose non accende la cartella, e senza cartella la pagina non ha video."""
+        qui = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(qui, "docker-compose.casavip.yml"), encoding="utf-8") as f:
+            righe = [r.split("#")[0].strip() for r in f]
+        self.assertIn("STATIC_DIR: /app/deploy", righe)         # sto leggendo l'ambiente giusto
+        self.assertEqual([], [r for r in righe if r.startswith("VIDEO_DIR")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,12 +33,14 @@ POLLINATIONS = "https://image.pollinations.ai/prompt/"
 # istruzione = cosa deve fare l'AI; soggetto = spunto per l'immagine; ripiego = didascalia se l'AI tace.
 ANGOLI: List[Dict[str, str]] = [
     {"chiave": "reciprocita", "nome": "Reciprocità",
-     "istruzione": "Leva RECIPROCITÀ: diamo per primi. L'host pubblica GRATIS e tiene tutto (0% di "
-                   "commissione per 90 giorni). Invita un host di {citta} a entrare, tono caldo.",
+     "istruzione": "Leva RECIPROCITÀ: diamo per primi. Pubblicare è GRATIS e per 90 giorni la "
+                   "commissione è 0% per i primi 20 host della regione aperta, 3% per gli altri. "
+                   "Invita un host di {citta} a entrare, tono caldo.",
      "soggetto": "cozy warm apartment interior in {citta} Italy, golden key on a wooden table, "
                  "welcoming, premium, golden hour light",
-     "ripiego": "A {citta} pubblichi GRATIS e tieni tutto: 0% di commissione per 90 giorni. Ti apro "
-                "io l'account, bastano 10 minuti. bookinvip.com"},
+     "ripiego": "A {citta} pubblichi GRATIS. Per 90 giorni commissione 0% ai primi 20 host della "
+                "regione aperta, 3% agli altri, più la tariffa tecnica 5% + 0,25 €. Ti apro io "
+                "l'account. bookinvip.com"},
     {"chiave": "unita", "nome": "Unità",
      "istruzione": "Leva UNITÀ/appartenenza: la «Classe Fondatrice di {citta}». Non «un utente», ma "
                    "uno dei primi, dei nostri. Fai sentire l'host parte di qualcosa.",
@@ -54,8 +56,9 @@ ANGOLI: List[Dict[str, str]] = [
      "istruzione": "Leva RIPROVA SOCIALE: altri host si stanno già unendo a {citta}. Rassicura chi è "
                    "indeciso mostrando che non è solo. Tono positivo.",
      "soggetto": "welcoming host greeting a guest at the door of a {citta} apartment, warm smile, hospitality",
-     "ripiego": "Gli host di {citta} si stanno unendo a BookinVIP. Unisciti ai primi: 0% per 90 giorni, "
-                "l'ospite paga 0%. bookinvip.com"},
+     "ripiego": "Gli host di {citta} si stanno unendo a BookinVIP. Per 90 giorni 0% ai primi 20 host "
+                "della regione aperta, 3% agli altri, più la tariffa tecnica 5% + 0,25 €. L'ospite "
+                "online paga 0%. bookinvip.com"},
     {"chiave": "autorita", "nome": "Autorità (trasparenza)",
      "istruzione": "Leva AUTORITÀ tramite TRASPARENZA RADICALE: diciamo il costo PRIMA della firma. "
                    "C'è una tariffa tecnica del 5% + 0,25 € a prenotazione, che copre il costo di "
@@ -114,14 +117,18 @@ _ORDINE_LINGUA = {
 
 # Ripiego in INGLESE (universale) per le citta' non italiane quando l'AI e' spenta (mai italiano fuori Italia).
 RIPIEGO_EN = {
-    "reciprocita": "Publish your place in {citta} on BookinVIP: 0% commission for your first 90 days, "
-                   "only a technical fee of 5% + EUR 0.25. Message me to start. bookinvip.com",
-    "unita": "Join the founding class of hosts in {citta}. 0% commission for 90 days, guests pay 0% fee. "
-             "Message me: bookinvip.com",
-    "scarsita": "I'm hand-picking the first hosts in {citta} — few spots. 0% commission for 90 days. "
-                "Message me to join BookinVIP. bookinvip.com",
-    "riprova_sociale": "Hosts in {citta} are joining BookinVIP. 0% commission for 90 days, guests pay 0% "
-                       "fee. Be among the first: bookinvip.com",
+    "reciprocita": "Publish your place in {citta} on BookinVIP. For 90 days: 0% commission for the first "
+                   "20 hosts of the open region, 3% for the others, plus a technical fee of 5% + EUR "
+                   "0.25. Message me: bookinvip.com",
+    "unita": "Join the founding class of hosts in {citta}. For 90 days: 0% commission for the first 20 "
+             "hosts of the open region, 3% for the others, plus a technical fee of 5% + EUR 0.25. "
+             "bookinvip.com",
+    "scarsita": "I'm hand-picking the first hosts in {citta}. For 90 days: 0% commission for the first 20 "
+                "hosts of the open region, 3% for the others, plus a technical fee of 5% + EUR 0.25. "
+                "bookinvip.com",
+    "riprova_sociale": "Hosts in {citta} are joining BookinVIP. For 90 days: 0% commission for the first "
+                       "20 hosts of the open region, 3% for the others, plus a technical fee of 5% + "
+                       "EUR 0.25. bookinvip.com",
     "autorita": "We tell you the cost before you sign: a technical fee of 5% + EUR 0.25 per booking, "
                 "covering collection and payout. Guests pay 0%. No surprises. bookinvip.com",
     "simpatia": "No call center: I set up your account and guide you myself. Ten minutes and the photos "
@@ -259,7 +266,9 @@ class GeneratoreCampagna:
             (ordine + "\n\n") +
             "Sei un copywriter pubblicitario esperto (scuola Ogilvy) che scrive per BookinVIP, una nuova "
             "piattaforma di prenotazioni di alloggi che parte a %s. Fatti reali e SPECIFICI da usare: "
-            "l'host pubblica gratis con 0%% di commissione per i primi 90 giorni (poi 8%%, poi 10%%); "
+            "pubblicare e' gratis; per i primi 90 giorni la commissione e' 0%% per i primi 20 host della "
+            "regione aperta e 3%% per tutti gli altri (poi 8%%, poi 10%%): se scrivi 0%%, scrivi SEMPRE "
+            "anche a chi spetta e il 3%% degli altri; "
             "l'ospite che paga online non paga fee (0%%); c'e' una tariffa tecnica del 5%% + 0,25 EUR a prenotazione, "
             "dichiarata PRIMA della firma (copre incasso e bonifico). Promessa del brand: «Il tuo viaggio, "
             "senza sorprese».\n\n"
@@ -268,7 +277,8 @@ class GeneratoreCampagna:
             "Regole di copywriting, rispettale TUTTE:\n"
             "- Massimo 280 caratteri.\n"
             "- La prima frase e' un aggancio che promette un beneficio concreto.\n"
-            "- SPECIFICO e concreto: usa i numeri veri (0%%, 90 giorni, 5%% + 0,25 EUR), mai vago.\n"
+            "- SPECIFICO e concreto: usa i numeri veri (0%% ai primi 20 host, 3%% agli altri, 90 giorni, "
+            "5%% + 0,25 EUR), mai vago.\n"
             "- UN solo beneficio e UN solo invito all'azione chiaro (es. «scrivimi» oppure «bookinvip.com»).\n"
             "- Linguaggio semplice e onesto: niente frasi furbe, niente superlativi gonfiati, niente promesse false.\n"
             "- NIENTE emoji. NIENTE hashtag. NIENTE virgolette attorno al testo.\n"

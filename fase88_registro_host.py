@@ -35,6 +35,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 from fase59_concierge import FirmaQuote
+from fase98_policy_commissione import LANCIO_POSTI_ZERO, REGIONI, regione_da_cin
 
 logger = logging.getLogger("core_auto.registro_host")
 
@@ -162,56 +163,130 @@ class RegistroHost:
                         con.execute("ALTER TABLE host ADD COLUMN %s TEXT NOT NULL DEFAULT ''" % col)
                     except sqlite3.OperationalError:
                         pass
-                # ANTI-RICICLO DELLA PROMOZIONE (2026-07-31). La rampa 0%/8%/10% parte da
-                # `creato_ts`. La cancellazione totale (fase156) fa DELETE e non lascia
-                # tracce: ri-registrandosi si otterrebbero altri 90 giorni a commissione
-                # zero. Qui restano SOLO IMPRONTE IRREVERSIBILI (HMAC con la nostra chiave),
-                # MAI i dati: dall'impronta non si risale a niente e non si puo' contattare
-                # nessuno. Serve solo a RICONOSCERE che quella struttura e' gia' stata da noi
-                # e a far ripartire l'anzianita' dalla data VERA.
+                # ANTI-RICICLO DELLA PROMOZIONE (2026-07-31). La cancellazione totale
+                # (fase156) fa DELETE e non lascia tracce: ri-registrandosi la rampa di lancio
+                # ripartirebbe da capo. Qui restano SOLO IMPRONTE IRREVERSIBILI (HMAC con la
+                # nostra chiave), MAI i dati: dall'impronta non si risale a niente e non si
+                # puo' contattare nessuno. Serve solo a RICONOSCERE che quella struttura e'
+                # gia' stata da noi e a farle ritrovare i giorni e il posto VERI.
                 con.execute("""CREATE TABLE IF NOT EXISTS host_impronte (
                     impronta TEXT PRIMARY KEY,
                     creato_ts INTEGER NOT NULL,
                     ts INTEGER NOT NULL)""")
+                # LO ZERO DEI PRIMI MESI E' A POSTI CONTATI (voce 322): una regione aperta alla
+                # volta (l'ultima riga; aprirne un'altra chiude quella di prima) e, per ogni
+                # host, il giorno della PRIMA CASA ONLINE col suo posto (0 = nessun posto).
+                # Chi si cancella e aveva un posto lascia la riga SENZA NOME (`cancella_host`):
+                # se sparisse, il posto tornerebbe libero.
+                con.execute("""CREATE TABLE IF NOT EXISTS lancio_regioni (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    regione TEXT NOT NULL,
+                    aperta_ts INTEGER NOT NULL)""")
+                con.execute("""CREATE TABLE IF NOT EXISTS lancio_host (
+                    host_id TEXT PRIMARY KEY,
+                    regione TEXT NOT NULL,
+                    posto INTEGER NOT NULL,
+                    inizio_ts INTEGER NOT NULL)""")
+                # Le impronte portano con se' anche quei tre dati, per chi torna. `inizio_ts`:
+                # NULL = deposito di prima di questa regola (vale `creato_ts`), 0 = nessuna
+                # casa mai online (torna da nuovo: non ha consumato niente). `chi` = l'impronta
+                # dell'email di chi l'ha lasciata: la sua storia si porta dietro le sue impronte.
+                for col in ("inizio_ts INTEGER", "regione TEXT NOT NULL DEFAULT ''",
+                            "posto INTEGER NOT NULL DEFAULT 0", "chi TEXT NOT NULL DEFAULT ''"):
+                    try:
+                        con.execute("ALTER TABLE host_impronte ADD COLUMN %s" % col)
+                    except sqlite3.OperationalError:
+                        pass
         finally:
             con.close()
 
     # ── ANTI-RICICLO DELLA PROMOZIONE ────────────────────────────────────────────────
-    def _impronte_di(self, riga: Any, extra: Any = ()) -> list:
-        """Le impronte identificanti di un host. Email e telefono si cambiano; il CODICE
-        FISCALE e il CIN della struttura no -- quelli li rilascia lo Stato, non l'host."""
+    DELLO_STATO = ("codice_fiscale", "partita_iva")
+
+    def _impronte_di(self, riga: Any, extra: Any = (),
+                     campi: Any = ("email",) + DELLO_STATO) -> list:
+        """Le impronte identificanti di un host: email, codice fiscale e partita IVA, piu' il CIN
+        delle case (`extra`). Il telefono no: e' facoltativo, e uno solo serve una famiglia o un
+        ufficio intero (voce 454).
+
+        I codici fiscali li scrive l'host come vuole: si tolgono spazi, trattini e il prefisso
+        «IT» del numero italiano, se no lo stesso codice sembrerebbe un altro. E portano un segno
+        proprio: il CIN o l'email di un altro, scritti li', non valgono come i suoi."""
         valori = []
-        for campo in ("email", "telefono", "codice_fiscale", "partita_iva"):
+        for campo in campi:
             try:
                 v = riga[campo] if campo in riga.keys() else ""
             except Exception:
                 v = ""
-            if isinstance(v, str) and v.strip():
+            if not isinstance(v, str):
+                continue
+            if campo in self.DELLO_STATO:
+                v = re.sub(r"(?i)^it(?=\d{11}$)", "", re.sub(r"[\W_]", "", v))
+                v = v and "codice " + v
+            if v.strip():
                 valori.append(v)
         for v in (extra or ()):
             if isinstance(v, str) and v.strip():
                 valori.append(v)
         return [self._firma.impronta(v) for v in valori]
 
+    def _scrivi_impronte(self, con: Any, chi: str, impronte: Any, nato: int, inizio: int,
+                         regione: str, posto: int) -> None:
+        """Una riga per impronta, ed e' di chi l'ha lasciata PER PRIMO con una casa online:
+        riscriverla vorrebbe dire dare a un altro i propri giorni."""
+        for imp in impronte:
+            con.execute("INSERT INTO host_impronte (impronta, creato_ts, ts, inizio_ts, regione, "
+                        "posto, chi) VALUES (?,?,?,?,?,?,?) ON CONFLICT(impronta) DO UPDATE SET "
+                        "ts=excluded.ts, inizio_ts=excluded.inizio_ts, regione=excluded.regione, "
+                        "posto=excluded.posto, chi=excluded.chi WHERE host_impronte.inizio_ts=0",
+                        (imp, nato, self._now(), inizio, regione, posto, chi))
+
+    @staticmethod
+    def _storia_di(con: Any, chi: str, altre: Any) -> Any:
+        """La storia di lancio piu' vecchia fra quella della persona (`chi`, l'impronta della sua
+        email) e quelle delle `altre` impronte. Se la persona e' gia' stata online, delle altre
+        contano solo quelle lasciate PRIMA: quello che gli altri scrivono dopo non la tocca.
+        None = mai viste, o senza una casa online. A parita' di giorno vale la sua, e fra le
+        altre quella col posto."""
+        viste = [r for r in (con.execute(
+            "SELECT impronta, ts, COALESCE(inizio_ts, creato_ts) AS inizio_ts, regione, posto "
+            "FROM host_impronte WHERE impronta=?", (imp,)).fetchone() for imp in [chi, *altre])
+            if r is not None and r["inizio_ts"] > 0]
+        mia = next((r for r in viste if r["impronta"] == chi), None)
+        return min((r for r in viste if mia is None or r is mia or r["ts"] < mia["ts"]),
+                   key=lambda r: (r["inizio_ts"], r is not mia, not r["posto"]), default=None)
+
+    @staticmethod
+    def _lascia_il_posto(con: Any, host_id: str) -> None:
+        """Il posto di lancio di questo host resta PRESO ma senza nome ne' data: resta scritta
+        solo la regione col numero, sotto un identificativo a caso che non porta a nessuno."""
+        con.execute("UPDATE lancio_host SET host_id='cancellato_' || lower(hex(randomblob(16))), "
+                    "inizio_ts=0 WHERE host_id=? AND posto>0", (host_id,))
+
     def deposita_impronte(self, host_id: Any, *, extra: Any = ()) -> int:
-        """Da chiamare PRIMA di cancellare un host (fase156): conserva le sue impronte con
-        la DATA DI PRIMA ISCRIZIONE, cosi' una ri-registrazione non ricicla la promozione.
-        `extra` = identificativi che non stanno nel registro (es. il CIN dell'annuncio).
+        """Da chiamare PRIMA di cancellare un host (fase156): conserva le sue impronte con la
+        data di PRIMA ISCRIZIONE, il giorno della PRIMA CASA ONLINE e il posto, cosi' una
+        ri-registrazione non ricicla la promozione. Chi ha una casa online le ha gia' lasciate
+        (`prima_casa_online`): qui si aggiunge chi non ne ha.
+        `extra` = identificativi che non stanno nel registro: il CIN delle case ONLINE (fase156
+        non passa le bozze). Serve alle case di chi era online prima che le impronte ci fossero.
         Ritorna quante impronte sono state depositate. Idempotente."""
         if not (isinstance(host_id, str) and host_id):
             return 0
         con = self._apri()
         try:
-            r = con.execute("SELECT * FROM host WHERE host_id=?", (host_id,)).fetchone()
+            r = con.execute("SELECT h.*, l.inizio_ts, l.regione, l.posto FROM host h "
+                            "LEFT JOIN lancio_host l ON l.host_id=h.host_id "
+                            "WHERE h.host_id=?", (host_id,)).fetchone()
             if r is None:
                 return 0
             # se l'host era GIA' un ritorno, si conserva la data ORIGINARIA, non la sua
             nato = int(r["creato_ts"])
+            inizio, regione, posto = r["inizio_ts"] or 0, r["regione"] or "", r["posto"] or 0
+            chi = self._firma.impronta(r["email"])
             impronte = self._impronte_di(r, extra)
             with con:
-                for imp in impronte:
-                    con.execute("INSERT OR IGNORE INTO host_impronte (impronta, creato_ts, ts) "
-                                "VALUES (?,?,?)", (imp, nato, self._now()))
+                self._scrivi_impronte(con, chi, impronte, nato, inizio, regione, posto)
             return len(impronte)
         except Exception:
             logger.error("deposito impronte host FALLITO per %s: una ri-registrazione "
@@ -224,8 +299,8 @@ class RegistroHost:
 
     def _prima_iscrizione(self, con: Any, valori: Any) -> Optional[int]:
         """La data di PRIMA iscrizione se una di queste impronte l'abbiamo gia' vista.
-        None = host davvero nuovo (e allora i 90 giorni gli spettano: mai negarli per
-        sbaglio, sarebbe rubargli dei soldi)."""
+        None = host davvero nuovo. E' solo la data d'iscrizione mostrata: la commissione
+        guarda la prima casa online (`prima_casa_online`)."""
         piu_vecchia = None
         for v in valori:
             if not (isinstance(v, str) and v.strip()):
@@ -238,14 +313,15 @@ class RegistroHost:
         return piu_vecchia
 
     def riconosci_ritorno(self, host_id: Any, valori: Any = ()) -> Optional[int]:
-        """Rilegge le impronte per gli identificativi che alla REGISTRAZIONE non esistono
-        ancora — il CIN della struttura, il codice fiscale, la P.IVA — e, se quella
-        struttura l'abbiamo gia' vista, riporta l'anzianita' alla data di PRIMA iscrizione.
+        """Rilegge le impronte per l'identificativo che alla REGISTRAZIONE non esiste ancora —
+        il CIN della struttura — e, se quella struttura l'abbiamo gia' vista, riporta
+        l'anzianita' alla data di PRIMA iscrizione.
+        ⚠️ Dalla voce 322 questa data NON decide piu' la commissione: i giorni e il posto di
+        chi torna li eredita `prima_casa_online`, dalle stesse impronte.
 
         Perche' serve (buco MISURATO il 2026-08-09 su 120 host, scenario B3): `registra()`
-        puo' confrontare solo email e telefono (riga 334), cioe' le due cose che chiunque
-        cambia in cinque minuti; il CIN lo rilascia lo Stato e non si cambia con una mail
-        nuova. L'impronta era gia' in cassaforte da `deposita_impronte`, ma nessuno andava
+        puo' confrontare solo l'email, che chiunque cambia in cinque minuti; il CIN lo
+        rilascia lo Stato e non si cambia con una mail nuova. L'impronta era gia' in cassaforte da `deposita_impronte`, ma nessuno andava
         a prenderla: era sorvegliato il DEPOSITO, mai il PRELIEVO.
 
         Si sposta SOLO INDIETRO, e non per correttezza formale: l'`AND creato_ts>?` e' la
@@ -262,7 +338,7 @@ class RegistroHost:
         try:
             prima = self._prima_iscrizione(con, valori)
             if prima is None:
-                return None                    # struttura mai vista: i 90 giorni gli spettano
+                return None                    # struttura mai vista: la sua data resta la sua
             with con:
                 cambiate = con.execute(
                     "UPDATE host SET creato_ts=? WHERE host_id=? AND creato_ts>?",
@@ -270,13 +346,194 @@ class RegistroHost:
             return int(prima) if cambiate else None
         except Exception:
             logger.error("ANTI-RICICLO: rilettura impronte FALLITA per %s: una "
-                         "ri-iscrizione sulla stessa struttura puo' aver riciclato i 90 "
-                         "giorni a commissione zero senza che nessuno lo sappia",
+                         "ri-iscrizione sulla stessa struttura mostra la data d'iscrizione "
+                         "nuova invece della prima",
                          str(host_id).replace("\r\n", "\\n").replace("\n", "\\n")
                          .replace("\r", "\\r"), exc_info=True)
             return None
         finally:
             con.close()
+
+    # ── LO ZERO A POSTI CONTATI: una regione alla volta (voce 322) ───────────────────
+    def apri_regione(self, regione: Any) -> bool:
+        """Apre la regione in cui i primi host hanno lo zero (la sceglie il fondatore dal
+        bunker). Quella di prima si chiude da sola: chi ha gia' il posto lo tiene. Riaprirne
+        una continua il suo conto. False se non e' una regione o se non si e' scritta."""
+        if regione not in REGIONI:
+            return False
+        con = self._apri()
+        try:
+            with con:
+                con.execute("INSERT INTO lancio_regioni (regione, aperta_ts) SELECT ?, ? "
+                            "WHERE ? <> COALESCE((SELECT regione FROM lancio_regioni "
+                            "ORDER BY id DESC LIMIT 1), '')", (regione, self._now(), regione))
+            return True
+        except Exception:
+            logger.error("REGIONE DI LANCIO non aperta (%s): resta quella di prima", regione,
+                         exc_info=True)
+            return False
+        finally:
+            con.close()
+
+    @staticmethod
+    def _regione_corrente(con: Any) -> Any:
+        return con.execute("SELECT regione, aperta_ts FROM lancio_regioni "
+                           "ORDER BY id DESC LIMIT 1").fetchone()
+
+    @staticmethod
+    def _posti_presi(con: Any, regione: str) -> set:
+        """I posti gia' dati in una regione. DISTINTI: chi si cancella e torna ritrova il suo
+        numero, quindi occupa un posto solo."""
+        return {r["posto"] for r in con.execute(
+            "SELECT DISTINCT posto FROM lancio_host WHERE regione=? AND posto>0", (regione,))}
+
+    def regione_aperta(self) -> Optional[Dict[str, Any]]:
+        """La regione aperta e quanti posti sono presi. `regione` vuota = nessuna aperta.
+        None = non si legge (chi mostra non deve scambiarlo per «nessuna»)."""
+        con = self._apri()
+        try:
+            r = self._regione_corrente(con)
+            return {"regione": r["regione"] if r else "", "aperta_ts": r["aperta_ts"] if r else None,
+                    "posti": LANCIO_POSTI_ZERO,
+                    "presi": len(self._posti_presi(con, r["regione"])) if r else 0}
+        except Exception:
+            logger.error("REGIONE DI LANCIO non leggibile", exc_info=True)
+            return None
+        finally:
+            con.close()
+
+    def prima_casa_online(self, host_id: Any, cin: Any = "") -> Dict[str, Any]:
+        """Da chiamare ogni volta che una casa di questo host va online: la PRIMA fa partire i
+        giorni della rampa e, se la casa e' nella regione aperta e ci sono posti, ne prende uno.
+
+        Le case dopo non fanno ripartire niente. Alla prima, se l'email, il codice fiscale, la
+        partita IVA o la casa (CIN) li abbiamo gia' visti, vale la storia piu' vecchia: giorni,
+        regione e posto. Cosi' cancellarsi e tornare, o aprire un secondo account, non regala
+        altri giorni a chi li ha finiti, e non toglie il posto a chi l'aveva. Una storia gia'
+        partita la cambia solo il codice fiscale o la partita IVA: la casa di un altro non la
+        tocca (voce 452). E quello che un altro account lascia DOPO che questa persona e' andata
+        online non le fa niente, adesso e quando torna: se no basterebbe scrivere nel proprio
+        profilo la partita IVA di un concorrente per togliergli lo zero (voce 454).
+
+        Un posto e' di un host solo alla volta: chi lo eredita mentre un altro lo tiene ha i
+        giorni ma non il posto. Se torna a posto libero lo ritrova solo chi si riconosce dal
+        codice o dall'email: chi ha preso i giorni dalla casa di un altro quel posto non l'ha mai
+        avuto, e tornando per primo lo toglierebbe al proprietario. Le impronte si lasciano QUI,
+        non alla cancellazione: una casa sospesa, eliminata o col CIN cambiato alla fine non si
+        leggerebbe piu'. Chi passa a una storia piu' vecchia ci porta tutte le sue, o tornerebbe
+        con quella rimasta indietro; se la prende da una casa solo l'email, perche' la partita
+        IVA puo' essere anche di un socio che quella casa non l'ha mai avuta.
+
+        Una sola transazione che prende subito il lucchetto: due host che pubblicano nello
+        stesso istante non possono avere lo stesso ultimo posto. Ritorna `lancio_di`."""
+        if not (isinstance(host_id, str) and host_id):
+            return self.lancio_di(host_id)
+        con = self._apri()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            h = con.execute("SELECT * FROM host WHERE host_id=?", (host_id,)).fetchone()
+            if h is not None:
+                chi, persona = self._firma.impronta(h["email"]), self._impronte_di(h)
+                casa = self._impronte_di({}, (cin,))
+                sua = con.execute("SELECT inizio_ts, regione, posto FROM lancio_host "
+                                  "WHERE host_id=? AND inizio_ts>0", (host_id,)).fetchone()
+                storia = self._storia_di(con, chi, persona + (casa if sua is None else []))
+                if sua is not None and storia is not None and (
+                        storia["impronta"] == chi or storia["inizio_ts"] >= sua["inizio_ts"]):
+                    storia = None                       # la sua, o una piu' giovane
+                lasciato = None                         # la storia da scrivere nelle impronte
+                if storia is not None:
+                    lasciato = inizio, regione, posto = (storia["inizio_ts"], storia["regione"],
+                                                         storia["posto"])
+                    if con.execute("SELECT 1 FROM lancio_host l JOIN host h ON h.host_id=l.host_id "
+                                   "WHERE l.regione=? AND l.posto=? AND l.host_id<>?",
+                                   (regione, posto, host_id)).fetchone():
+                        posto = 0                       # lo tiene un altro account
+                    segue = chi                         # tutte le impronte lasciate da lui
+                    if storia["impronta"] in casa:      # la casa non dice che e' la stessa persona:
+                        # solo la sua email (NULL non e' uguale a niente) e il posto che ha avuto
+                        lasciato, segue = (inizio, regione, posto), None
+                    self._lascia_il_posto(con, host_id)
+                    con.execute("UPDATE host_impronte SET inizio_ts=?, regione=?, posto=? WHERE "
+                                "(chi=? OR impronta=?) AND inizio_ts IS NOT 0",
+                                (*lasciato, segue, chi))
+                    if storia["impronta"] != chi:
+                        logger.warning("GIORNI DI LANCIO ereditati da un altro account per %s: "
+                                       "il codice fiscale, la partita IVA o la casa li aveva gia' "
+                                       "lasciati lui (inizio %d, posto %d)",
+                                       host_id.replace("\r\n", "\\n").replace("\n", "\\n")
+                                       .replace("\r", "\\r"), inizio, posto)
+                elif sua is not None:
+                    inizio, regione, posto = sua
+                else:
+                    inizio, regione, posto = self._now(), regione_da_cin(cin), 0
+                    aperta = self._regione_corrente(con)
+                    if regione and aperta is not None and aperta["regione"] == regione:
+                        presi = self._posti_presi(con, regione)
+                        posto = next((n for n in range(1, LANCIO_POSTI_ZERO + 1)
+                                      if n not in presi), 0)
+                    if cin and not regione:
+                        logger.warning("CIN senza regione riconosciuta (%s): questo host non "
+                                       "puo' avere lo zero di lancio",
+                                       str(cin)[:5].replace("\r\n", "\\n").replace("\n", "\\n")
+                                       .replace("\r", "\\r"))
+                con.execute("INSERT OR REPLACE INTO lancio_host "
+                            "(host_id, regione, posto, inizio_ts) VALUES (?,?,?,?)",
+                            (host_id, regione, posto, inizio))
+                self._scrivi_impronte(con, chi, persona + casa, int(h["creato_ts"]),
+                                      *(lasciato or (inizio, regione, posto)))
+            con.execute("COMMIT")
+        except Exception:
+            try:
+                con.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            # ERROR: finche' non si scrive, i giorni della rampa non partono. Ci riprova il
+            # primo preventivo (`fase81._comm_alloggio`).
+            logger.error("PRIMA CASA ONLINE non scritta per %s: la rampa di lancio della "
+                         "commissione non e' partita",
+                         str(host_id).replace("\r\n", "\\n").replace("\n", "\\n")
+                         .replace("\r", "\\r"), exc_info=True)
+        finally:
+            con.close()
+        return self.lancio_di(host_id)
+
+    @staticmethod
+    def _stato_lancio(riga: Any, ora: int) -> Dict[str, Any]:
+        """Giorni e posto da una riga con `inizio_ts`, `regione`, `posto` (vuoti = nessuna casa
+        ancora online: i giorni non sono partiti). Un valore che non e' un numero non regala
+        niente: `giorni` None e nessun posto."""
+        inizio, posto = riga["inizio_ts"], riga["posto"]
+        giorni: Optional[int] = 0
+        if inizio is not None:
+            giorni = max(0, (ora - inizio) // 86400) if isinstance(inizio, int) else None
+        return {"giorni": giorni, "posto": posto if isinstance(posto, int) else 0,
+                "regione": riga["regione"] or "",
+                "inizio_ts": inizio if giorni is not None else None}
+
+    def lancio_di(self, host_id: Any, *, ora_ts: Any = None) -> Dict[str, Any]:
+        """Quello che serve alla RAMPA di lancio della commissione: `giorni` dalla prima casa
+        online, `posto` a zero (0 = non ce l'ha), `regione`, `inizio_ts`. Host sconosciuto o
+        archivio illeggibile -> `giorni` None: chi calcola applica la tariffa a regime."""
+        ora = ora_ts if isinstance(ora_ts, int) and not isinstance(ora_ts, bool) else self._now()
+        con = self._apri()
+        try:
+            r = con.execute("SELECT l.inizio_ts, l.regione, l.posto FROM host h "
+                            "LEFT JOIN lancio_host l ON l.host_id=h.host_id WHERE h.host_id=?",
+                            (str(host_id),)).fetchone()
+            if r is not None:
+                return self._stato_lancio(r, ora)
+        except Exception:
+            # ERROR, non warning: questo metodo esiste SOLO per la rampa di lancio della
+            # commissione, quindi un suo fallimento e' SEMPRE un fatto di soldi -- l'host
+            # viene trattato come "vecchissimo" e perde lo scaglione a cui ha diritto.
+            # Il Guardiano (`fase186._guasti_isolati`) legge dichiaratamente solo gli ERROR.
+            logger.error("ANZIANITA' HOST non leggibile (ISOLATA -> host trattato come "
+                         "vecchissimo): la rampa di lancio NON si applica e l'host puo' "
+                         "pagare piu' del dovuto", exc_info=True)
+        finally:
+            con.close()
+        return {"giorni": None, "posto": 0, "regione": "", "inizio_ts": None}
 
     def _token(self, host_id: str, email: str, pw_hash: str) -> str:
         # D3: il gettone porta l'impronta della password di adesso (la stessa del link di
@@ -408,10 +665,10 @@ class RegistroHost:
             if esiste is not None:
                 con.execute("COMMIT")
                 return EsitoHost(False, errore="email_gia_registrata")
-            # ANTI-RICICLO: se queste impronte le abbiamo gia' viste (host cancellato che
-            # torna), l'anzianita' riparte dalla PRIMA iscrizione, non da oggi -> la
-            # promozione 0% dei primi 90 giorni non si ricicla. Host davvero nuovo -> oggi.
-            nato = self._prima_iscrizione(con, (email_n, telefono)) or self._now()
+            # Chi si era cancellato e torna con la sua email ritrova la data della PRIMA
+            # iscrizione; host davvero nuovo -> oggi. Il telefono non basta: puo' essere di un
+            # parente o dell'ufficio (voce 454).
+            nato = self._prima_iscrizione(con, (email_n,)) or self._now()
             con.execute(
                 "INSERT INTO host (host_id, email, salt, pw_hash, ragione_sociale, telefono, "
                 "line_token, wechat_webhook, termini_versione, termini_ts, stato, creato_ts) "
@@ -576,12 +833,17 @@ class RegistroHost:
             with con:
                 cur = con.execute("UPDATE host SET %s WHERE host_id=?" % ", ".join(set_cols),
                                   par)
-            return bool(cur.rowcount)
+            scritti = bool(cur.rowcount)
         except Exception:
             logger.warning("imposta_dati_fiscali fallita (ISOLATA)", exc_info=True)
             return False
         finally:
             con.close()
+        # Ora la persona si riconosce anche da qui: se i suoi giorni sono gia' partiti si
+        # riguarda la sua storia. Se non lo sono, li fara' partire la prima casa online.
+        if scritti and self.lancio_di(host_id)["inizio_ts"]:
+            self.prima_casa_online(host_id)
+        return scritti
 
     def elenco_host(self, *, limit: int = 5000) -> List[Dict[str, str]]:
         """Tutti gli host con i campi identita'+fiscali, per l'audit di conformita' DAC7.
@@ -739,6 +1001,8 @@ class RegistroHost:
             except sqlite3.Error:
                 logger.warning("secure_delete non applicabile su questo database")
             with con:
+                self._lascia_il_posto(con, host_id)
+                con.execute("DELETE FROM lancio_host WHERE host_id=?", (host_id,))
                 cur = con.execute("DELETE FROM host WHERE host_id=?", (host_id,))
             return cur.rowcount if (cur.rowcount and cur.rowcount > 0) else 0
         finally:
@@ -802,20 +1066,21 @@ class RegistroHost:
 
     def anzianita_host(self, *, limit: int = 2000, ora_ts: Any = None
                        ) -> List[Dict[str, Any]]:
-        """Anagrafica minima + ANZIANITA' di ogni host, in UNA query (per la vista scaglioni
-        del super-admin). Ritorna host_id, email, ragione sociale, stato, `creato_ts` e i
-        `giorni` trascorsi. NON calcola tariffe: quelle le decide fase98 (fonte unica).
+        """Anagrafica minima + stato di LANCIO di ogni host, in UNA query (per la vista
+        scaglioni del super-admin). Ritorna host_id, email, ragione sociale, stato, `creato_ts`
+        e gli stessi campi di `lancio_di` (giorni dalla prima casa online, posto, regione,
+        inizio). NON calcola tariffe: quelle le decide fase98 (fonte unica).
         Read-only, nessun dato sensibile (niente IBAN/CF/password)."""
-        import time as _t
-        now = int(ora_ts) if isinstance(ora_ts, int) and not isinstance(ora_ts, bool) \
-            else int(_t.time())
+        ora = ora_ts if isinstance(ora_ts, int) and not isinstance(ora_ts, bool) else self._now()
         lim = limit if isinstance(limit, int) and not isinstance(limit, bool) \
             and 0 < limit <= 20000 else 2000
         con = self._apri()
         try:
             righe = con.execute(
-                "SELECT host_id, email, ragione_sociale, stato, creato_ts "
-                "FROM host ORDER BY creato_ts LIMIT ?", (lim,)).fetchall()
+                "SELECT h.host_id, h.email, h.ragione_sociale, h.stato, h.creato_ts, "
+                "l.inizio_ts, l.regione, l.posto FROM host h "
+                "LEFT JOIN lancio_host l ON l.host_id=h.host_id "
+                "ORDER BY h.creato_ts LIMIT ?", (lim,)).fetchall()
         except Exception:
             logger.warning("anzianita_host fallita (ISOLATA)", exc_info=True)
             return []
@@ -826,36 +1091,8 @@ class RegistroHost:
             ts = r["creato_ts"] if isinstance(r["creato_ts"], int) else None
             out.append({"host_id": r["host_id"], "email": r["email"] or "",
                         "ragione_sociale": r["ragione_sociale"] or "",
-                        "stato": r["stato"], "creato_ts": ts,
-                        "giorni": (max(0, (now - ts) // 86400) if ts is not None else None)})
+                        "stato": r["stato"], "creato_ts": ts, **self._stato_lancio(r, ora)})
         return out
-
-    def giorni_da_registrazione(self, host_id: Any, *, ora_ts: Any = None) -> int:
-        """Giorni interi dalla registrazione dell'host (per la RAMPA di lancio della commissione).
-        Host ignoto/errore -> numero molto grande (nessuno sconto lancio per sbaglio)."""
-        import time as _t
-        now = int(ora_ts) if isinstance(ora_ts, int) and not isinstance(ora_ts, bool) \
-            else int(_t.time())
-        con = self._apri()
-        try:
-            row = con.execute("SELECT creato_ts FROM host WHERE host_id=?",
-                              (str(host_id),)).fetchone()
-            if not row or not isinstance(row[0], int):
-                return 10**9
-            return max(0, (now - int(row[0])) // 86400)
-        except Exception:
-            # ERROR, non warning: questo metodo esiste SOLO per la rampa di lancio della
-            # commissione, quindi un suo fallimento e' SEMPRE un fatto di soldi -- l'host
-            # viene trattato come "vecchissimo" e perde lo scaglione a cui ha diritto.
-            # Il Guardiano (`fase186._guasti_isolati`) legge dichiaratamente solo gli
-            # ERROR: come warning questa riga finiva dove non la leggeva nessuno, cioe'
-            # valeva quanto un `pass` scritto piu' lungo.
-            logger.error("ANZIANITA' HOST non leggibile (ISOLATA -> host trattato come "
-                         "vecchissimo): la rampa di lancio NON si applica e l'host puo' "
-                         "pagare piu' del dovuto", exc_info=True)
-            return 10**9
-        finally:
-            con.close()
 
 
 class _ConnCondivisa:

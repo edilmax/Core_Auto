@@ -4,7 +4,7 @@ Il fratello maggiore `test_quote_coerenza.py` chiede alla risposta: «sei coeren
 stessa?». Qui si chiede di piu': «sei IL NUMERO GIUSTO, ricalcolato da zero da qualcun
 altro?». `collaudi/oracolo_checkout.py` e' quel qualcuno: rampa di lancio, tassa di soggiorno,
 sconti di soggiorno e costo carta riscritti a mano e confrontati col motore VERO, sulla
-griglia 9 annunci x 8 notti x 3 party x 2 fonti.
+griglia annunci x notti x party x fonti.
 
 ⛔ QUATTRO DOMANDE, NON UNA (come l'oracolo del payout):
   1. sulla griglia il secondo conto coincide col motore, senza eccezioni;
@@ -65,12 +65,16 @@ class TestLeProprietaDelModelloZeroOspite(unittest.TestCase):
         self.assertNotEqual(mk["commissione_cents"], di["commissione_cents"])
 
     def test_la_rampa_di_lancio_non_cambia_il_totale_all_ospite(self):
-        """Host dei primi 90 giorni o a regime: l'ospite paga uguale, cambia il netto host."""
+        """Host dei primi giorni (col posto a zero o senza) o a regime: l'ospite paga uguale,
+        cambia il netto host."""
         giovane = self._quote("oracolo-giovane-base")
+        avvio = self._quote("oracolo-avvio-base")
         vecchio = self._quote("oracolo-vecchio-base")
         self.assertEqual(giovane["totale_cents"], vecchio["totale_cents"])
-        self.assertEqual(0, giovane["commissione_cents"])       # rampa: 0% <90gg
-        self.assertGreater(vecchio["commissione_cents"], 0)     # regime: 10%
+        self.assertEqual(giovane["totale_cents"], avvio["totale_cents"])
+        self.assertEqual(0, giovane["commissione_cents"])
+        self.assertGreater(avvio["commissione_cents"], 0)
+        self.assertGreater(vecchio["commissione_cents"], avvio["commissione_cents"])
 
     def test_la_valuta_estera_non_cambia_il_totale_all_ospite(self):
         """Il 7% contro il 5% e' un costo del GATEWAY, non dell'ospite: paga lo stesso
@@ -104,6 +108,15 @@ class TestLOracoloSaGridare(unittest.TestCase):
         _, differenze, _ = O.confronta(guasto=lambda s: s.update(giorni_host=10 ** 9))
         self.assertTrue(differenze, "l'oracolo NON si e' accorto della rampa ignorata")
 
+    def test_grida_se_il_posto_a_zero_viene_ignorato(self):
+        """Tutti senza posto, poi tutti col posto: ogni volta sbaglia un gruppo diverso, e solo
+        fra gli host dei primi giorni (dopo, il posto non conta piu')."""
+        for tutti, chi in ((False, "giovane-"), (True, "avvio-")):
+            with self.subTest(posto=tutti):
+                _, differenze, _ = O.confronta(guasto=lambda s, p=tutti: s.update(posto=p))
+                self.assertTrue(differenze, "l'oracolo NON vede il posto ignorato")
+                self.assertEqual([], [d for d in differenze if "[" + chi not in d][:3])
+
     def test_grida_se_la_valuta_estera_viene_trattata_come_euro(self):
         """Il secondo conto usa il 5% anche sull'annuncio in dollari."""
         _, differenze, _ = O.confronta(guasto=lambda s: s.update(valuta="EUR"))
@@ -124,6 +137,7 @@ class TestIlTestimoneNonSiEAllontanato(unittest.TestCase):
     def test_le_costanti_della_rampa_coincidono_con_fase98(self):
         import fase98_policy_commissione as f98
         self.assertEqual(O.RAMPA_GIORNI_GRATIS, f98.LANCIO_GIORNI_GRATIS)
+        self.assertEqual(O.RAMPA_BPS_AVVIO, f98.LANCIO_BPS_AVVIO)
         self.assertEqual(O.RAMPA_BPS_FASE1, f98.LANCIO_BPS_FASE1)
         self.assertEqual(O.RAMPA_GIORNI_FASE1, f98.LANCIO_GIORNI_FASE1)
         self.assertEqual(O.BPS_DIRETTO, f98.BPS_DIRETTO)
@@ -132,10 +146,11 @@ class TestIlTestimoneNonSiEAllontanato(unittest.TestCase):
         """Il giorno prima e il giorno dopo ogni scaglione: dove gli off-by-one vivono."""
         import fase98_policy_commissione as f98
         for giorni in (0, 89, 90, 91, 364, 365, 366, 10 ** 6):
-            self.assertEqual(O.rampa_bps(giorni, "marketplace"),
-                             f98.commissione_bps_lancio(giorni),
-                             "la rampa diverge al giorno %d" % giorni)
-        self.assertEqual(O.rampa_bps(10, "diretto"), f98.commissione_bps_fonte("diretto"))
+            for posto in (True, False):
+                self.assertEqual(O.rampa_bps(giorni, "marketplace", posto),
+                                 f98.stato_scaglione(giorni, posto_zero=posto)["bps"],
+                                 "la rampa diverge al giorno %d (posto: %s)" % (giorni, posto))
+        self.assertEqual(O.rampa_bps(10, "diretto", True), f98.commissione_bps_fonte("diretto"))
 
     def test_lo_sconto_non_rimborsabile_e_quello_dichiarato(self):
         """Il 12% di sconto non-rimborsabile in fase59 e' un LETTERALE nel sorgente (non

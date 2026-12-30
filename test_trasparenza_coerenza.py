@@ -14,6 +14,7 @@ import unittest
 
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
+from fase98_policy_commissione import LANCIO_BPS_AVVIO
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
 
 
@@ -52,18 +53,26 @@ class TestTrasparenzaCoerente(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
-    def test_rampa_lancio_host_nuovo_zero(self):
-        # promo attiva + host NUOVO (anzianita' 0 -> rampa 0%) -> la trasparenza deve dire 0
+    def test_rampa_lancio_zero_solo_a_chi_ha_il_posto(self):
+        # promo attiva: tariffa d'avvio finche' non ha una casa nella regione aperta; appena la
+        # pubblica prende il posto e la trasparenza deve dire zero, come il preventivo
         d, s, r = _sistema(1000, True)
         try:
+            self.assertTrue(s.registro_host.apri_regione("Lazio"))
             st, c = r.gestisci("POST", "/api/host/registrazione", {}, json.dumps({
                 "email": "h@x.it", "password": "password1", "accetta_termini": True,
                 "accetta_clausole": True, "accetta_privacy": True, "doc_sha256": doc_sha256(),
                 "versione": CONTRATTO_HOST_VERSIONE}), {})
             self.assertEqual(st, 201, c)
-            tok = c["token"]
-            _, comm = _comm_mostrata(r, {"X-Host-Token": tok})
-            self.assertEqual(comm, 0, "in lancio l'host paga 0% ma la trasparenza mostrava 10%")
+            tok = {"X-Host-Token": c["token"]}
+            _, comm = _comm_mostrata(r, tok)
+            self.assertEqual(comm, LANCIO_BPS_AVVIO, "senza casa online non ha ancora il posto")
+            st, c = r.gestisci("POST", "/api/host/pubblica", {}, json.dumps({
+                "slug": "casa", "titolo": "Casa", "citta": "Roma", "paese": "IT",
+                "cin": "IT058091C2X5V0ABCD", "prezzo_notte_cents": 10000, "capacita": 2}), tok)
+            self.assertEqual(st, 201, c)
+            _, comm = _comm_mostrata(r, tok)
+            self.assertEqual(comm, 0, "ha il posto e paga zero, ma la trasparenza dice altro")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

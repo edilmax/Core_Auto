@@ -293,7 +293,7 @@ def cancella_attivita_host(sistema: Any, host_id: Any, *, forza: bool = False) -
     # ANTI-RICICLO DELLA PROMOZIONE: le impronte si depositano ORA, finche' i dati esistono
     # ancora. Dopo il DELETE non c'e' piu' niente da impastare e una ri-registrazione
     # otterrebbe altri 90 giorni a commissione zero. Si conservano SOLO impronte
-    # irreversibili (mai i dati): email, telefono, codice fiscale, P.IVA e il CIN degli
+    # irreversibili (mai i dati): email, codice fiscale, P.IVA e il CIN degli
     # annunci -- CIN e codice fiscale li rilascia lo Stato, non si cambiano con una mail nuova.
     if reg is not None and hasattr(reg, "deposita_impronte"):
         cin, cin_non_letti = [], []

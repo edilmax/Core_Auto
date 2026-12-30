@@ -44,7 +44,7 @@ _stripe.ProviderStripe._fetch_reale = staticmethod(
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
-from fase98_policy_commissione import (LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
+from fase98_policy_commissione import (LANCIO_BPS_AVVIO, LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
                                        LANCIO_GIORNI_GRATIS)
 from fase163_accettazioni import (CONTRATTO_HOST_VERSIONE, DOCUMENTO_HOST, DOCUMENTO_IDENTITA,
                                   DOCUMENTO_PRIVACY, doc_sha256, impronta_identita)
@@ -71,6 +71,9 @@ def build(d):
         commissione_bps=1000, psp_bps=PSP, promo_lancio_attiva=True, bunker_password=PW,
         stripe_secret_key="sk", stripe_webhook_secret="whsec_x",
         stripe_success_url="https://x/ok", stripe_cancel_url="https://x/no"))
+    # regione aperta = Lombardia: chi pubblica col CIN di serie di `crea_host` ha il posto a zero
+    if not sis.registro_host.apri_regione("Lombardia"):
+        raise RuntimeError("la regione di lancio non si e' aperta: misura non valida")
     r = crea_router(sis, host_key="hk", admin_key="ak", base_url="https://bookinvip.com")
 
     def g(m, p, b=None, h=None, q=None):
@@ -86,7 +89,7 @@ def bunker(g):
     return d
 
 
-def crea_host(g, email, slug=None):
+def crea_host(g, email, slug=None, cin="IT012034B4ABC1DEFG"):
     s, c = g("POST", "/api/host/registrazione",
              {"email": email, "password": "password1", "accetta_termini": True,
               "accetta_clausole": True, "accetta_privacy": True,
@@ -98,7 +101,7 @@ def crea_host(g, email, slug=None):
         oggi = datetime.date.today()
         g("POST", "/api/host/pubblica",
           {"slug": slug, "titolo": "Casa", "citta": "Roma",
-           "paese": "IT", "cin": "IT012034B4ABC1DEFG",
+           "paese": "IT", "cin": cin,
            "prezzo_notte_cents": PREZZO, "capacita": 4}, tk)
         g("POST", "/api/host/disponibilita_range",
           {"alloggio_id": slug, "da": oggi.isoformat(),
@@ -108,13 +111,16 @@ def crea_host(g, email, slug=None):
 
 
 def invecchia(d, hid, giorni):
+    """Porta indietro la prima casa online: e' da li' che conta la rampa."""
     con = sqlite3.connect(d + "/r.db")
     try:
-        con.execute("UPDATE host SET creato_ts=? WHERE host_id=?",
-                    (int(time.time()) - giorni * 86400 - 60, hid))
+        segnate = con.execute("UPDATE lancio_host SET inizio_ts=? WHERE host_id=?",
+                              (int(time.time()) - giorni * 86400 - 60, hid)).rowcount
         con.commit()
     finally:
         con.close()
+    if segnate != 1:
+        raise RuntimeError("la prima casa online dell'host non e' segnata: misura non valida")
 
 
 # ═══════════════════════════ A · CONSENSI ═══════════════════════════
@@ -182,28 +188,33 @@ def neurone_B(sis, r, g):
 
 # ═══════════════════════════ C · SCAGLIONI ═══════════════════════════
 def neurone_C(sis, r, g, d):
-    hid, tk = crea_host(g, "c@n.local", "casaC")
+    col_posto = crea_host(g, "c@n.local", "casaC")[0]
+    # casa fuori dalla regione aperta (058 = Lazio): nessun posto a zero, tariffa d'avvio
+    senza_posto = crea_host(g, "c2@n.local", "casaC2", cin="IT058091B4ABC1DEFG")[0]
     bk = bunker(g)
-    for giorni, atteso in ((0, 0), (89, 0), (90, LANCIO_BPS_FASE1), (364, LANCIO_BPS_FASE1),
-                           (365, LANCIO_BPS_REGIME), (900, LANCIO_BPS_REGIME)):
-        invecchia(d, hid, giorni)
-        s, v = g("GET", "/api/bunker/scaglioni_host", None, bk)
-        riga = [x for x in v["host"] if x["host_id"] == hid][0]
-        N("C-scaglioni", "C1 scaglione a %dgg" % giorni, riga["bps"] == atteso,
-          "%d != %d" % (riga["bps"], atteso))
-        oggi = datetime.date.today()
-        s, q = g("POST", "/api/concierge/quote",
-                 {"alloggio_id": "casaC",
-                  "check_in": (oggi + datetime.timedelta(days=2)).isoformat(),
-                  "check_out": (oggi + datetime.timedelta(days=3)).isoformat(), "party": 2})
-        addebitato = q["commissione_cents"] * 10000 // PREZZO
-        N("C-scaglioni", "C2 mostrato==addebitato a %dgg" % giorni,
-          riga["bps"] == addebitato, "mostra %d addebita %d" % (riga["bps"], addebitato))
-        if riga["giorni_al_prossimo"] is not None:
-            atteso_data = (datetime.date.today()
-                           + datetime.timedelta(days=riga["giorni_al_prossimo"])).isoformat()
-            N("C-scaglioni", "C3 data scatto a %dgg" % giorni,
-              riga["prossimo_scatto_il"] == atteso_data)
+    for hid, slug, chi, avvio in ((col_posto, "casaC", "col posto", 0),
+                                  (senza_posto, "casaC2", "senza posto", LANCIO_BPS_AVVIO)):
+        for giorni, atteso in ((0, avvio), (LANCIO_GIORNI_GRATIS - 1, avvio),
+                               (LANCIO_GIORNI_GRATIS, LANCIO_BPS_FASE1), (364, LANCIO_BPS_FASE1),
+                               (365, LANCIO_BPS_REGIME), (900, LANCIO_BPS_REGIME)):
+            invecchia(d, hid, giorni)
+            s, v = g("GET", "/api/bunker/scaglioni_host", None, bk)
+            riga = [x for x in v["host"] if x["host_id"] == hid][0]
+            N("C-scaglioni", "C1 scaglione %s a %dgg" % (chi, giorni), riga["bps"] == atteso,
+              "%d != %d" % (riga["bps"], atteso))
+            oggi = datetime.date.today()
+            s, q = g("POST", "/api/concierge/quote",
+                     {"alloggio_id": slug,
+                      "check_in": (oggi + datetime.timedelta(days=2)).isoformat(),
+                      "check_out": (oggi + datetime.timedelta(days=3)).isoformat(), "party": 2})
+            addebitato = q["commissione_cents"] * 10000 // PREZZO
+            N("C-scaglioni", "C2 mostrato==addebitato %s a %dgg" % (chi, giorni),
+              riga["bps"] == addebitato, "mostra %d addebita %d" % (riga["bps"], addebitato))
+            if riga["giorni_al_prossimo"] is not None:
+                atteso_data = (datetime.date.today()
+                               + datetime.timedelta(days=riga["giorni_al_prossimo"])).isoformat()
+                N("C-scaglioni", "C3 data scatto %s a %dgg" % (chi, giorni),
+                  riga["prossimo_scatto_il"] == atteso_data)
     N("C-scaglioni", "C4 diretto sempre 5%",
       all(x["bps_diretto"] == 500 for x in v["host"]))
 
@@ -237,8 +248,11 @@ def neurone_D(sis, r, g):
     N("D-costi", "D3 importi esatti",
       c["incassate"]["cents"] == tec and c["perdite"]["cents"] == tec)
     N("D-costi", "D4 saldo netto", c["coperto_cents"] == 0)
+    # la NOSTRA tariffa non incassata e' un ricavo mancato; deducibile e' solo il costo vero del gestore
+    mancato, costo = (c[v]["voce_fiscale"] for v in ("perdite", "costo_stripe_irrecuperabile"))
     N("D-costi", "D5 etichetta fiscale esplicita",
-      "IRRECUPERABILE" in c["perdite"]["voce_fiscale"] and "deducibile" in c["perdite"]["voce_fiscale"])
+      "MANCATO" in mancato and "deducibile" not in mancato
+      and "IRRECUPERABILE" in costo and "deducibile" in costo)
 
 
 # ═══════════════════════════ E · DOSSIER ═══════════════════════════

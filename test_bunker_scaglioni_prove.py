@@ -20,27 +20,33 @@ Guardie di questo compartimento:
   - COSTI: la tariffa tecnica di una prenotazione rimborsata finisce nelle PERDITE.
   - DOSSIER: CSV e JSON completi e CERTIFICATI (riga finale con l'impronta).
 """
+import dataclasses
 import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess  # nosec B404
 import tempfile
 import time
+import types
 import unittest
 
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
-from fase98_policy_commissione import (LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
-                                       LANCIO_GIORNI_GRATIS, stato_scaglione)
+from fase98_policy_commissione import (LANCIO_BPS_AVVIO, LANCIO_BPS_FASE1, LANCIO_BPS_REGIME,
+                                       LANCIO_GIORNI_GRATIS, LANCIO_POSTI_ZERO, REGIONI,
+                                       stato_scaglione)
 from fase163_accettazioni import CONTRATTO_HOST_VERSIONE, doc_sha256
 
 PW = "SuperPw@1"
 AK = {"X-Admin-Key": "ak", "X-Forwarded-For": "203.0.113.9", "User-Agent": "Firefox"}
 PSP = 300
 PREZZO = 20000
+LOMBARDO, LAZIALE = "IT012034B4ABC1DEFG", "IT058091C2X5V0ABCD"
 
 
 def _fake_fetch(url, body, headers):
@@ -75,6 +81,7 @@ class BaseSala(unittest.TestCase):
             stripe_success_url="https://x/ok", stripe_cancel_url="https://x/no"))
         self.r = crea_router(self.sis, host_key="hk", admin_key="ak",
                              base_url="https://bookinvip.com")
+        self.assertTrue(self.sis.registro_host.apri_regione("Lombardia"))   # quella di LOMBARDO
 
     def g(self, m, p, b=None, h=None, q=None):
         return self.r.gestisci(m, p, q or {},
@@ -87,7 +94,7 @@ class BaseSala(unittest.TestCase):
         d["X-Bunker-Session"] = o["sessione"]
         return d
 
-    def host(self, email="h@sala.local", slug="casa"):
+    def host(self, email="h@sala.local", slug="casa", cin=LOMBARDO):
         s, c = self.g("POST", "/api/host/registrazione",
                       {"email": email, "password": "password1", "accetta_termini": True,
                        "accetta_clausole": True, "accetta_privacy": True,
@@ -97,7 +104,7 @@ class BaseSala(unittest.TestCase):
         oggi = datetime.date.today()
         self.g("POST", "/api/host/pubblica",
                {"slug": slug, "titolo": "Casa", "citta": "Roma",
-                "paese": "IT", "cin": "IT012034B4ABC1DEFG",
+                "paese": "IT", "cin": cin,
                 "prezzo_notte_cents": PREZZO, "capacita": 4}, tk)
         self.g("POST", "/api/host/disponibilita_range",
                {"alloggio_id": slug, "da": oggi.isoformat(),
@@ -106,10 +113,13 @@ class BaseSala(unittest.TestCase):
         return c["host_id"], tk
 
     def invecchia(self, hid, giorni):
+        """Come se iscrizione e prima casa online fossero di `giorni` fa (il posto resta)."""
+        quando = int(time.time()) - giorni * 86400 - 60
         con = sqlite3.connect(self.db_reg)
         try:
-            con.execute("UPDATE host SET creato_ts=? WHERE host_id=?",
-                        (int(time.time()) - giorni * 86400 - 60, hid))
+            con.execute("UPDATE host SET creato_ts=? WHERE host_id=?", (quando, hid))
+            self.assertEqual(1, con.execute("UPDATE lancio_host SET inizio_ts=? WHERE host_id=?",
+                                            (quando, hid)).rowcount, "nessuna casa online")
             con.commit()
         finally:
             con.close()
@@ -135,10 +145,15 @@ class BaseSala(unittest.TestCase):
 class TestPermessi(BaseSala):
     def test_tutte_le_rotte_403_senza_bunker(self):
         """La sola chiave admin NON basta: sono dati legali e fiscali."""
-        for rotta in ("scaglioni_host", "prove_legali", "costi_tecnici", "export_legale"):
+        for rotta in ("scaglioni_host", "prove_legali", "costi_tecnici", "export_legale",
+                      "regione_lancio"):
             s, o = self.g("GET", "/api/bunker/" + rotta)
             self.assertEqual(s, 403, "%s accessibile senza Bunker: %s" % (rotta, o))
             self.assertEqual(o.get("errore"), "bunker_richiesto")
+        # e aprire una regione sposta soldi: senza Bunker non cambia niente
+        s, o = self.g("POST", "/api/bunker/regione_lancio", {"regione": "Lazio"})
+        self.assertEqual((s, o.get("errore")), (403, "bunker_richiesto"))
+        self.assertEqual("Lombardia", self.sis.registro_host.regione_aperta()["regione"])
 
     def test_field_non_vede_piu_ip_ne_impronta(self):
         """Il pannello operativo mostra lo STATO della prova, mai i dati legali/personali."""
@@ -154,9 +169,18 @@ class TestPermessi(BaseSala):
 
 class TestScaglioni(BaseSala):
     def test_scaglioni_agli_estremi_con_date(self):
+        """Chi ha il posto nella regione aperta: zero fino al bordo, poi la rampa di tutti."""
         hid, _tk = self.host()
+        self._agli_estremi(hid, "promo", 0, "Lombardia", 1)
+
+    def test_scaglioni_agli_estremi_senza_il_posto(self):
+        """Chi e' fuori dalla regione aperta: tariffa d'avvio, stessi bordi e stesse date."""
+        hid, _tk = self.host(cin=LAZIALE)
+        self._agli_estremi(hid, "avvio", LANCIO_BPS_AVVIO, "Lazio", 0)
+
+    def _agli_estremi(self, hid, primo, bps_primo, regione, posto):
         bk = self.bunker()
-        attesi = [(0, "promo", 0, LANCIO_GIORNI_GRATIS), (89, "promo", 0, 1),
+        attesi = [(0, primo, bps_primo, LANCIO_GIORNI_GRATIS), (89, primo, bps_primo, 1),
                   (90, "fase1", LANCIO_BPS_FASE1, 275), (364, "fase1", LANCIO_BPS_FASE1, 1),
                   (365, "regime", LANCIO_BPS_REGIME, None), (900, "regime", LANCIO_BPS_REGIME, None)]
         for giorni, scaglione, bps, al_prossimo in attesi:
@@ -166,6 +190,9 @@ class TestScaglioni(BaseSala):
             v = d["host"][0]
             self.assertEqual(v["scaglione"], scaglione, "a %d giorni" % giorni)
             self.assertEqual(v["bps"], bps, "a %d giorni" % giorni)
+            self.assertEqual((v["regione"], v["posto"]), (regione, posto))
+            self.assertEqual(v["prima_casa_online_il"], datetime.datetime.utcfromtimestamp(
+                self.sis.registro_host.lancio_di(hid)["inizio_ts"]).date().isoformat())
             self.assertEqual(v["giorni_al_prossimo"], al_prossimo, "a %d giorni" % giorni)
             if al_prossimo is None:
                 self.assertEqual(v["prossimo_scatto_il"], "")
@@ -182,37 +209,58 @@ class TestScaglioni(BaseSala):
             self.assertEqual(v["bps_diretto"], 500)      # il diretto non lo tocca la rampa
 
     def test_il_bunker_mostra_ESATTAMENTE_cio_che_il_motore_addebita(self):
-        """La prova che conta: il numero della sala controllo == quello del preventivo."""
-        hid, _tk = self.host()
+        """La prova che conta: il numero della sala controllo == quello del preventivo, per chi
+        ha il posto a zero e per chi non ce l'ha."""
         bk = self.bunker()
-        for giorni in (0, 45, 90, 200, 365, 800):
-            self.invecchia(hid, giorni)
-            s, d = self.g("GET", "/api/bunker/scaglioni_host", None, bk)
-            mostrato = d["host"][0]["bps"]
-            oggi = datetime.date.today()
-            s, q = self.g("POST", "/api/concierge/quote",
-                          {"alloggio_id": "casa",
-                           "check_in": (oggi + datetime.timedelta(days=2)).isoformat(),
-                           "check_out": (oggi + datetime.timedelta(days=3)).isoformat(),
-                           "party": 2})
-            addebitato = q["commissione_cents"] * 10000 // PREZZO
-            self.assertEqual(mostrato, addebitato,
-                             "a %d giorni il Bunker mostra %d bps ma il motore ne addebita %d"
-                             % (giorni, mostrato, addebitato))
+        for slug, cin in (("casa", LOMBARDO), ("casa-lazio", LAZIALE)):
+            hid, _tk = self.host(slug + "@sala.local", slug, cin)
+            for giorni in (0, 45, 90, 200, 365, 800):
+                self.invecchia(hid, giorni)
+                s, d = self.g("GET", "/api/bunker/scaglioni_host", None, bk, {"q": hid})
+                mostrato = d["host"][0]["bps"]
+                oggi = datetime.date.today()
+                s, q = self.g("POST", "/api/concierge/quote",
+                              {"alloggio_id": slug,
+                               "check_in": (oggi + datetime.timedelta(days=2)).isoformat(),
+                               "check_out": (oggi + datetime.timedelta(days=3)).isoformat(),
+                               "party": 2})
+                addebitato = q["commissione_cents"] * 10000 // PREZZO
+                self.assertEqual(mostrato, addebitato,
+                                 "%s a %d giorni: il Bunker mostra %d bps ma il motore ne "
+                                 "addebita %d" % (slug, giorni, mostrato, addebitato))
 
     def test_filtri_e_conteggi(self):
         h1, _ = self.host("a@sala.local", "casa1")
         h2, _ = self.host("b@sala.local", "casa2")
+        h3, _ = self.host("c@sala.local", "casa3", LAZIALE)
         self.invecchia(h1, 0)             # promo
         self.invecchia(h2, 500)           # regime
+        self.invecchia(h3, 0)             # avvio: fuori dalla regione aperta
         bk = self.bunker()
         s, d = self.g("GET", "/api/bunker/scaglioni_host", None, bk)
-        self.assertEqual(d["conteggi"]["promo"], 1)
-        self.assertEqual(d["conteggi"]["regime"], 1)
-        s, d = self.g("GET", "/api/bunker/scaglioni_host", None, bk, {"scaglione": "promo"})
-        self.assertEqual([x["host_id"] for x in d["host"]], [h1])
+        self.assertEqual(d["conteggi"], {"promo": 1, "avvio": 1, "fase1": 0, "regime": 1,
+                                         "ignoti": 0})
+        for scaglione, atteso in (("promo", h1), ("avvio", h3), ("regime", h2)):
+            s, d = self.g("GET", "/api/bunker/scaglioni_host", None, bk,
+                          {"scaglione": scaglione})
+            self.assertEqual([x["host_id"] for x in d["host"]], [atteso], scaglione)
         s, d = self.g("GET", "/api/bunker/scaglioni_host", None, bk, {"q": "b@sala"})
         self.assertEqual([x["host_id"] for x in d["host"]], [h2])
+
+    def test_chi_non_ha_ancora_una_casa_online_non_ha_scadenze(self):
+        """I giorni non sono partiti: una data di scatto sarebbe inventata."""
+        s, c = self.g("POST", "/api/host/registrazione",
+                      {"email": "senza@sala.local", "password": "password1",
+                       "accetta_termini": True, "accetta_clausole": True,
+                       "accetta_privacy": True, "doc_sha256": doc_sha256(),
+                       "versione": CONTRATTO_HOST_VERSIONE})
+        self.assertEqual(s, 201, c)
+        s, d = self.g("GET", "/api/bunker/scaglioni_host", None, self.bunker())
+        v = d["host"][0]
+        self.assertEqual((v["scaglione"], v["posto"], v["regione"]), ("avvio", 0, ""))
+        self.assertEqual((v["prima_casa_online_il"], v["prossimo_scatto_il"]), ("", ""))
+        self.assertIsNone(v["giorni_al_prossimo"])
+        self.assertTrue(v["registrato_il"])
 
     def test_indicatore_riaccettazione(self):
         """Chi non e' in regola con la versione CORRENTE del contratto deve risultare
@@ -430,11 +478,30 @@ class TestDossierLegale(BaseSala):
         self.assertEqual(dati["prove_manomesse"], 0)
         h = dati["host"][0]
         self.assertEqual(h["scaglione"], "regime")
+        self.assertEqual((h["regione_lancio"], h["posto_zero"]), ("Lombardia", 1))
+        self.assertTrue(h["prima_casa_online_utc"].startswith(
+            (datetime.datetime.utcnow() - datetime.timedelta(days=400, seconds=60))
+            .date().isoformat()), h["prima_casa_online_utc"])
         self.assertEqual(h["commissione_marketplace_pct"], "10.00")
         self.assertEqual(h["contratto_ip"], "203.0.113.9")
         self.assertEqual(len(h["contratto_firma_hmac_sha256"]), 64)
         self.assertEqual(h["clausole_vessatorie"], "SI")
         self.assertEqual(dati["tariffa_tecnica"]["bps"], PSP)
+
+    def test_il_dossier_dice_quando_cambia_la_tariffa_solo_a_chi_ha_una_casa_online(self):
+        online, _tk = self.host()
+        self.invecchia(online, 10)
+        s, c = self.g("POST", "/api/host/registrazione",
+                      {"email": "senza@sala.local", "password": "password1",
+                       "accetta_termini": True, "accetta_clausole": True,
+                       "accetta_privacy": True, "doc_sha256": doc_sha256(),
+                       "versione": CONTRATTO_HOST_VERSIONE})
+        self.assertEqual(s, 201, c)
+        s, d = self.g("GET", "/api/bunker/export_legale", None, self.bunker(),
+                      {"formato": "json"})
+        dati = json.loads(d["contenuto"].split("\n# FINE DOSSIER")[0])
+        self.assertEqual({h["host_id"]: h["giorni_al_prossimo_scatto"] for h in dati["host"]},
+                         {online: LANCIO_GIORNI_GRATIS - 10, c["host_id"]: None})
 
     def test_dossier_dichiara_le_prove_manomesse(self):
         hid, _tk = self.host()
@@ -451,22 +518,155 @@ class TestDossierLegale(BaseSala):
         self.assertEqual(dati["host"][0]["contratto_integra"], "NO")
 
 
+class TestRegioneDiLancio(BaseSala):
+    """Voce 322: la regione dei primi venti a zero la apre il fondatore dal bunker, e le pagine
+    pubbliche dicono quella vera e i posti che restano davvero."""
+
+    def _regione(self, bk):
+        s, d = self.g("GET", "/api/bunker/regione_lancio", None, bk)
+        self.assertEqual(s, 200, d)
+        return d
+
+    def _pubblico(self):
+        return self.r.gestisci("GET", "/api/lancio", {}, None, {})     # senza nessuna chiave
+
+    def test_il_bunker_la_mostra_e_la_cambia_e_chi_ha_il_posto_lo_tiene(self):
+        h1, _ = self.host("a@sala.local", "casa1")
+        bk = self.bunker()
+        d = self._regione(bk)
+        self.assertEqual((d["regione"], d["posti"], d["presi"], d["liberi"]),
+                         ("Lombardia", LANCIO_POSTI_ZERO, 1, LANCIO_POSTI_ZERO - 1))
+        self.assertEqual(d["regioni"], sorted(REGIONI))
+        s, d = self.g("POST", "/api/bunker/regione_lancio", {"regione": "Lazio"}, bk)
+        self.assertEqual((s, d["impostato"], d["regione"], d["presi"], d["liberi"]),
+                         (200, True, "Lazio", 0, LANCIO_POSTI_ZERO), d)
+        h2, _ = self.host("b@sala.local", "casa2", LAZIALE)
+        h3, _ = self.host("c@sala.local", "casa3", LOMBARDO)     # la Lombardia ora e' chiusa
+        s, d = self.g("GET", "/api/bunker/scaglioni_host", None, bk)
+        visti = {v["host_id"]: (v["scaglione"], v["regione"], v["posto"]) for v in d["host"]}
+        self.assertEqual(visti, {h1: ("promo", "Lombardia", 1), h2: ("promo", "Lazio", 1),
+                                 h3: ("avvio", "Lombardia", 0)})
+        self.assertEqual(self._regione(bk)["presi"], 1)
+
+    def test_ogni_riquadro_si_legge_entrando_con_la_password_e_rientrando_da_admin(self):
+        """Voce 452: chi arrivava da `admin.html` trovava il menu delle regioni VUOTO, perche' al
+        rientro la pagina leggeva solo il primo riquadro. Si eseguono i due ingressi veri."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy", "bunker.html"),
+                  encoding="utf-8") as f:
+            pagina = f.read()
+        riquadri = sorted(set(re.findall(r"async function (\w+Stato|aaLista|aggiorna)\(", pagina)))
+        self.assertIn("rlStato", riquadri)
+        self.assertGreaterEqual(len(riquadri), 7, "i riquadri della sala non si trovano piu'")
+        entra = re.search(r"^async function entra\(\)\{.*?(?=^function esci\()", pagina, re.S | re.M)
+        rientra = re.search(r"^try\{\s*var _s=sessionStorage.*?^\}catch.*?$", pagina, re.S | re.M)
+        self.assertTrue(entra and rientra, "gli ingressi della sala non si trovano piu'")
+        finti = "\n".join("function %s(){visti.push('%s');}" % (n, n)
+                          for n in riquadri + ["avviaTimer"])
+        programma = """
+const visti = [], T = {}, console_ = console;
+const el = {value:'x', textContent:'', classList:{add(){}, remove(){}}};
+const $ = () => el;
+const sessionStorage = {getItem: k => k.endsWith('_exp') ? String(Date.now()+60000) : 'gettone',
+                        setItem(){}, removeItem(){}};
+const fetch = async () => ({status:200, json: async () => ({sessione:'s', scade_tra_sec:900})});
+let SESS='', EXP=0, USCITA=null;
+%s
+%s
+(async () => {
+  await entra(); const password = visti.splice(0).sort();
+%s
+  console_.log(JSON.stringify([password, visti.sort(), el.textContent]));
+})();
+""" % (finti, entra.group(0), rientra.group(0))
+        e = subprocess.run([node, "-"], input=programma, capture_output=True,  # nosec B603  # noqa: S603
+                           text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(0, e.returncode, e.stderr[-900:])
+        attesi = sorted(riquadri + ["avviaTimer"])
+        self.assertEqual(json.loads(e.stdout), [attesi, attesi, ""])
+
+    def test_un_comando_sbagliato_non_cambia_la_regione(self):
+        bk = self.bunker()
+        for corpo, stato, errore in (
+                ({}, 400, "json_non_valido"), ([], 400, "json_non_valido"),
+                (None, 400, "json_non_valido"), ({"regione": 7}, 400, "json_non_valido"),
+                ({"regione": ["Lazio"]}, 400, "json_non_valido"),
+                ({"regione": ""}, 422, "regione_non_valida"),
+                ({"regione": "lazio"}, 422, "regione_non_valida"),
+                ({"regione": "Baviera\r\nfalso"}, 422, "regione_non_valida")):
+            with self.subTest(corpo=corpo):
+                s, d = self.g("POST", "/api/bunker/regione_lancio", corpo, bk)
+                self.assertEqual((s, d.get("errore")), (stato, errore))
+        self.assertEqual("Lombardia", self._regione(bk)["regione"])
+
+    def test_una_regione_non_scritta_o_non_leggibile_non_si_racconta(self):
+        bk = self.bunker()
+        reg = self.sis.registro_host
+        reg.apri_regione, vera = (lambda regione: False), reg.apri_regione
+        s, d = self.g("POST", "/api/bunker/regione_lancio", {"regione": "Lazio"}, bk)
+        self.assertEqual((s, d["impostato"], d["regione"]), (500, False, "Lombardia"))
+        reg.apri_regione = vera
+        reg.regione_aperta = lambda: None
+        self.assertEqual(503, self.g("GET", "/api/bunker/regione_lancio", None, bk)[0])
+        self.assertEqual(503, self._pubblico()[0])
+        self.sis.registro_host = None
+        self.assertEqual(503, self.g("POST", "/api/bunker/regione_lancio",
+                                     {"regione": "Lazio"}, bk)[0])
+
+    def test_la_risposta_pubblica_dice_la_regione_e_i_posti_veri(self):
+        self.host()
+        self.assertEqual(self._pubblico(), (200, {
+            "regione": "Lombardia", "posti": LANCIO_POSTI_ZERO, "liberi": LANCIO_POSTI_ZERO - 1}))
+        con = sqlite3.connect(self.db_reg)
+        try:                                     # tutti i posti presi: restano zero, mai meno
+            con.executemany("INSERT INTO lancio_host (host_id, regione, posto, inizio_ts) "
+                            "VALUES (?,'Lombardia',?,1)",
+                            [("h_%d" % n, n) for n in range(2, LANCIO_POSTI_ZERO + 1)])
+            con.commit()
+        finally:
+            con.close()
+        self.assertEqual(0, self._pubblico()[1]["liberi"])
+        # promozione spenta: nessuna pagina deve promettere una regione
+        self.sis.config = dataclasses.replace(self.sis.config, promo_lancio_attiva=False)
+        self.assertEqual((200, {"regione": "", "posti": 0, "liberi": 0}), self._pubblico())
+        # impostazioni che non lo dicono, o che mancano del tutto: nel dubbio non si promette
+        for config in (types.SimpleNamespace(), None):
+            self.sis.config = config
+            self.assertEqual((200, {"regione": "", "posti": 0, "liberi": 0}), self._pubblico())
+
+    def test_nessuna_regione_aperta_nessuno_zero(self):
+        con = sqlite3.connect(self.db_reg)
+        try:
+            con.execute("DELETE FROM lancio_regioni")
+            con.commit()
+        finally:
+            con.close()
+        self.assertEqual((200, {"regione": "", "posti": LANCIO_POSTI_ZERO, "liberi": 0}),
+                         self._pubblico())
+        hid, _ = self.host()
+        s, d = self.g("GET", "/api/bunker/scaglioni_host", None, self.bunker())
+        self.assertEqual((d["host"][0]["scaglione"], d["host"][0]["posto"]), ("avvio", 0))
+
+
 class TestFonteUnica(unittest.TestCase):
     """Il calcolo dello scaglione deve vivere in UN SOLO posto (fase98)."""
 
     def test_stato_scaglione_e_deterministico(self):
-        for giorni, atteso in ((0, 0), (89, 0), (90, LANCIO_BPS_FASE1),
-                               (364, LANCIO_BPS_FASE1), (365, LANCIO_BPS_REGIME)):
-            self.assertEqual(stato_scaglione(giorni)["bps"], atteso)
+        for posto, primo in ((True, 0), (False, LANCIO_BPS_AVVIO)):
+            for giorni, atteso in ((0, primo), (89, primo), (90, LANCIO_BPS_FASE1),
+                                   (364, LANCIO_BPS_FASE1), (365, LANCIO_BPS_REGIME)):
+                self.assertEqual(stato_scaglione(giorni, posto_zero=posto)["bps"], atteso)
 
     def test_fail_safe_anzianita_ignota(self):
         for cattivo in (None, -1, "ieri", True, 3.5):
-            st = stato_scaglione(cattivo)
+            st = stato_scaglione(cattivo, posto_zero=True)
             self.assertEqual(st["bps"], LANCIO_BPS_REGIME, "%r regala lo 0%%" % (cattivo,))
             self.assertFalse(st["anzianita_nota"])
 
     def test_rampa_mai_oltre_il_regime_configurato(self):
-        for regime in (500, 800, 1000, 1500):
+        for regime in (200, 500, 800, 1000, 1500):      # 200: piu' basso della tariffa d'avvio
             for giorni in (0, 90, 200, 400):
                 st = stato_scaglione(giorni, bps_regime_config=regime)
                 self.assertLessEqual(st["bps"], regime,

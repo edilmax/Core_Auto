@@ -254,6 +254,46 @@ class TestNessunaCifraOrfana(unittest.TestCase):
         self.assertEqual(anomalie, [], "cifre non allineate al motore nelle pagine utente:\n"
                                        + "\n".join(anomalie))
 
+    # «15–20%»: le tariffe degli altri si scrivono cosi', le nostre sono una cifra sola
+    FORBICE = re.compile(r"\d{1,2}(?:[.,]\d+)?\s?[–—~-]\s?\d{1,2}(?:[.,]\d+)?\s?%")
+
+    def _fuori_dal_motore(self, testo):
+        """Voce 315 (b): si guarda pezzo per pezzo, e un concorrente nominato fa saltare solo la
+        sua forbice. Rende (i pezzi con una cifra che il motore non conosce, quanti ne nominano
+        uno): nelle pagine tradotte una riga e' una lingua intera, e la prova qui sopra la salta."""
+        from fase188_paga_struttura import SERVIZIO_BPS
+        from fase98_policy_commissione import LANCIO_BPS_AVVIO
+        estera = int(re.search(r'PAGAMENTO_BPS_ESTERA", "(\d+)"', _leggi("main_casavip.py")).group(1))
+        ammesse = {0, 100} | {b // 100 for b in (
+            BPS_DIRETTO, LANCIO_BPS_AVVIO, LANCIO_BPS_FASE1, LANCIO_BPS_REGIME, SERVIZIO_BPS,
+            _psp_bps_default(), estera)}
+        trovati, con_altri = [], 0
+        for pezzo in TestLoZeroDiceSempreAQuantiEQuantoPaganoGliAltri._pezzi(testo):
+            if not (self.PERC.search(pezzo) and self.KW_COSTO.search(pezzo)) \
+                    or self.KW_ALTRO.search(pezzo):
+                continue
+            con_altri += bool(self.KW_ALTRUI.search(pezzo))
+            if {int(x) for x in self.PERC.findall(self.FORBICE.sub(" ", pezzo))} - ammesse:
+                trovati.append(pezzo.strip()[:140])
+        return trovati, con_altri
+
+    def test_un_concorrente_nominato_non_copre_le_cifre_nostre(self):
+        trovati, con_altri = [], 0
+        for nome in sorted(os.listdir(os.path.join(BASE, "deploy"))):
+            if nome.endswith(".html"):
+                t, c = self._fuori_dal_motore(_leggi("deploy/" + nome))
+                trovati += ["%s | %s" % (nome, x) for x in t]
+                con_altri += c
+        self.assertEqual([], trovati)
+        self.assertGreater(con_altri, 20, "nessun pezzo nomina un concorrente: non ha guardato niente")
+        # e grida: la stessa pagina con una nostra tariffa sbagliata accanto al nome di un altro
+        pagina = _leggi("deploy/kit-marketing.html")
+        nostra = "%d%%" % (LANCIO_BPS_REGIME // 100)
+        guasta = "\n".join(r.replace(nostra, "12%") if self.KW_ALTRUI.search(r) else r
+                           for r in pagina.splitlines())
+        self.assertNotEqual(pagina, guasta, "guasto non messo: la prova non dimostra niente")
+        self.assertGreater(len(self._fuori_dal_motore(guasta)[0]), 7)
+
     def test_radice_solo_cinque_documenti_ufficiali(self):
         """RIASSETTO 2026-07-20: in radice restano SOLO i 5 file ufficiali. Le strategie e i
         report storici stanno in `_archivio/` (cifre superate, non vanno seguite)."""
@@ -483,8 +523,10 @@ class TestTerminiPubblici(unittest.TestCase):
                          "i termini non nominano la tariffa tecnica")
         self.assertRegex(t, r"SEMPRE DOVUTA|sempre dovuta",
                          "non dicono che e' SEMPRE dovuta")
-        self.assertRegex(t, r"0%\s+per i primi 90 giorni",
-                         "non dichiarano i 90 giorni a commissione zero")
+        # A quanti spetta lo zero e quanto pagano gli altri lo pretende, in ogni lingua,
+        # TestLoZeroDiceSempreAQuantiEQuantoPaganoGliAltri.
+        self.assertRegex(t, r"primi %d\s+giorni[^;]*?\b0%%\s+per\s+i\s+primi" % LANCIO_GIORNI_GRATIS,
+                         "non dichiarano i giorni a commissione zero")
         self.assertIn("Stripe", t, "non nominano il gestore di pagamento")
 
     def test_i_termini_dicono_il_3_in_tutte_le_lingue(self):
@@ -983,6 +1025,129 @@ class TestLOspiteNonPagaSempreIlPrezzoPulito(unittest.TestCase):
             with self.subTest(testo[:40]):
                 self.assertNotRegex(testo, totale)
                 self.assertRegex(testo, r"(?<!\d)%d(?!\d)" % FINESTRA_ORE_DEFAULT)
+
+
+class TestLoZeroDiceSempreAQuantiEQuantoPaganoGliAltri(unittest.TestCase):
+    """Voci 315 e 322: lo zero dei primi mesi e' per un numero chiuso di host della regione
+    aperta, tutti gli altri pagano la tariffa d'avvio. Una frase che promette lo zero e tace una
+    delle due cose arruola un host con una promessa che il motore non mantiene: e' cio' che
+    dicevano le pagine, le email, il contratto e i post fino al 29/12/2026."""
+
+    # Il pannello del fondatore non arruola nessuno, e il conto dei posti lo riceve dal server.
+    NON_PER_GLI_HOST = ("bunker.html",)
+    DIZIONARI = ("host.html", "diventa-host.html", "kit-marketing.html", "commissioni.html")
+
+    @staticmethod
+    def _percento(bps):
+        return re.compile(r"(?<![\d.,])%d\s?%%" % (bps // 100))
+
+    @classmethod
+    def _regola(cls):
+        """Le tre cifre che devono stare insieme, prese dal motore."""
+        from fase98_policy_commissione import LANCIO_BPS_AVVIO, LANCIO_POSTI_ZERO
+        return (re.compile(r"(?<!\d)%d(?!\d)" % LANCIO_GIORNI_GRATIS), cls._percento(0),
+                re.compile(r"(?<![\d.,])%d(?!\d|\s?%%|[.,]\d)" % LANCIO_POSTI_ZERO),
+                cls._percento(LANCIO_BPS_AVVIO))
+
+    @staticmethod
+    def _pezzi(testo):
+        """Cio' che si legge in un colpo solo: un paragrafo, una voce d'elenco, una frase della
+        pagina o del suo dizionario. La regola detta tre schermate piu' in la' non vale."""
+        testo = re.sub(r"</?(?:b|strong|i|em|span|small|br)\b[^>]*>", " ", testo)
+        return re.split(r"\n\s*\n|\n\s*[•・*-]|[\"`<>]", testo.replace("\\n", "\n"))
+
+    def _composti(self):
+        """(nome, testo) di tutto quello che il motore scrive a chi affitta, lingua per lingua."""
+        import fase200_campagna_persuasiva as campagna
+        import fase89_jurisdiction_outreach as inviti
+        from fase139_chatbot_guest import crea_chatbot_guest
+        from fase86_email import LINGUE, corpo_benvenuto_host_html
+        tutti = [("contratto " + lg, testo) for lg, testo in CONTRATTO_HOST.items()]
+        tutti += [("termini " + lg, TL.testo_termini(lg)) for lg in TL.lingue_disponibili()]
+        tutti += [("benvenuto " + lg, corpo_benvenuto_host_html("https://bookinvip.com/host.html",
+                                                                lingua=lg)) for lg in LINGUE]
+        chi = inviti.Contatto(nome="Anna", email="anna@casamare.it", paese="IT")
+        for nome, scrivi, modelli in (
+                ("invito Emilia", inviti.componi_email_prima_emilia, inviti._TEMPLATE),
+                ("invito Roma", inviti.componi_email_prima_roma, inviti._TEMPLATE_ROMA)):
+            tutti += [("%s %s" % (nome, lg),
+                       scrivi(chi, LANCIO_BPS_REGIME, link_opt_out="https://bookinvip.com/stop",
+                              lingua=lg)[2]) for lg in sorted(modelli)]
+        chat = crea_chatbot_guest()
+        tutti += [("chat it", chat._host_home(True)["risposta"]),
+                  ("chat en", chat._host_home(False)["risposta"])]
+        angolo = campagna.ANGOLI[0]
+        tutti += [("istruzioni dei post " + lg,
+                   campagna.GeneratoreCampagna._prompt_ai(angolo, "Roma", lg)) for lg in ("it", "en")]
+        return tutti
+
+    def _post(self):
+        """I post pronti della campagna: uno per leva, nelle due lingue di ripiego."""
+        from fase200_campagna_persuasiva import crea_generatore_campagna
+        return [("post %s %s" % (lg, p["chiave"]), p["didascalia"]) for lg in ("it", "en")
+                for p in crea_generatore_campagna().genera_giro_completo(citta="Roma", lingua=lg)]
+
+    def _pagine(self):
+        """(nome, testo): ogni pagina servita, e a parte ogni lingua dei suoi dizionari."""
+        tutte = []
+        for nome in sorted(os.listdir(os.path.join(BASE, "deploy"))):
+            if not nome.endswith((".html", ".js")) or nome in self.NON_PER_GLI_HOST:
+                continue
+            fuori = []
+            pagina = re.sub(r"<style\b.*?</style>", "", _leggi("deploy/" + nome), flags=re.S)
+            for riga in pagina.split("\n"):
+                lingua = re.match(r"\s*(it|en|es|fr|de|pt|ja|zh):\{", riga)
+                if lingua and nome in self.DIZIONARI:
+                    tutte.append(("%s %s" % (nome, lingua.group(1)), riga))
+                else:
+                    fuori.append(riga)
+            tutte.append((nome, "\n".join(fuori)))
+        return tutte
+
+    def _promesse(self, testo):
+        """(giuste, monche): i pezzi che promettono lo zero per i giorni della promozione."""
+        giorni, zero, posti, avvio = self._regola()
+        giuste, monche = [], []
+        for pezzo in self._pezzi(testo):
+            if giorni.search(pezzo) and zero.search(pezzo):
+                intera = posti.search(pezzo) and avvio.search(pezzo)
+                (giuste if intera else monche).append(" ".join(pezzo.split())[:110])
+        return giuste, monche
+
+    def test_ogni_promessa_di_zero_dice_a_quanti_e_quanto_pagano_gli_altri(self):
+        tutti = (self._composti() + self._post() + self._pagine()
+                 + [("README.md", _leggi("README.md"))])
+        monche = ["%s: «%s»" % (nome, frase) for nome, testo in tutti
+                  for frase in self._promesse(testo)[1]]
+        self.assertEqual([], monche)
+
+    def test_la_regola_intera_c_e_in_ogni_testo_per_chi_affitta(self):
+        """Il silenzio non e' trasparenza: chi parla di commissioni a un host dice la regola per
+        intero, con la tariffa tecnica (percentuale e quota fissa) nello stesso testo."""
+        dizionari = [(n, t) for n, t in self._pagine() if n.split(" ")[0] in self.DIZIONARI]
+        self.assertEqual(len(dizionari), len(self.DIZIONARI) * 9, "otto lingue e la pagina")
+        zitti = [nome for nome, testo in self._composti() + dizionari
+                 + [("README.md", _leggi("README.md"))]
+                 if not (self._promesse(testo)[0] and re.search(RX_TECNICA, testo)
+                         and re.search(r"0[.,]25", testo))]
+        self.assertEqual([], zitti)
+
+    def test_un_post_che_promette_lo_zero_nomina_la_tariffa_tecnica(self):
+        promettono = [(n, t) for n, t in self._post() if self._percento(0).search(t)]
+        self.assertTrue(promettono, "nessun post promette lo zero: la prova non guarda niente")
+        self.assertEqual([], [n for n, t in promettono
+                              if not (re.search(RX_TECNICA, t) and re.search(r"0[.,]25", t))])
+
+    def test_le_tre_promesse_ritirate_non_tornano(self):
+        """La tariffa «bloccata» che nessuno bloccava, la tariffa tecnica chiamata costo della
+        carta con la cifra di prima, e il confronto coi colossi piu' largo delle nostre fonti."""
+        ritirate = re.compile(
+            r"tariffa bloccata|locked rate|tarifa bloqueada|tarif bloqué|fixierter Tarif|料金固定|费率锁定"
+            r"|(?<![\d.,])3\s?%\s?(?:della|for the|de la|für die|do) (?:carta|card|tarjeta|carte|Karte|cartão)"
+            r"|カードの3\s?%|刷卡的3\s?%|18\s?[–-]\s?25\s?%")
+        tutti = self._composti() + self._post() + self._pagine()
+        self.assertEqual([], ["%s: %s" % (nome, m.group(0)) for nome, testo in tutti
+                              for m in ritirate.finditer(testo)])
 
 
 if __name__ == "__main__":

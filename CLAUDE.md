@@ -339,8 +339,9 @@ giorno.)*
 **4. I numeri non si inventano e non si ricordano a memoria: si verificano nel codice.**
 Verità corrente (se cambia nel codice, va aggiornata anche nel `README.md`, e una guardia
 automatica fa fallire la suite se i due divergono):
-- commissione host: **0%** primi 90 giorni · **8%** fino a 1 anno · **10%** a regime
-  (marketplace) · **5%** sempre sul link diretto · **0%** a carico dell'ospite;
+- commissione host (marketplace): nei primi 90 giorni dalla prima casa online **0%** ai primi 20
+  host della regione aperta e **3%** agli altri · **8%** fino a 1 anno · **10%** a regime ·
+  **5%** sempre sul link diretto · **0%** a carico dell'ospite;
 - **tariffa tecnica 5% + 0,25 € SEMPRE dovuta dall'host** — **7% + 0,25 €** se l'annuncio è
   prezzato in valuta diversa dall'euro (il gateway deve convertire) — anche a commissione 0%.
   ⛔ Era «3%, margine piattaforma zero»: **misurato sotto costo il 2026-08-09**

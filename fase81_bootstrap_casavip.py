@@ -48,7 +48,7 @@ class ConfigCasaVIP:
     db_inventario: str = ":memory:"
     valuta: str = "EUR"
     commissione_bps: int = 1000         # commissione CORE marketplace in basis-point: 10% a regime
-    promo_lancio_attiva: bool = False   # rampa di lancio 0%->8%->10% per anzianità host (land-grab; attivare al go-live)
+    promo_lancio_attiva: bool = False   # rampa di lancio per anzianità host e posto nella regione aperta (fase98)
     psp_bps: int = 0                    # costo carta a carico HOST (bps); default 0, la PROD lo mette via main
     psp_bps_valuta_estera: int = 0      # idem su annunci NON in euro: Stripe converte e aggiunge il 2%
     psp_fisso_cents: int = 0            # quota FISSA per transazione (Stripe: percentuale + 0,25 EUR)
@@ -279,7 +279,8 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
 
     def _comm_alloggio(netto: int, slug: str, fonte: str = "marketplace") -> int:
         # per-fonte: 'diretto' (cliente dell'host) -> 5%; 'marketplace' -> 10% a regime
-        # (rampa di lancio per anzianita' host quando promo_lancio_attiva: 0% -> 8% -> 10%).
+        # (rampa di lancio dalla prima casa online quando promo_lancio_attiva: zero per chi ha
+        # il posto nella regione aperta, tariffa d'avvio per gli altri, poi uguale per tutti).
         try:
             from fase98_policy_commissione import (commissione_bps_fonte, commissione_cents,
                                                    stato_scaglione)
@@ -301,9 +302,17 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
                         # la vetrina e il pannello super-admin -> il numero ADDEBITATO e il
                         # numero MOSTRATO non possono divergere. La rampa finisce sulla
                         # commissione CONFIGURATA (non su un 10% fisso) e non la supera mai.
+                        lancio = reg.lancio_di(hid)
+                        if lancio["giorni"] is not None and lancio["inizio_ts"] is None:
+                            # casa online ma messa online mai scritta (archivio occupato in
+                            # quel momento): la si scrive adesso, se no i giorni della rampa
+                            # non partirebbero mai.
+                            online = catalogo.dettaglio(slug)
+                            if online:
+                                lancio = reg.prima_casa_online(hid, online.get("cin"))
                         bps_mkt = stato_scaglione(
-                            reg.giorni_da_registrazione(hid),
-                            promo_attiva=True, bps_regime_config=_bps)["bps"]
+                            lancio["giorni"], promo_attiva=True, bps_regime_config=_bps,
+                            posto_zero=lancio["posto"] > 0)["bps"]
             bps = commissione_bps_fonte(fonte, numero, bps_marketplace=bps_mkt)
             return commissione_cents(netto, bps)
         except Exception:

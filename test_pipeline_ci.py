@@ -17615,6 +17615,83 @@ class TestLEsameDelCinNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
 
 
+class TestLEsameDelloZeroAiPrimiVentiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_zero_venti.py` (Blocco 4, voci 315 e 322: lo zero solo ai
+    primi venti host della regione aperta). L'esame si ESEGUE, sano e con ogni guasto dentro: ogni
+    guasto deve far nominare il SUO anello, e nessun anello puo' restare senza un guasto."""
+
+    TESTI = ("pagine, email e contratto dicono a quanti va lo zero, quanto pagano gli altri e la "
+             "tariffa tecnica",)
+    ANELLI_ROTTI = {
+        "zero-a-tutti": ("senza una regione aperta nessuno ha lo zero",),
+        "posti-senza-fine": ("il ventesimo host ha lo zero e il ventunesimo paga la tariffa d'avvio",),
+        "regione-non-guardata": ("una casa fuori dalla regione aperta paga la tariffa d'avvio e non "
+                                 "prende il posto",),
+        "giorni-dall-iscrizione": ("i giorni partono dalla prima casa online, non dall'iscrizione",),
+        "la-seconda-casa-riparte": ("una seconda casa non fa ripartire i giorni e non prende un altro "
+                                    "posto",),
+        "zero-per-sempre": ("finiti i primi mesi la rampa e' uguale per tutti",),
+        "posto-perso": ("aperta la regione dopo, chi ha il posto lo tiene e i posti nuovi sono li'",),
+        "bozza-conta": ("una bozza non prende il posto, la casa online si'",),
+        "pannello-senza-porta": ("la regione la apre solo il fondatore dal pannello",),
+        "posti-inventati": ("il sito dice quanti posti restano davvero",),
+        "host-vede-altro": ("l'host legge nel suo pannello la commissione che paga davvero",),
+        "promozione-spenta": ("i giorni partono dalla prima casa online, non dall'iscrizione",
+                              "il ventesimo host ha lo zero e il ventunesimo paga la tariffa d'avvio"),
+        "tecnica-regalata": ("la tariffa tecnica si paga sempre, anche con la commissione a zero",),
+        "contratto-monco": TESTI,
+        "pagina-monca": TESTI,
+        "posto-a-due": ("il posto di chi se n'e' andato vale per uno solo di quelli che prendono la "
+                        "sua casa",),
+        "impronte-alla-fine": ("un secondo account sulla stessa casa non ha un altro zero e non "
+                               "prende un posto",
+                               "sospendere la casa prima di cancellarsi non fa ripartire i giorni"),
+        "casa-di-un-altro": ("chi prende la casa di un ex host tiene i giorni e il posto suoi",),
+    }
+
+    def _esame(self):
+        return self._carica("esame_zero_venti.py", "_esame_zero_venti_sotto_guardia")
+
+    def test_SANO_E_VERDE_E_OGNI_GUASTO_NOMINA_IL_SUO_ANELLO(self):
+        e = self._esame()
+        self.assertEqual(set(e.GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_zero_venti.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        self.assertEqual(codice, 0, testo[-3000:])
+        self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        self.assertEqual(set(re.findall(r"(?m)^  OK {5}(.+?)\s*$", testo)),
+                         {nome for nomi in self.ANELLI_ROTTI.values() for nome in nomi},
+                         "un anello che nessun guasto fa diventare rosso non dimostra niente")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                self.assertNotIn("PREMESSA MANCANTE", testo)
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_NON_SI_SCRIVE_E_UN_GUASTO_NEMMENO(self):
+        from unittest import mock
+        e = self._esame()
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno pubblica")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "zero-a-tutti"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno pubblica", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
 class TestLEsameDelPannelloSoldiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_pannello_soldi.py`, l'attrezzo della casella «il pannello
     dice sempre la verita' sui suoi soldi (nessun saldo stimato)» (Blocco 7, chat A 2026-09-07).

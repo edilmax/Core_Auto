@@ -44,6 +44,7 @@ def _salva(fatte):
 
 
 def main():
+    G.fermati_se_lo_zero_e_promesso_a_tutti()
     os.chdir("/var/www/bookinvip")
     fatte = _stato()
     coda = [t for t in G.TAPPE

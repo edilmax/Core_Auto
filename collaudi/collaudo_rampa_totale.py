@@ -2,7 +2,8 @@
 
 Metodi indipendenti (se uno sbaglia, un altro lo becca):
   M1 DIFFERENZIALE  - un oracolo RI-CALCOLA la commissione da zero e la confronta col motore
-                      su centinaia di combinazioni (eta' x prezzo x canale x promo x config).
+                      su centinaia di combinazioni (posto a zero o no x eta' x prezzo x canale x
+                      promo x config).
   M2 SCAGLIONI      - i bordi esatti (89/90 e 364/365) al giorno preciso.
   M3 MONOTONIA      - la commissione non scende mai al crescere dell'eta' e non supera il regime.
   M4 CONCORRENZA    - host di eta' DIVERSE prenotano insieme: nessuna contaminazione fra host.
@@ -13,6 +14,7 @@ Metodi indipendenti (se uno sbaglia, un altro lo becca):
 """
 import concurrent.futures as cf
 import datetime
+import itertools
 import json
 import os
 import random
@@ -54,13 +56,13 @@ def viol(k, n=1, det=""):
 
 
 # ── ORACOLO INDIPENDENTE (M1): riscrivo la regola da zero, senza guardare il motore ──
-def oracolo_bps(giorni, canale, promo, bps_regime):
+def oracolo_bps(giorni, canale, promo, bps_regime, posto):
     if str(canale).lower() == "diretto":
         return 500                                   # 5% sempre
     if not promo:
         return bps_regime
     if giorni < 90:
-        return 0
+        return 0 if posto else min(300, bps_regime)
     if giorni < 365:
         return min(800, bps_regime)
     return bps_regime
@@ -77,6 +79,8 @@ def costruisci(promo=True, bps=1000, psp=PSP):
         commissione_bps=bps, psp_bps=psp, promo_lancio_attiva=promo,
         stripe_secret_key="sk", stripe_webhook_secret="whsec_x",
         stripe_success_url="https://x/ok", stripe_cancel_url="https://x/no"))
+    if not sis.registro_host.apri_regione("Lombardia"):
+        raise RuntimeError("la regione di lancio non si e' aperta: misura non valida")
     r = crea_router(sis, host_key="hk", admin_key="ak", base_url="https://bookinvip.com")
     return d, sis, r, d + "/r.db"
 
@@ -85,7 +89,13 @@ def G(r, m, p, b=None, h=None):
     return r.gestisci(m, p, {}, json.dumps(b) if b is not None else None, h or {})
 
 
-def crea_host(r, email, slug, prezzo):
+CASE = itertools.count(1)
+
+
+def crea_host(r, email, slug, prezzo, posto=True):
+    """`posto`: la casa sta nella regione aperta (CIN di Varese) o fuori (CIN di Roma). Ogni casa
+    ha il SUO CIN: quella di un altro porta con se' i giorni di quell'altro (voce 452)."""
+    cin = "IT%sB4ABC1D%03d" % ("012034" if posto else "058091", next(CASE))
     s, c = G(r, "POST", "/api/host/registrazione",
              {"email": email, "password": "password1", "accetta_termini": True,
               "accetta_clausole": True, "accetta_privacy": True, "doc_sha256": doc_sha256(),
@@ -95,7 +105,7 @@ def crea_host(r, email, slug, prezzo):
     o = datetime.date.today()
     s, x = G(r, "POST", "/api/host/pubblica",
              {"slug": slug, "titolo": "Casa " + slug, "citta": "Roma",
-              "paese": "IT", "cin": "IT012034B4ABC1DEFG",
+              "paese": "IT", "cin": cin,
               "prezzo_notte_cents": prezzo, "capacita": 6}, tk)
     assert s == 201, x
     G(r, "POST", "/api/host/disponibilita_range",
@@ -105,14 +115,24 @@ def crea_host(r, email, slug, prezzo):
     return c["host_id"], tk
 
 
-def invecchia(dbreg, hid, giorni):
+def scrivi_lancio(dbreg, hid, campo, valore):
+    """Cambia un dato della rampa di questo host. Una riga sola, se no la misura non vale."""
     con = sqlite3.connect(dbreg)
     try:
-        con.execute("UPDATE host SET creato_ts=? WHERE host_id=?",
-                    (int(time.time()) - int(giorni) * 86400 - 60, str(hid)))
-        con.commit()
+        with con:
+            toccate = con.execute(
+                {"inizio_ts": "UPDATE lancio_host SET inizio_ts=? WHERE host_id=?",
+                 "posto": "UPDATE lancio_host SET posto=? WHERE host_id=?"}[campo],
+                (valore, str(hid))).rowcount
     finally:
         con.close()
+    if toccate != 1:
+        raise RuntimeError("righe di lancio cambiate per %s: %d, non 1" % (hid, toccate))
+
+
+def invecchia(dbreg, hid, giorni):
+    """Porta indietro la prima casa online: e' da li' che conta la rampa."""
+    scrivi_lancio(dbreg, hid, "inizio_ts", int(time.time()) - int(giorni) * 86400 - 60)
 
 
 def quota(r, slug, canale="marketplace", g0=2):
@@ -126,16 +146,18 @@ def quota(r, slug, canale="marketplace", g0=2):
 
 # ══════════════════ M1 DIFFERENZIALE + M2 SCAGLIONI + M3 MONOTONIA ══════════════════
 def m1_m2_m3():
-    print("M1/M2/M3: differenziale su combinazioni (eta' x prezzo x canale x promo x config)",
-          flush=True)
+    print("M1/M2/M3: differenziale su combinazioni (posto x eta' x prezzo x canale x promo x "
+          "config)", flush=True)
     combos = 0
     for promo in (True, False):
-        for bps in (1000, 1500):
+        for bps in (1000, 1500, 200):            # 200: un regime piu' basso della tariffa d'avvio
             d, sis, r, dbreg = costruisci(promo=promo, bps=bps)
             try:
-                for i, prezzo in enumerate((1000, 9999, 10000, 24500, 100000)):
+                for i, (prezzo, posto) in enumerate(itertools.product(
+                        (1000, 9999, 10000, 24500, 100000), (True, False))):
                     slug = "casa%d" % i
-                    hid, _tk = crea_host(r, "h%d_%s_%d@t.local" % (i, promo, bps), slug, prezzo)
+                    hid, _tk = crea_host(r, "h%d_%s_%d@t.local" % (i, promo, bps), slug, prezzo,
+                                         posto=posto)
                     eta = [0, 1, 45, 88, 89, 90, 91, 200, 363, 364, 365, 366, 1000, 5000]
                     ultimo = -1
                     for giorni in eta:
@@ -146,11 +168,13 @@ def m1_m2_m3():
                             if s != 200:
                                 viol("M1-quote-fallita", det="s=%s eta=%d" % (s, giorni))
                                 continue
-                            atteso = prezzo * oracolo_bps(giorni, canale, promo, bps) // 10000
+                            atteso = prezzo * oracolo_bps(giorni, canale, promo, bps,
+                                                          posto) // 10000
                             if q["commissione_cents"] != atteso:
                                 viol("M1-differenziale",
-                                     det="promo=%s bps=%d prezzo=%d eta=%d canale=%s -> motore %d, oracolo %d"
-                                         % (promo, bps, prezzo, giorni, canale,
+                                     det="promo=%s bps=%d prezzo=%d posto=%s eta=%d canale=%s -> "
+                                         "motore %d, oracolo %d"
+                                         % (promo, bps, prezzo, posto, giorni, canale,
                                             q["commissione_cents"], atteso))
                             # invariante soldi
                             if q["prezzo_guest_cents"] != (q["netto_host_cents"]
@@ -185,10 +209,11 @@ def m4(n_host=12, giri=40):
         eta_di = {}
         for i in range(n_host):
             slug = "h%02d" % i
-            hid, _tk = crea_host(r, "c%d@t.local" % i, slug, 10000)
-            giorni = random.choice([0, 30, 89, 90, 200, 364, 365, 900])
+            posto = i % 2 == 0                   # meta' col posto a zero, meta' senza
+            hid, _tk = crea_host(r, "c%d@t.local" % i, slug, 10000, posto=posto)
+            giorni = random.choice([0, 30, 89, 90, 200, 364, 365, 900]) if i > 3 else 30
             invecchia(dbreg, hid, giorni)
-            eta_di[slug] = giorni
+            eta_di[slug] = (giorni, posto)
 
         def lavoro(_):
             slug = random.choice(list(eta_di))
@@ -196,7 +221,8 @@ def m4(n_host=12, giri=40):
             s, q = quota(r, slug, canale, g0=random.randint(2, 20))
             if s != 200:
                 return ("err", slug)
-            atteso = 10000 * oracolo_bps(eta_di[slug], canale, True, 1000) // 10000
+            giorni, posto = eta_di[slug]
+            atteso = 10000 * oracolo_bps(giorni, canale, True, 1000, posto) // 10000
             return ("ok" if q["commissione_cents"] == atteso else "mismatch", slug)
 
         with cf.ThreadPoolExecutor(max_workers=24) as ex:
@@ -218,7 +244,7 @@ def m5():
     d, sis, r, dbreg = costruisci(promo=True, bps=1000)
     try:
         hid, tk = crea_host(r, "zero@t.local", "casa0", 20000)
-        invecchia(dbreg, hid, 0)                       # host di oggi -> 0%
+        invecchia(dbreg, hid, 0)                       # host di oggi, col posto -> 0%
         s, q = quota(r, "casa0")
         if q["commissione_cents"] != 0:
             viol("M5-non-zero", det="commissione %d" % q["commissione_cents"])
@@ -272,25 +298,24 @@ def m6():
             if s >= 500:
                 viol("M6-5xx", det="eta=%d" % giorni)
             elif s == 200:
-                atteso = 100 * oracolo_bps(giorni, "marketplace", True, 1000) // 10000
+                atteso = 100 * oracolo_bps(giorni, "marketplace", True, 1000, True) // 10000
                 if q["commissione_cents"] != atteso:
                     viol("M6-prezzo-piccolo", det="eta=%d -> %d vs %d"
                          % (giorni, q["commissione_cents"], atteso))
-        # creato_ts corrotto -> mai 0% per errore
-        for cattivo in (None, "domani", -1):
-            con = sqlite3.connect(dbreg)
-            try:
-                con.execute("UPDATE host SET creato_ts=? WHERE host_id=?", (cattivo, hid))
-                con.commit()
-            except Exception:
-                pass
-            finally:
-                con.close()
+        # dati della rampa corrotti -> mai 0% per errore: data illeggibile = regime, posto
+        # illeggibile = nessun posto. (Vuoti non possono essere: le colonne lo vietano.)
+        for campo, cattivo, atteso in (("inizio_ts", "domani", 10), ("inizio_ts", -1, 10),
+                                       ("inizio_ts", 1.5, 10), ("posto", "si", 3),
+                                       ("posto", 0, 3), ("posto", -1, 3)):
+            invecchia(dbreg, hid, 0)
+            scrivi_lancio(dbreg, hid, campo, cattivo)
             s, q = quota(r, "casaL")
-            if s >= 500:
-                viol("M6-5xx-ts", det=str(cattivo))
-            elif s == 200 and q["commissione_cents"] == 0 and cattivo != 0:
-                viol("M6-zero-per-errore", det="creato_ts=%r ha dato 0%%" % (cattivo,))
+            if s != 200:
+                viol("M6-dato-corrotto-quote", det="%s=%r -> s=%s" % (campo, cattivo, s))
+            elif q["commissione_cents"] != atteso:
+                viol("M6-dato-corrotto", det="%s=%r -> commissione %d, attesa %d"
+                     % (campo, cattivo, q["commissione_cents"], atteso))
+        scrivi_lancio(dbreg, hid, "posto", 1)
         # canali inventati -> trattati come marketplace, mai crash
         invecchia(dbreg, hid, 500)
         for canale in ("", "DIRETTO", "diretto ", "marketplace", "pippo", "0", "null"):
