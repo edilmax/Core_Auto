@@ -189,9 +189,10 @@ class RegistroHost:
                     inizio_ts INTEGER NOT NULL)""")
                 # Le impronte portano con se' anche quei tre dati, per chi torna. `inizio_ts`:
                 # NULL = deposito di prima di questa regola (vale `creato_ts`), 0 = nessuna
-                # casa mai online (torna da nuovo: non ha consumato niente).
+                # casa mai online (torna da nuovo: non ha consumato niente). `chi` = l'impronta
+                # dell'email di chi l'ha lasciata: la sua storia si porta dietro le sue impronte.
                 for col in ("inizio_ts INTEGER", "regione TEXT NOT NULL DEFAULT ''",
-                            "posto INTEGER NOT NULL DEFAULT 0"):
+                            "posto INTEGER NOT NULL DEFAULT 0", "chi TEXT NOT NULL DEFAULT ''"):
                     try:
                         con.execute("ALTER TABLE host_impronte ADD COLUMN %s" % col)
                     except sqlite3.OperationalError:
@@ -203,44 +204,57 @@ class RegistroHost:
     DELLO_STATO = ("codice_fiscale", "partita_iva")
 
     def _impronte_di(self, riga: Any, extra: Any = (),
-                     campi: Any = ("email", "telefono") + DELLO_STATO) -> list:
-        """Le impronte identificanti di un host. Email e telefono si cambiano; il CODICE
-        FISCALE e il CIN della struttura no -- quelli li rilascia lo Stato, non l'host."""
+                     campi: Any = ("email",) + DELLO_STATO) -> list:
+        """Le impronte identificanti di un host: email, codice fiscale e partita IVA, piu' il CIN
+        delle case (`extra`). Il telefono no: e' facoltativo, e uno solo serve una famiglia o un
+        ufficio intero (voce 454).
+
+        I codici fiscali li scrive l'host come vuole: si tolgono spazi, trattini e il prefisso
+        «IT» del numero italiano, se no lo stesso codice sembrerebbe un altro. E portano un segno
+        proprio: il CIN o l'email di un altro, scritti li', non valgono come i suoi."""
         valori = []
         for campo in campi:
             try:
                 v = riga[campo] if campo in riga.keys() else ""
             except Exception:
                 v = ""
-            if isinstance(v, str) and v.strip():
+            if not isinstance(v, str):
+                continue
+            if campo in self.DELLO_STATO:
+                v = re.sub(r"(?i)^it(?=\d{11}$)", "", re.sub(r"[\W_]", "", v))
+                v = v and "codice " + v
+            if v.strip():
                 valori.append(v)
         for v in (extra or ()):
             if isinstance(v, str) and v.strip():
                 valori.append(v)
         return [self._firma.impronta(v) for v in valori]
 
-    def _scrivi_impronte(self, con: Any, impronte: Any, nato: int, inizio: int, regione: str,
-                         posto: int) -> None:
-        """Una riga per impronta. Se c'e' gia', vale la storia piu' vecchia."""
+    def _scrivi_impronte(self, con: Any, chi: str, impronte: Any, nato: int, inizio: int,
+                         regione: str, posto: int) -> None:
+        """Una riga per impronta, ed e' di chi l'ha lasciata PER PRIMO con una casa online:
+        riscriverla vorrebbe dire dare a un altro i propri giorni."""
         for imp in impronte:
-            con.execute("INSERT OR IGNORE INTO host_impronte (impronta, creato_ts, ts, "
-                        "inizio_ts, regione, posto) VALUES (?,?,?,?,?,?)",
-                        (imp, nato, self._now(), inizio, regione, posto))
-            if inizio:
-                con.execute("UPDATE host_impronte SET inizio_ts=?, regione=?, posto=? "
-                            "WHERE impronta=? AND (inizio_ts=0 "
-                            "OR COALESCE(inizio_ts, creato_ts)>?)",
-                            (inizio, regione, posto, imp, inizio))
+            con.execute("INSERT INTO host_impronte (impronta, creato_ts, ts, inizio_ts, regione, "
+                        "posto, chi) VALUES (?,?,?,?,?,?,?) ON CONFLICT(impronta) DO UPDATE SET "
+                        "ts=excluded.ts, inizio_ts=excluded.inizio_ts, regione=excluded.regione, "
+                        "posto=excluded.posto, chi=excluded.chi WHERE host_impronte.inizio_ts=0",
+                        (imp, nato, self._now(), inizio, regione, posto, chi))
 
     @staticmethod
-    def _storia_di(con: Any, impronte: Any) -> Any:
-        """La storia di lancio piu' vecchia fra queste impronte (None = mai viste, o viste senza
-        una casa online). A parita' di giorno vale quella che ha il posto."""
-        storie = [con.execute("SELECT COALESCE(inizio_ts, creato_ts) AS inizio_ts, regione, posto "
-                              "FROM host_impronte WHERE impronta=?", (imp,)).fetchone()
-                  for imp in impronte]
-        return min((s for s in storie if s is not None and s["inizio_ts"] > 0),
-                   key=lambda s: (s["inizio_ts"], not s["posto"]), default=None)
+    def _storia_di(con: Any, chi: str, altre: Any) -> Any:
+        """La storia di lancio piu' vecchia fra quella della persona (`chi`, l'impronta della sua
+        email) e quelle delle `altre` impronte. Se la persona e' gia' stata online, delle altre
+        contano solo quelle lasciate PRIMA: quello che gli altri scrivono dopo non la tocca.
+        None = mai viste, o senza una casa online. A parita' di giorno vale la sua, e fra le
+        altre quella col posto."""
+        viste = [r for r in (con.execute(
+            "SELECT impronta, ts, COALESCE(inizio_ts, creato_ts) AS inizio_ts, regione, posto "
+            "FROM host_impronte WHERE impronta=?", (imp,)).fetchone() for imp in [chi, *altre])
+            if r is not None and r["inizio_ts"] > 0]
+        mia = next((r for r in viste if r["impronta"] == chi), None)
+        return min((r for r in viste if mia is None or r is mia or r["ts"] < mia["ts"]),
+                   key=lambda r: (r["inizio_ts"], r is not mia, not r["posto"]), default=None)
 
     @staticmethod
     def _lascia_il_posto(con: Any, host_id: str) -> None:
@@ -253,8 +267,9 @@ class RegistroHost:
         """Da chiamare PRIMA di cancellare un host (fase156): conserva le sue impronte con la
         data di PRIMA ISCRIZIONE, il giorno della PRIMA CASA ONLINE e il posto, cosi' una
         ri-registrazione non ricicla la promozione. Chi ha una casa online le ha gia' lasciate
-        (`prima_casa_online`): qui si aggiungono i contatti cambiati dopo e chi non ha case.
-        `extra` = identificativi che non stanno nel registro (es. il CIN dell'annuncio).
+        (`prima_casa_online`): qui si aggiunge chi non ne ha.
+        `extra` = identificativi che non stanno nel registro: il CIN delle case ONLINE (fase156
+        non passa le bozze). Serve alle case di chi era online prima che le impronte ci fossero.
         Ritorna quante impronte sono state depositate. Idempotente."""
         if not (isinstance(host_id, str) and host_id):
             return 0
@@ -268,9 +283,10 @@ class RegistroHost:
             # se l'host era GIA' un ritorno, si conserva la data ORIGINARIA, non la sua
             nato = int(r["creato_ts"])
             inizio, regione, posto = r["inizio_ts"] or 0, r["regione"] or "", r["posto"] or 0
+            chi = self._firma.impronta(r["email"])
             impronte = self._impronte_di(r, extra)
             with con:
-                self._scrivi_impronte(con, impronte, nato, inizio, regione, posto)
+                self._scrivi_impronte(con, chi, impronte, nato, inizio, regione, posto)
             return len(impronte)
         except Exception:
             logger.error("deposito impronte host FALLITO per %s: una ri-registrazione "
@@ -297,16 +313,15 @@ class RegistroHost:
         return piu_vecchia
 
     def riconosci_ritorno(self, host_id: Any, valori: Any = ()) -> Optional[int]:
-        """Rilegge le impronte per gli identificativi che alla REGISTRAZIONE non esistono
-        ancora — il CIN della struttura, il codice fiscale, la P.IVA — e, se quella
-        struttura l'abbiamo gia' vista, riporta l'anzianita' alla data di PRIMA iscrizione.
+        """Rilegge le impronte per l'identificativo che alla REGISTRAZIONE non esiste ancora —
+        il CIN della struttura — e, se quella struttura l'abbiamo gia' vista, riporta
+        l'anzianita' alla data di PRIMA iscrizione.
         ⚠️ Dalla voce 322 questa data NON decide piu' la commissione: i giorni e il posto di
         chi torna li eredita `prima_casa_online`, dalle stesse impronte.
 
         Perche' serve (buco MISURATO il 2026-08-09 su 120 host, scenario B3): `registra()`
-        puo' confrontare solo email e telefono (riga 334), cioe' le due cose che chiunque
-        cambia in cinque minuti; il CIN lo rilascia lo Stato e non si cambia con una mail
-        nuova. L'impronta era gia' in cassaforte da `deposita_impronte`, ma nessuno andava
+        puo' confrontare solo l'email, che chiunque cambia in cinque minuti; il CIN lo
+        rilascia lo Stato e non si cambia con una mail nuova. L'impronta era gia' in cassaforte da `deposita_impronte`, ma nessuno andava
         a prenderla: era sorvegliato il DEPOSITO, mai il PRELIEVO.
 
         Si sposta SOLO INDIETRO, e non per correttezza formale: l'`AND creato_ts>?` e' la
@@ -391,16 +406,23 @@ class RegistroHost:
         """Da chiamare ogni volta che una casa di questo host va online: la PRIMA fa partire i
         giorni della rampa e, se la casa e' nella regione aperta e ci sono posti, ne prende uno.
 
-        Le case dopo non fanno ripartire niente. Alla prima, se la PERSONA (email, telefono,
-        codice fiscale, partita IVA) o, solo se non si riconosce lei, la CASA (CIN) l'abbiamo
-        gia' vista, vale quella storia: giorni, regione e posto. Cosi' cancellarsi e tornare, o
-        aprire un secondo account, non regala altri giorni a chi li ha finiti, e non toglie il
-        posto a chi l'aveva. Una storia gia' partita la cambia solo il codice fiscale o la
-        partita IVA, e solo con una piu' vecchia: la casa di un altro non la tocca (voce 452).
+        Le case dopo non fanno ripartire niente. Alla prima, se l'email, il codice fiscale, la
+        partita IVA o la casa (CIN) li abbiamo gia' visti, vale la storia piu' vecchia: giorni,
+        regione e posto. Cosi' cancellarsi e tornare, o aprire un secondo account, non regala
+        altri giorni a chi li ha finiti, e non toglie il posto a chi l'aveva. Una storia gia'
+        partita la cambia solo il codice fiscale o la partita IVA: la casa di un altro non la
+        tocca (voce 452). E quello che un altro account lascia DOPO che questa persona e' andata
+        online non le fa niente, adesso e quando torna: se no basterebbe scrivere nel proprio
+        profilo la partita IVA di un concorrente per togliergli lo zero (voce 454).
 
         Un posto e' di un host solo alla volta: chi lo eredita mentre un altro lo tiene ha i
-        giorni ma non il posto. Le impronte si lasciano QUI, non alla cancellazione: una casa
-        sospesa, eliminata o col CIN cambiato alla fine non si leggerebbe piu'.
+        giorni ma non il posto. Se torna a posto libero lo ritrova solo chi si riconosce dal
+        codice o dall'email: chi ha preso i giorni dalla casa di un altro quel posto non l'ha mai
+        avuto, e tornando per primo lo toglierebbe al proprietario. Le impronte si lasciano QUI,
+        non alla cancellazione: una casa sospesa, eliminata o col CIN cambiato alla fine non si
+        leggerebbe piu'. Chi passa a una storia piu' vecchia ci porta tutte le sue, o tornerebbe
+        con quella rimasta indietro; se la prende da una casa solo l'email, perche' la partita
+        IVA puo' essere anche di un socio che quella casa non l'ha mai avuta.
 
         Una sola transazione che prende subito il lucchetto: due host che pubblicano nello
         stesso istante non possono avere lo stesso ultimo posto. Ritorna `lancio_di`."""
@@ -411,22 +433,36 @@ class RegistroHost:
             con.execute("BEGIN IMMEDIATE")
             h = con.execute("SELECT * FROM host WHERE host_id=?", (host_id,)).fetchone()
             if h is not None:
-                persona, casa = self._impronte_di(h), self._impronte_di({}, (cin,))
+                chi, persona = self._firma.impronta(h["email"]), self._impronte_di(h)
+                casa = self._impronte_di({}, (cin,))
                 sua = con.execute("SELECT inizio_ts, regione, posto FROM lancio_host "
                                   "WHERE host_id=? AND inizio_ts>0", (host_id,)).fetchone()
-                if sua is None:
-                    storia = self._storia_di(con, persona) or self._storia_di(con, casa)
-                else:
-                    storia = self._storia_di(con, self._impronte_di(h, campi=self.DELLO_STATO))
-                    if storia is not None and storia["inizio_ts"] >= sua["inizio_ts"]:
-                        storia = None
+                storia = self._storia_di(con, chi, persona + (casa if sua is None else []))
+                if sua is not None and storia is not None and (
+                        storia["impronta"] == chi or storia["inizio_ts"] >= sua["inizio_ts"]):
+                    storia = None                       # la sua, o una piu' giovane
+                lasciato = None                         # la storia da scrivere nelle impronte
                 if storia is not None:
-                    inizio, regione, posto = storia
+                    lasciato = inizio, regione, posto = (storia["inizio_ts"], storia["regione"],
+                                                         storia["posto"])
                     if con.execute("SELECT 1 FROM lancio_host l JOIN host h ON h.host_id=l.host_id "
                                    "WHERE l.regione=? AND l.posto=? AND l.host_id<>?",
                                    (regione, posto, host_id)).fetchone():
                         posto = 0                       # lo tiene un altro account
+                    segue = chi                         # tutte le impronte lasciate da lui
+                    if storia["impronta"] in casa:      # la casa non dice che e' la stessa persona:
+                        # solo la sua email (NULL non e' uguale a niente) e il posto che ha avuto
+                        lasciato, segue = (inizio, regione, posto), None
                     self._lascia_il_posto(con, host_id)
+                    con.execute("UPDATE host_impronte SET inizio_ts=?, regione=?, posto=? WHERE "
+                                "(chi=? OR impronta=?) AND inizio_ts IS NOT 0",
+                                (*lasciato, segue, chi))
+                    if storia["impronta"] != chi:
+                        logger.warning("GIORNI DI LANCIO ereditati da un altro account per %s: "
+                                       "il codice fiscale, la partita IVA o la casa li aveva gia' "
+                                       "lasciati lui (inizio %d, posto %d)",
+                                       host_id.replace("\r\n", "\\n").replace("\n", "\\n")
+                                       .replace("\r", "\\r"), inizio, posto)
                 elif sua is not None:
                     inizio, regione, posto = sua
                 else:
@@ -444,8 +480,8 @@ class RegistroHost:
                 con.execute("INSERT OR REPLACE INTO lancio_host "
                             "(host_id, regione, posto, inizio_ts) VALUES (?,?,?,?)",
                             (host_id, regione, posto, inizio))
-                self._scrivi_impronte(con, persona + casa, int(h["creato_ts"]), inizio, regione,
-                                      posto)
+                self._scrivi_impronte(con, chi, persona + casa, int(h["creato_ts"]),
+                                      *(lasciato or (inizio, regione, posto)))
             con.execute("COMMIT")
         except Exception:
             try:
@@ -629,10 +665,10 @@ class RegistroHost:
             if esiste is not None:
                 con.execute("COMMIT")
                 return EsitoHost(False, errore="email_gia_registrata")
-            # ANTI-RICICLO: se queste impronte le abbiamo gia' viste (host cancellato che
-            # torna), l'anzianita' riparte dalla PRIMA iscrizione, non da oggi -> la
-            # promozione 0% dei primi 90 giorni non si ricicla. Host davvero nuovo -> oggi.
-            nato = self._prima_iscrizione(con, (email_n, telefono)) or self._now()
+            # Chi si era cancellato e torna con la sua email ritrova la data della PRIMA
+            # iscrizione; host davvero nuovo -> oggi. Il telefono non basta: puo' essere di un
+            # parente o dell'ufficio (voce 454).
+            nato = self._prima_iscrizione(con, (email_n,)) or self._now()
             con.execute(
                 "INSERT INTO host (host_id, email, salt, pw_hash, ragione_sociale, telefono, "
                 "line_token, wechat_webhook, termini_versione, termini_ts, stato, creato_ts) "

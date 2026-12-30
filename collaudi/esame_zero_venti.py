@@ -86,7 +86,7 @@ GUASTI = {
 NON_GUARDA = (
     "due host che pubblicano l'ultimo posto nello stesso istante "
     "(`test_due_host_nello_stesso_istante_non_prendono_lo_stesso_ultimo_posto`)",
-    "chi torna riconosciuto da email, telefono, codice fiscale o partita IVA: qui si guarda solo "
+    "chi torna riconosciuto da email, codice fiscale o partita IVA: qui si guarda solo "
     "la casa (`TestIPostiDelloZeroSonoContati`, `TestPrimiVentiDellaRegioneAperta`)",
     "chi torna con contatti, dati fiscali e casa tutti nuovi: per noi e' un host nuovo",
     "il pagamento e il bonifico: qui si legge il preventivo firmato, che e' quello che si addebita",
@@ -157,7 +157,7 @@ def _applica(guasto):
             online(s, host_id, cin)
             con = s._apri()
             try:
-                casa = s._storia_di(con, s._impronte_di({}, (cin,)))
+                casa = s._storia_di(con, "", s._impronte_di({}, (cin,)))
             finally:
                 con.close()
             scrivi(s, "UPDATE lancio_host SET posto=? WHERE host_id=?", casa["posto"], host_id)

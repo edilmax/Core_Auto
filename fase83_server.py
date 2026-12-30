@@ -16367,7 +16367,7 @@ class RouterHTTP:
                     calendario = None
         # ANTI-RICICLO DELLA PROMOZIONE (buco MISURATO e chiuso il 2026-08-09). Il CIN lo
         # rilascia lo Stato: non si cambia con un'email nuova. Alla registrazione non
-        # esiste ancora — li' si possono confrontare solo email e telefono (fase88:334) —
+        # esiste ancora — li' si puo' confrontare solo l'email (`registra` in fase88) —
         # quindi il confronto con le impronte si rifa' QUI, la prima volta che quel codice
         # entra nel sistema. Senza questa riga bastava cancellarsi e tornare con contatti
         # nuovi sulla STESSA casa per far ripartire la promozione. (Dalla voce 322 i giorni e

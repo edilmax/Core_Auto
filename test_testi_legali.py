@@ -592,6 +592,24 @@ class TestIPostiEIGiorniSonoDettiComeFaIlCodice(unittest.TestCase):
             with self.subTest(lingua=lang):
                 self._dice(L.testo_privacy(lang), frase)
 
+    # Voce 454: le impronte sono di email, codici fiscali e casa. Il telefono non si impronta
+    # (`test_del_telefono_non_resta_nessuna_impronta`), e l'informativa non dice il contrario.
+    DI_CHE_COSA = {
+        "it": "(non i dati) di email, codice fiscale/P.IVA e codice identificativo della struttura",
+        "en": "(not the data) of email, tax number and property identification code",
+        "es": "(no los datos) de email, numero fiscal y codigo identificativo del alojamiento",
+        "fr": "(et non les donnees) de l'e-mail, du numero fiscal et du code d'identification",
+        "de": "(nicht die Daten) von E-Mail, Steuernummer und Objektkennzeichen",
+        "pt": "(nao os dados) de email, numero fiscal e codigo de identificacao do alojamento",
+        "ja": "メールアドレス・納税者番号・物件識別コードの「不可逆な指紋」",
+        "zh": "保留电子邮箱、税号及房源识别码的「不可逆指纹」"}
+
+    def test_l_informativa_dice_di_che_cosa_resta_l_impronta(self):
+        self.assertEqual(set(self.DI_CHE_COSA), set(L.LINGUE))
+        for lang, frase in self.DI_CHE_COSA.items():
+            with self.subTest(lingua=lang):
+                self._dice(L.testo_privacy(lang), frase)
+
 
 class TestUnaVersioneFirmataNonCambiaParole(unittest.TestCase):
     """Correggere l'indirizzo (D1) cambia le parole dell'informativa, e quindi l'impronta del

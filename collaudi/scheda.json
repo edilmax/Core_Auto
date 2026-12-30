@@ -2,7 +2,7 @@
  "060057a71575": {
   "blocco": 6,
   "comando": "python collaudi/esame_recensioni.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
   "denominatore": 23,
   "esito": true,
@@ -25,12 +25,12 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:43:15"
+  "quando": "2026-12-30T04:11:40"
  },
  "091ebabcbd2e": {
   "blocco": 4,
   "comando": "python collaudi/esame_zero_venti.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "lo 0% per 90 giorni ce l'hanno solo i primi venti host della regione aperta, contati da quando pubblicano una casa; tutti gli altri pagano il 3% per 90 giorni, poi vale per tutti la rampa di oggi; la regione dopo la apre il fondatore dal pannello, e ogni pagina, email e contratto dice questa regola con la tariffa tecnica accanto (voci 315 e 322)",
   "denominatore": 17,
   "esito": true,
@@ -50,7 +50,7 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:44:44"
+  "quando": "2026-12-30T04:13:02"
  },
  "0d33183e3804": {
   "blocco": 3,
@@ -299,11 +299,11 @@
  "24faa37bd025": {
   "blocco": 7,
   "comando": "python collaudi/esame_host_da_solo.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "un host si iscrive, carica un annuncio e incassa SENZA che nessuno lo aiuti",
   "denominatore": 23,
   "esito": true,
-  "impronta": "009dd71a128d",
+  "impronta": "b45f4ab4211d",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -312,10 +312,10 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "efffb70a8162"
+   "fase88_registro_host": "b4242dce8283"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:43:28"
+  "quando": "2026-12-30T04:11:52"
  },
  "3226d2908ddf": {
   "blocco": 1,
@@ -620,26 +620,26 @@
  "5c447a0ee514": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella spunte --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "le 3 spunte obbligatorie sono bloccate lato browser E rifiutate 422 lato server",
   "denominatore": 36,
   "esito": true,
-  "impronta": "278f65e06bf5",
+  "impronta": "2e0846c9806b",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
    "fase145_contratto_pdf": "070792042938",
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
-   "fase156_erasure": "2e032b11ce3d",
+   "fase156_erasure": "87a40fee4539",
    "fase163_accettazioni": "fef0839df32a",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "c22a3c03ef36",
+   "fase185_testi_legali": "18a97f91a4d2",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:49"
+  "quando": "2026-12-30T04:11:15"
  },
  "60dbdb18df4f": {
   "blocco": 1,
@@ -777,7 +777,7 @@
  "72fdfe0f61ed": {
   "blocco": 6,
   "comando": "python collaudi/esame_chat.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "ogni messaggio fra ospite e host mostra il giorno e l'ora in cui e' stato scritto, uguali nelle tre pagine (ospite, host, admin), e nessuna conversazione vecchia sparisce dall'elenco senza che la pagina lo dica",
   "denominatore": 10,
   "esito": true,
@@ -800,12 +800,12 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:44:06"
+  "quando": "2026-12-30T04:12:21"
  },
  "7916d7ea7a27": {
   "blocco": 4,
   "comando": "python collaudi/conti_stripe.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "i costi fissi che Stripe prende ogni mese per ogni host pagato (conto attivo di Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
   "denominatore": 1,
   "esito": true,
@@ -825,31 +825,31 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:09"
+  "quando": "2026-12-30T04:10:32"
  },
  "7d0c5b891c14": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella lingue --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "termini e privacy sono leggibili in tutte le lingue dichiarate",
   "denominatore": 43,
   "esito": true,
-  "impronta": "278f65e06bf5",
+  "impronta": "2e0846c9806b",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
    "fase145_contratto_pdf": "070792042938",
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
-   "fase156_erasure": "2e032b11ce3d",
+   "fase156_erasure": "87a40fee4539",
    "fase163_accettazioni": "fef0839df32a",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "c22a3c03ef36",
+   "fase185_testi_legali": "18a97f91a4d2",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:50"
+  "quando": "2026-12-30T04:11:18"
  },
  "7d18024afbe0": {
   "blocco": 1,
@@ -932,7 +932,7 @@
  "8267c64a367a": {
   "blocco": 4,
   "comando": "python collaudi/esame_cifre_pubbliche.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "ogni cifra pubblica coincide col motore (lo misura gia' `audit_millimetrico.py`)",
   "denominatore": 87,
   "esito": true,
@@ -952,12 +952,12 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:42"
+  "quando": "2026-12-30T04:11:11"
  },
  "8567495fd163": {
   "blocco": 4,
   "comando": "python collaudi/esame_prezzi.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "le relazioni metamorfiche reggono: raddoppiare le notti raddoppia il listino e la quota fissa della carta resta una sola, gli sconti seguono l'ordine dichiarato e l'inverso sposta al massimo un centesimo, la commissione tocca solo l'host, il credito viene per ultimo e non lo paga l'host, la tassa cresce esatta con paganti e notti e un esente in piu' non la cambia",
   "denominatore": 3300,
   "esito": true,
@@ -977,7 +977,7 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:41"
+  "quando": "2026-12-30T04:11:09"
  },
  "87cdff641d29": {
   "blocco": 1,
@@ -1111,26 +1111,26 @@
  "a5c77ac6c76a": {
   "blocco": 5,
   "comando": "python collaudi/esame_oblio.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "il giro del CANCELLAMI e' percorso intero: ogni archivio che conteneva il dato e' pulito oppure DICHIARATO trattenuto per legge col suo perche', e il dato non si rilegge dai byte di quelli da pulire",
   "denominatore": 7,
   "esito": true,
-  "impronta": "278f65e06bf5",
+  "impronta": "2e0846c9806b",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
    "fase145_contratto_pdf": "070792042938",
    "fase151_alloggiati_web": "5b6eafbb9654",
    "fase154_giurisdizioni_marketing": "7edab3faacdd",
-   "fase156_erasure": "2e032b11ce3d",
+   "fase156_erasure": "87a40fee4539",
    "fase163_accettazioni": "fef0839df32a",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "c22a3c03ef36",
+   "fase185_testi_legali": "18a97f91a4d2",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:46"
+  "quando": "2026-12-30T04:11:13"
  },
  "a6c9694a48f1": {
   "blocco": 2,
@@ -1261,11 +1261,11 @@
  "bf93b1c1b0ce": {
   "blocco": 7,
   "comando": "python collaudi/esame_pannello_soldi.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "il pannello dice sempre la verita' sui suoi soldi (nessun saldo stimato)",
   "denominatore": 20,
   "esito": true,
-  "impronta": "009dd71a128d",
+  "impronta": "b45f4ab4211d",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -1274,10 +1274,10 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "efffb70a8162"
+   "fase88_registro_host": "b4242dce8283"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:43:24"
+  "quando": "2026-12-30T04:11:48"
  },
  "c3cf3da4543f": {
   "blocco": 1,
@@ -1460,7 +1460,7 @@
  "d4e612aafcd1": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella giurisdizioni --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "si pubblica SOLO dove e' lecito (le giurisdizioni le decide fase154)",
   "denominatore": 8,
   "esito": true,
@@ -1495,7 +1495,7 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:43:36"
+  "quando": "2026-12-30T04:11:57"
  },
  "d70ecb7a31cc": {
   "blocco": 1,
@@ -1578,7 +1578,7 @@
  "df0678e71e35": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella interruttore --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "nessun canale pubblica senza che una persona possa fermarlo",
   "denominatore": 26,
   "esito": true,
@@ -1613,12 +1613,12 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:43:31"
+  "quando": "2026-12-30T04:11:54"
  },
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
@@ -1641,7 +1641,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:51"
+  "quando": "2026-12-30T04:11:19"
  },
  "ec84faaea398": {
   "blocco": 2,
@@ -1753,7 +1753,7 @@
  "f320e9363872": {
   "blocco": 4,
   "comando": "python collaudi/esame_parita.py --scrivi",
-  "commit": "3b87002",
+  "commit": "a7f60b5",
   "condizione": "il sito non mostra mai un risparmio sulle OTA che non venga da un prezzo visto davvero; chi paga online paga il prezzo dell'host e la tassa di soggiorno, niente altro; e nel pannello admin il controllo a campione sceglie annunci e date, confronta il nostro prezzo con quello che una persona ha visto sulle OTA, avvisa se da noi costa di piu' e non da' mai per a posto un annuncio non controllato",
   "denominatore": 912,
   "esito": true,
@@ -1773,7 +1773,7 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T01:42:21"
+  "quando": "2026-12-30T04:10:49"
  },
  "f5d22a937896": {
   "blocco": 2,

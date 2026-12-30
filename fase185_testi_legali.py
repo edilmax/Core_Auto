@@ -924,7 +924,7 @@ oder von der Europaeischen Kommission genehmigten Standardvertragsklauseln.
 7. IHRE RECHTE
 Wenn Sie eine Anzeige veroeffentlichen und wenn wir Ihr Konto loeschen, bewahren wir
 ausschliesslich zur Missbrauchsverhinderung und auf Grundlage unseres berechtigten Interesses
-einen UNUMKEHRBAREN FINGERABDRUCK (nicht die Daten) von E-Mail, Telefon, Steuernummer und
+einen UNUMKEHRBAREN FINGERABDRUCK (nicht die Daten) von E-Mail, Steuernummer und
 Objektkennzeichen zusammen mit dem Datum der ersten Registrierung, dem Datum der ersten
 veroeffentlichten Anzeige und gegebenenfalls dem Platz in der Aktion auf. Aus dem Fingerabdruck
 lassen sich Ihre Daten nicht wiederherstellen und Sie koennen damit nicht kontaktiert werden: er
@@ -1019,7 +1019,7 @@ pela Comissao Europeia.
 7. OS SEUS DIREITOS
 Quando publica um anuncio e quando eliminamos a sua conta conservamos, apenas para prevenir
 abusos e com base no nosso interesse legitimo, uma IMPRESSAO IRREVERSIVEL (nao os dados) de
-email, telefone, numero fiscal e codigo de identificacao do alojamento, juntamente com a data do
+email, numero fiscal e codigo de identificacao do alojamento, juntamente com a data do
 primeiro registo, a do primeiro anuncio publicado e o lugar na promocao, se existir.
 A impressao nao permite recuperar os seus dados nem contacta-lo: impede apenas que a
 promocao para novos Anfitrioes seja obtida mais do que uma vez cancelando e voltando a
@@ -1099,7 +1099,7 @@ versao ITALIANA.
 
 7. お客様の権利
 掲載を公開する際およびアカウントを削除する際、不正利用の防止のみを目的とし、当社の正当な
-利益に基づき、メールアドレス・電話番号・納税者番号・物件識別コードの「不可逆な指紋」（デー
+利益に基づき、メールアドレス・納税者番号・物件識別コードの「不可逆な指紋」（デー
 タそのものではありません）を、初回登録日、最初の掲載の公開日および優遇枠の番号（ある場合）
 とともに保存します。指紋からお客様のデータを復元することも、ご連絡することもできません。
 新規ホスト向けの優遇が、退会と再登録または別のアカウントの開設によって繰り返し取得されるの
@@ -1169,7 +1169,7 @@ versao ITALIANA.
 
 7. 您的权利
 在您发布房源时以及在删除您的账户时，我们仅出于防止滥用的目的、基于我们的正当利益，保留电子
-邮箱、电话、税号及房源识别码的「不可逆指纹」（并非数据本身），以及首次注册日期、首个房源的
+邮箱、税号及房源识别码的「不可逆指纹」（并非数据本身），以及首次注册日期、首个房源的
 发布日期和优惠名额（如有）。该指纹无法还原为您的数据，也无法用于联系您：其唯一用途是防止通过
 注销并重新注册或另开账户而多次获得面向新房东的优惠。如需反对，请写信至 {EMAIL}。
 您可随时要求：访问您的数据、更正、删除、限制处理、数据可携，并可反对基于正当利益的处理。
@@ -1254,7 +1254,7 @@ standard approvate dalla Commissione Europea.
 7. I TUOI DIRITTI
 Quando pubblichi un annuncio e quando cancelliamo il tuo account conserviamo, per la sola
 prevenzione degli abusi e sulla base del nostro legittimo interesse, un'IMPRONTA IRREVERSIBILE
-(non i dati) di email, telefono, codice fiscale/P.IVA e codice identificativo della struttura,
+(non i dati) di email, codice fiscale/P.IVA e codice identificativo della struttura,
 insieme alla data di prima iscrizione, a quella del primo annuncio pubblicato e all'eventuale
 posto nella promozione. Dall'impronta non e' possibile risalire ai tuoi dati ne' contattarti:
 serve solo a impedire che la promozione riservata ai nuovi Host venga ottenuta piu' volte
@@ -1345,7 +1345,7 @@ approved by the European Commission.
 7. YOUR RIGHTS
 When you publish a listing and when we delete your account we keep, solely to prevent abuse and
 on the basis of our legitimate interest, an IRREVERSIBLE FINGERPRINT (not the data) of email,
-phone, tax number and property identification code, together with the date of first
+tax number and property identification code, together with the date of first
 registration, that of the first published listing and the place in the promotion, if any.
 The fingerprint cannot be reversed to your data and cannot be used to contact you: it
 only prevents the new-Host promotion from being obtained more than once by deleting and
@@ -1437,7 +1437,7 @@ aprobadas por la Comision Europea.
 7. TUS DERECHOS
 Cuando publicas un anuncio y cuando eliminamos tu cuenta conservamos, unicamente para prevenir
 abusos y sobre la base de nuestro interes legitimo, una HUELLA IRREVERSIBLE (no los datos) de
-email, telefono, numero fiscal y codigo identificativo del alojamiento, junto con la fecha de
+email, numero fiscal y codigo identificativo del alojamiento, junto con la fecha de
 primer registro, la del primer anuncio publicado y la plaza en la promocion, si la hay. La
 huella no permite recuperar tus datos ni contactarte: solo impide obtener mas de una vez la
 promocion para nuevos Anfitriones cancelandose y volviendo a registrarse o abriendo otras
@@ -1531,7 +1531,7 @@ approuvees par la Commission europeenne.
 7. VOS DROITS
 Lorsque vous publiez une annonce et lorsque nous supprimons votre compte, nous conservons,
 uniquement pour prevenir les abus et sur la base de notre interet legitime, une EMPREINTE
-IRREVERSIBLE (et non les donnees) de l'e-mail, du telephone, du numero fiscal et du code
+IRREVERSIBLE (et non les donnees) de l'e-mail, du numero fiscal et du code
 d'identification du logement, avec la date de premiere inscription, celle de la premiere annonce
 publiee et la place dans la promotion, le cas echeant. L'empreinte ne permet ni de retrouver vos
 donnees ni de vous contacter : elle empeche seulement d'obtenir plusieurs fois la promotion

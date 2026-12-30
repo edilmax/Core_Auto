@@ -757,6 +757,21 @@ class TestPrimiVentiDellaRegioneAperta(BasePromo):
         self._pubblica(r, tk2, "mai", self.LOMBARDIA % 1)
         self.assertEqual(self._paga(r, "mai"), 0)
 
+    def test_una_casa_rimasta_in_bozza_non_porta_i_giorni_di_chi_l_ha_scritta(self):
+        """Il contratto parla della casa «gia' pubblicata da un altro account»: una bozza col CIN
+        di un altro, cancellata con l'account, non deve costare niente al proprietario."""
+        from fase156_erasure import cancella_attivita_host
+        sis, r = self._sistema(regione="Lombardia")
+        hid, tk = self._iscrivi(r, "gestore")
+        self._pubblica(r, tk, "online", self.LOMBARDIA % 1)
+        self._pubblica(r, tk, "bozza", self.LOMBARDIA % 2, stato="bozza")
+        self._invecchia(hid, 400)
+        cancella_attivita_host(sis, hid, forza=True)
+        for nome, n, atteso in (("mia", 2, 0), ("sua", 1, self.REGIME)):
+            _h, tk2 = self._iscrivi(r, nome)
+            self._pubblica(r, tk2, nome, self.LOMBARDIA % n)
+            self.assertEqual(self._paga(r, nome), atteso, nome)
+
     def test_se_la_messa_online_non_si_e_scritta_il_preventivo_la_scrive(self):
         """Senza la riga i giorni non partirebbero MAI: tariffa d'avvio per sempre."""
         sis, r = self._sistema(regione="Lombardia")
