@@ -101,8 +101,16 @@ NON_GUARDA = (
     "uno script, o che fa da nome di un tag, qui non si guarda: lo guardano le prove del server",
     "un tag spezzato subito dopo il «<» (`'<'` in una stringa, `'b onclick=...'` in due altre): un «<» da solo e' "
     "anche un segno di minore, e non ferma l'esame",
-    "una spiegazione e' legata alla sua riga, non a cio' che la riga chiama: se cambia `t()` o `esc()` "
-    "l'impronta resta uguale. Da dove arrivano i valori lo segue CodeQL",
+    "chi nasconde del codice APPOSTA: le forme storte che conosciamo fermano l'esame, un'altra che nessuno ha "
+    "ancora pensato no. Serve contro gli sbagli di chi scrive le pagine, e chi scrive le pagine siamo noi",
+    "cinque strade che oggi il prodotto non usa: un `.js` mandato da un modulo Python, un'immagine svg scritta in "
+    "base64, uno script a entita' dentro un `.svg`, «javascript:» preso da una tabella o da una funzione, un evento "
+    "che i browser aggiungeranno e che non sta nell'elenco dei nomi",
+    "la pagina di un altro sito aperta dentro la nostra (`object`, `iframe`) e lo script altrui solo precaricato: "
+    "quel codice non gira nella nostra pagina. Oggi non ce n'e'",
+    "una spiegazione e' legata al file, alla regola e al testo della sua riga, non al posto ne' a cio' che la riga "
+    "chiama: se cambia `t()` o `esc()`, o se la riga si sposta in un altro punto dello stesso file, l'impronta "
+    "resta uguale (copiata due volte invece torna da leggere). Da dove arrivano i valori lo segue CodeQL",
     "se un pacchetto di regole arriva vuoto e gli altri no, il giro non se ne accorge da solo: lo dicono "
     "l'autoprova e le spiegazioni rimaste senza rilievo, per le regole che toccano",
     "`app.py` (il vecchio sito, spento) e gli attrezzi di `collaudi/`: non girano nel browser di nessuno",
@@ -140,16 +148,60 @@ _SCRIPT = re.compile(r"<script(?=[\s/>])(?P<opzioni>[^>]*)>(?P<corpo>.*?)</scrip
 _SCRIPT_CHE_NON_FINISCE = re.compile(r"<!--.*<script[\s/>]", re.S | re.I)      # il browser salta il primo </script>
 _ATTRIBUTO = re.compile(r"[\s/]*([\w:-]+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?")
 _EVENTO = r"on(?!(?:e|ce|ly)\s*=)[a-z]+\s*=\s*"          # onclick= e i suoi fratelli; one=, once=, only= sono parole
-_MANICO = re.compile(r"(?:\A|(?<=[\s\"'/]))" + _EVENTO, re.I)
+_MANICO = re.compile("(?:\\A|(?<=[\\s\"'/\ue001]))" + _EVENTO, re.I)
+# Nel JavaScript invece l'elenco dei nomi e' chiuso (Chromium, piu' i vecchi di Safari): li' `online` e `onere`
+# sono parole. Nelle pagine resta aperto: un `on...=` in piu' si legge e basta.
+_NOMI_DI_EVENTO = "(?:" + "|".join("""
+    abort afterprint animationcancel animationend animationiteration animationstart appinstalled auxclick beforecopy
+    beforecut beforeinput beforeinstallprompt beforematch beforepaste beforeprint beforetoggle beforeunload
+    beforexrselect begin blur bounce cancel canplay canplaythrough change click close command
+    contentvisibilityautostatechange contextlost contextmenu contextrestored copy cuechange cut dblclick drag dragend
+    dragenter dragleave dragover dragstart drop durationchange emptied encrypted end ended enterpictureinpicture error
+    finish focus focusin focusout formdata freeze fullscreenchange fullscreenerror gotpointercapture hashchange input
+    invalid keydown keypress keyup languagechange leavepictureinpicture load loadeddata loadedmetadata loadstart
+    lostpointercapture message messageerror mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup
+    mousewheel offline online pagehide pagereveal pageshow pageswap paste pause play playing pointercancel pointerdown
+    pointerenter pointerleave pointerlockchange pointerlockerror pointermove pointerout pointerover pointerrawupdate
+    pointerup popstate prerenderingchange progress ratechange readystatechange rejectionhandled repeat reset resize
+    resume scroll scrollend scrollsnapchange scrollsnapchanging search securitypolicyviolation seeked seeking select
+    selectionchange selectstart show slotchange stalled start storage submit suspend timeupdate toggle touchcancel
+    touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart unhandledrejection unload
+    visibilitychange volumechange waiting waitingforkey webkitanimationend webkitanimationiteration webkitanimationstart
+    webkitfullscreenchange webkitfullscreenerror webkittransitionend wheel zoom""".split()) + ")"
+_EVENTO_JS = "on" + _NOMI_DI_EVENTO + r"\s*=(?![=>])"
 _VALORE = re.compile(r"\"(?P<a>[^\"]*)\"|'(?P<b>[^']*)'|(?P<c>[^\s\"'>][^\s>]*)")
-_NON_SI_LEGGE = re.compile(r"</?script|\ssrcdoc\s*=|<base\b", re.I)
+_NON_SI_LEGGE = re.compile(
+    r"</?script|\ssrcdoc\s*=|<base\b"
+    "|[\\s\"'/\ue001]on[a-z]*\ue000[^\\s=<>]*\\s*="                 # mezzo nome dell'attributo e' calcolato
+    "|<[^<>]*[\\s\"'/\ue001]\ue000\\d+\ue001\\s*="                 # lo e' tutto il nome
+    r"|\A" + _NOMI_DI_EVENTO + r"\s*=\s*[\"']", re.I)               # la seconda meta' di `<b on` + `click="..."`
 # `<b on` in una stringa e `click="..."` in un'altra: nessuna delle due, da sola, e' codice. Insieme si'.
 _FINISCE_DENTRO_UN_TAG = re.compile("<[a-z\ue000](?:[^<>\"']|\"[^\"]*\"|'[^']*')*(?:\"[^\"]*|'[^']*)?\\Z", re.I)
 _PAGINA_IN_UN_INDIRIZZO = re.compile(r"data:(?:text/html|application/xhtml|[a-z/+-]*(?:java|ecma)script)", re.I)
 _SERVITO_COME_SCRIPT = re.compile(r"(?:text|application)/(?:x-)?(?:java|ecma)script", re.I)
-# «onerror=...» coi tre puntini e' un commento che ne parla: come codice non esiste, il browser lo scarta
-_STRINGA_CHE_ESEGUE = re.compile(r"[\"'`]\s*javascript:|<[a-z][^<>]*\s" + _EVENTO + r"(?!\.\.\.[>`])[^\s\"'\\]", re.I)
-_EVENTO_SCRITTO = re.compile(r"(?<=[\s\"'/])" + _EVENTO + r"\\?(?P<q>[\"'])", re.I)
+_DOPO = r"(?:[\s\"'`/}]|\\[nrtf])"                                # cio' che puo' stare prima di un attributo
+_LEAFLET = r"\s*'script'\);\s*js\.src='https://unpkg\.com/leaflet@[\d.]+/dist/leaflet\.js';"     # la mappa: l'unico
+# Le forme con cui un JavaScript scrive altro JavaScript, e che il prodotto NON usa. Non si inseguono: fermano, e chi
+# ne ha bisogno la scrive in una forma che si legge. «onerror=...» coi tre puntini e' un commento che ne parla.
+_JS_CHE_NON_SI_LEGGE = tuple((che_cosa, re.compile(forma, re.I)) for che_cosa, forma in (
+    ("un attributo `on...=` senza virgolette",
+     r"(?<!const)(?<!let)(?<!var)" + _DOPO + _EVENTO_JS + r"(?!\s*\\?[\"'])(?!\s*\.\.\.)"),
+    ("un attributo col nome calcolato", r"[\s\"'`/}]on[a-z]*\$\{|(?:\}|\+\s*[\"'`])\s*=\s*\\?[\"']"),
+    ("un tag spezzato fra due stringhe",
+     r"<[a-z][^<>\n]*[\s\"'/}]on[a-z]*[\"'`]\s*[+;,)]|[\"'`]" + _NOMI_DI_EVENTO + r"\s*=\s*\\?[\"']"),
+    ("un attributo messo con `setAttribute` che non so quale sia, o che e' un evento",
+     r"\bsetAttribute(?!\s*\(\s*[\"'`](?!on)[a-z][a-z0-9-]*[\"'`]\s*,)"),
+    ("una pagina o uno script dentro una stringa",
+     r"\bdocument\s*\.\s*write|<\\?/?script|\bsrcdoc\b|" + _PAGINA_IN_UN_INDIRIZZO.pattern),
+    ("uno script creato, o un elemento che non so quale sia",
+     r"\bcreateElement(?:NS)?\s*\((?!" + _LEAFLET + r")"
+     r"(?!\s*(?:[\"'`][^\"'`]*[\"'`]\s*,\s*)?[\"'`](?!script\b)[a-z0-9:-]+[\"'`]\s*\))"),
+    ("un indirizzo «javascript:»", r"(?:java|[\"'`;]\w{0,9})script:(?!»)"),
+    ("codice preso da una stringa o da un altro sito",
+     r"\bset(?:Timeout|Interval)\s*\(\s*[\"'`]|\bnew\s+(?:Function|(?:Shared)?Worker)\b|"
+     r"\bimport(?:Scripts)?\b[^;\n]{0,200}[\"'`](?:[a-z]+:)?//"),
+))
+_EVENTO_SCRITTO = re.compile(r"(?:(?<=[\s\"'`/}])|(?<=\\[nrtf]))" + _EVENTO_JS + r"\s*\\?(?P<q>[\"'])", re.I)
 _FORMATO = re.compile(r"%(?:\((?P<nome>[^)]*)\))?[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?[diouxXeEfFgGcrsa%]")
 _BUCO = re.compile("\ue000(\\d+)\ue001")                                     # un valore calcolato, col suo numero
 
@@ -199,7 +251,10 @@ def pezzi_di_pagina(pagina, nostri=()):
             if nome in attributi and re.sub(r"\A/|\?.*\Z", "", attributi[nome].strip(), flags=re.S) not in nostri:
                 raise NonHaGuardatoTutto("uno script preso da un indirizzo che non e' un nostro file: %r"
                                          % attributi[nome][:120])
-        if corpo.strip() and attributi.get("type", "").strip().lower() != "application/ld+json":
+        tipo = attributi.get("type", "").strip().lower()
+        if tipo == "importmap":
+            raise NonHaGuardatoTutto("una tabella che cambia da dove si prendono gli script: %r" % m.group()[:120])
+        if corpo.strip() and tipo != "application/ld+json":
             fuori.append((m.start("corpo"), corpo))
         resto += [pagina[fine:m.start()], re.sub(r"[^\n]", " ", m.group())]
         fine = m.end()
@@ -234,10 +289,11 @@ def pezzi_di_pagina(pagina, nostri=()):
 def pezzi_nelle_stringhe(codice):
     """[(posizione, codice)] degli attributi `on...=` che il JavaScript scrive nella pagina dentro una stringa:
     per semgrep sono testo, per il browser sono codice. I valori calcolati li' dentro diventano 0."""
-    storta = _STRINGA_CHE_ESEGUE.search(codice)
-    if storta:
-        raise NonHaGuardatoTutto("codice scritto dal JavaScript in un modo che non so leggere: %r"
-                                 % storta.group()[-120:])
+    for che_cosa, forma in _JS_CHE_NON_SI_LEGGE:
+        storta = forma.search(codice)
+        if storta:
+            raise NonHaGuardatoTutto("il JavaScript scrive codice in un modo che non so leggere, %s: %r"
+                                     % (che_cosa, codice[max(0, storta.start() - 40):storta.end() + 40]))
     fuori = []
     for m in _EVENTO_SCRITTO.finditer(codice):
         fine = codice.find(m.group("q"), m.end())
@@ -631,13 +687,13 @@ def javascript_di_deploy(radice, nostri):
                 if nome.lower().endswith(_ESTENSIONI_JS):
                     testo = _leggi(percorso).replace("\r\n", "\n")
                     pezzi = [(0, testo)]
-                elif nome.lower().endswith((".html", ".htm", ".xhtml", ".svg", ".xml")):
+                elif nome.lower().endswith((".html", ".htm", ".xhtml", ".xht", ".shtml", ".svg", ".xml")):
                     testo = _leggi(percorso).replace("\r\n", "\n")
                     pezzi = pezzi_di_pagina(testo, nostri)
                 else:
                     with io.open(percorso, encoding="latin-1") as f:
                         testo = "".join(r for r in f if not r.lstrip().startswith("#"))
-                    if re.search(r"<script|sub_filter", testo, re.I):
+                    if re.search(r"<script|sub_filter|[\s\"'/]" + _EVENTO_JS, testo, re.I):
                         raise NonHaGuardatoTutto("mette codice nelle pagine da un file che non e' una pagina")
                     continue
                 scritti = [(p + q, c) for p, script in pezzi for q, c in pezzi_nelle_stringhe(script)]

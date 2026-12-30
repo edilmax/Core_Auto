@@ -20449,6 +20449,15 @@ class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             "a.js", "q.innerHTML='<b onclick=\"g(\\''+esc(a.b||'')+'\\',CATTIVO(1))\">a</b>';"),
         "onclick scritto dal JavaScript, apice rovescio": (
             "a.js", "q.innerHTML=`<b onclick=\"g('${esc(a||{b:'}'})}',CATTIVO(1))\">a</b>`;"),
+        "onclick scritto dal JavaScript dopo un a capo scritto": (
+            "a.js", "q.innerHTML='<b class=x\\nonclick=\"CATTIVO(1)\">a</b>';"),
+        "onclick scritto dal JavaScript dopo un valore": (
+            "a.js", "q.innerHTML=`<b ${c}onclick=\"CATTIVO(1)\">a</b>`;"),
+        "file .xht": ("a.xht", "<b onclick=\"CATTIVO(1)\">a</b>"),
+        "file .shtml": ("a.shtml", "<b onclick=\"CATTIVO(1)\">a</b>"),
+        "modulo: onclick attaccato a un valore": "def f(c):\n    return f'<b{c}onclick=\"CATTIVO(1)\">a</b>'\n",
+        "modulo: onclick attaccato a un valore, col percento": (
+            "def f(c):\n    return '<b %(x)sonclick=\"CATTIVO(1)\">a</b>' % {'x': g(c)}\n"),
         "modulo: ramo else": "def f(x):\n    return '<p>a</p>' if x else '<script>CATTIVO(1)</script>'\n",
         "modulo: ramo or": "def f(x):\n    return '<p>' + (x or '<script>CATTIVO(1)</script>')\n",
         "modulo: ramo else dentro uno script": (
@@ -20497,7 +20506,8 @@ class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         "script dentro l'indirizzo": ("a.html", "<script src=\"data:text/javascript,CATTIVO(1)\"></script>"),
         "script nostro che non c'e'": ("a.html", "<script src=\"/CATTIVO(1).js\"></script>"),
         "gli indirizzi portati altrove": ("a.html", "<base href=\"https://altro.example/CATTIVO(1)/\">"),
-        "script infilato da nginx": ("a.conf", "sub_filter '</body>' '<script>CATTIVO(1)</script></body>';"),
+        "script infilato da nginx": ("a.conf", "location / { return 200 '<script>CATTIVO(1)</script>'; }"),
+        "codice cambiato da nginx": ("a.conf", "sub_filter '// inizio' 'CATTIVO(1); // inizio';"),
         "attributo scritto dal JavaScript senza virgolette": (
             "a.js", "q.innerHTML='<img src=x onerror=CATTIVO(1)>';"),
         "indirizzo javascript: scritto dal JavaScript": ("a.js", "q.href='javascript:CATTIVO(1)';"),
@@ -20509,6 +20519,8 @@ class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             "def f():\n    p = ['<a href=\"java']\n    p.append('script:CATTIVO(1)\">a</a>')\n    return ''.join(p)\n"),
         "modulo: attributo spezzato dopo un tag calcolato": (
             "def f(t):\n    p = ['<%s on' % t]\n    p.append('click=\"CATTIVO(1)\">a</b>')\n    return ''.join(p)\n"),
+        "modulo: nome spezzato dopo un tag calcolato": (
+            "def f(t):\n    p = ['<%s onc' % t]\n    p.append('lick=\"CATTIVO(1)\">a</b>')\n    return ''.join(p)\n"),
         "modulo: codice passato a una funzione": (
             "def f(js):\n    return '<script>' + js + '</script>'\nP = f('CATTIVO(1)')\n"),
         "modulo: codice tenuto in un oggetto": (
@@ -20522,7 +20534,83 @@ class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             "        p = p.replace(k, v)\n    return p\nP = f({'__X__': 'CATTIVO(1)'})\n"),
         "modulo: JavaScript servito come file": (
             "def f():\n    return 200, 'CATTIVO(1);', {'Content-Type': 'text/javascript'}\n"),
+        # la terza porta del 30/12/2026: forme che il prodotto non usa. Non si inseguono: fermano.
+        "senza virgolette, dopo una barra": ("a.js", "q.innerHTML='<svg/onload=CATTIVO(1)>';"),
+        "senza virgolette, attaccato a quello prima": ("a.js", "q.innerHTML='<img src=\"x\"onerror=CATTIVO(1)>';"),
+        "senza virgolette, dopo un maggiore": ("a.js", "q.innerHTML='<img alt=\"a>b\" src=x onerror=CATTIVO(1)>';"),
+        "senza virgolette, dopo un a capo scritto": ("a.js", "q.innerHTML='<img src=x\\nonerror=CATTIVO(1)>';"),
+        "mezzo nome calcolato": ("a.js", "q.innerHTML=`<b on${c}=\"CATTIVO(1)\">a</b>`;"),
+        "nome calcolato in mezzo": ("a.js", "q.innerHTML=`<b on${c}ick=\"CATTIVO(1)\">a</b>`;"),
+        "nome calcolato con le graffe": ("a.js", "q.innerHTML=`<b ${c}=\"CATTIVO(1)\">a</b>`;"),
+        "nome calcolato col piu'": ("a.js", "q.innerHTML='<b '+c+'=\"CATTIVO(1)\">a</b>';"),
+        "tag spezzato fra due stringhe": ("a.js", "let p='<b on'; p+='click=\"CATTIVO(1)\">a</b>'; q.innerHTML=p;"),
+        "seconda meta' di un tag spezzato": ("a.js", "p+='click=\"CATTIVO(1)\">a</b>'; q.innerHTML=p;"),
+        "prima meta' di un tag spezzato": ("a.js", "q.innerHTML='<b class=\"x\" on'+f(\"CATTIVO(1)\");"),
+        "setAttribute con l'evento": ("a.js", "b.setAttribute('onclick', 'CATTIVO(1)');"),
+        "setAttribute col nome calcolato": ("a.js", "b.setAttribute(n, 'CATTIVO(1)');"),
+        "document.write": ("a.js", "document.write(CATTIVO(1));"),
+        "script scritto in una stringa": ("a.js", "q.append(f('<script>CATTIVO(1)<\\/script>'));"),
+        "srcdoc scritto dal JavaScript": ("a.js", "q.srcdoc=CATTIVO(1);"),
+        "pagina in un indirizzo, dal JavaScript": ("a.js", "q.src='data:text/html,CATTIVO(1)';"),
+        "script creato e preso da un altro sito": (
+            "a.js", "const s=document.createElement('script'); s.src='https://altro.example/CATTIVO(1).js';"),
+        "script creato col codice dentro": (
+            "a.js", "const s=document.createElement(\"SCRIPT\"); s.textContent='CATTIVO(1)';"),
+        "elemento col nome calcolato": ("a.js", "const s=document.createElement(n); s.text='CATTIVO(1)';"),
+        "javascript: spezzato": ("a.js", "a.href='java'+'script:CATTIVO(1)';"),
+        "javascript: dopo un a capo scritto": ("a.js", "a.href='\\njavascript:CATTIVO(1)';"),
+        "javascript: in un tag, senza virgolette": ("a.js", "q.innerHTML='<a href=javascript:CATTIVO(1)>a</a>';"),
+        "javascript: in un tag, con le entita'": (
+            "a.js", "q.innerHTML='<a href=\"&#106;avascript:CATTIVO(1)\">a</a>';"),
+        "timer con una stringa": ("a.js", "setTimeout('CATTIVO(1)', 0);"),
+        "funzione fatta da una stringa": ("a.js", "new Function('CATTIVO(1)')();"),
+        "import da un altro sito": ("a.js", "import('https://altro.example/CATTIVO(1).js');"),
+        "importScripts da un altro sito": ("a.js", "importScripts('//altro.example/CATTIVO(1).js');"),
+        "Worker": ("a.js", "new Worker('data:text/plain,CATTIVO(1)');"),
+        "import da un altro sito in una pagina": (
+            "a.html", "<script type=\"module\">import {a} from 'https://altro.example/CATTIVO(1).js';</script>"),
+        "importmap": ("a.html", "<script type=\"importmap\">{\"imports\": {\"a\": \"/CATTIVO(1).js\"}}</script>"),
+        "evento infilato da nginx": ("a.conf", "location / { return 200 '<img src=x onerror=CATTIVO(1)>'; }"),
+        "pagina scritta da uno script di deploy": ("a.sh", "echo '<b onclick=\"CATTIVO(1)\">a</b>' > a.html\n"),
+        "modulo: attributo senza virgolette dentro uno script": (
+            "P = '''<script>q.innerHTML = '<svg/onload=CATTIVO(1)>';</script>'''\n"),
+        "modulo: mezzo nome calcolato": "def f(c):\n    return f'<b on{c}=\"CATTIVO(1)\">a</b>'\n",
+        "modulo: nome calcolato": "def f(c):\n    return f'<b {c}=\"CATTIVO(1)\">a</b>'\n",
+        "modulo: nome preso da una tabella": (
+            "D = {'a': 'onclick'}\ndef f():\n    return '<b ' + D['a'] + '=\"CATTIVO(1)\">a</b>'\n"),
+        "modulo: nome messo da format": "def f(c):\n    return '<b {}=\"CATTIVO(1)\">a</b>'.format(g(c))\n",
+        "modulo: nome messo da replace": (
+            "def f(c):\n    return '<b QUI=\"CATTIVO(1)\">a</b>'.replace('QUI', g(c))\n"),
+        "modulo: nome da un ciclo": (
+            "def f():\n    return ''.join('<b on%s=\"CATTIVO(1)\">a</b>' % x for x in ('click', 'focus'))\n"),
+        "modulo: seconda meta' di un tag spezzato": (
+            "def f(r):\n    r.append('b on')\n    r.append('click=\"CATTIVO(1)\"')\n    return ''.join(r)\n"),
     }
+
+    # Parole e forme che somigliano a un evento o a un link pericoloso, e non lo sono: non devono fermare niente.
+    INNOCENTI = {
+        "deploy/app.js": (
+            "var online = 'si, adesso'; mostra(online);\nlet ongoing = \"in corso di lavorazione\";\n"
+            "const t = 'costo onere=\"a carico\" dell host';\nconst onClose = () => chiudi();\n"
+            "if ( onload == null || !voci.some( onclick => onclick.fatto)) chiudi();\n"
+            "// se il tag <b on=... non si chiude; un link «javascript:» non si mette mai\n"
+            "if (a <b && c> d) { b.setAttribute('aria-label', t); document.createElement('div'); }\n"
+            "q.innerHTML = `<b class=\"${a>b?'x':'y'}\" onclick=\"f(${i})\">a</b>`;\n"
+            "a.href = 'data:application/pdf;base64,' + d; setTimeout(() => f('x'), 10);\n"
+            "const js=document.createElement('script');\n"
+            "    js.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';\n"),
+        "deploy/a.html": "<p>Lo sconto (onesto = 10 euro) resta.</p><script src=\"/app.js?v=3\" defer></script>",
+        "deploy/a.conf": "# onclick=\"spento\"\nlog_format a '$time ip=\"$remote_addr\"';\n",
+        "fase00_prova.py": (
+            "def f(m, n):\n    x = 'BookinVIP <%s>' % m\n    y = f'tempi_bucket{{le=\"{n}\"}}'\n"
+            "    z = 'gli indirizzi javascript: sono vietati'\n    return x, y, z\n"),
+    }
+
+    def test_LE_PAROLE_CHE_SOMIGLIANO_A_UN_EVENTO_NON_FERMANO_L_ESAME(self):
+        esame = self._esame()
+        for nome, testo in self.INNOCENTI.items():
+            with self.subTest(file=nome):
+                self.assertIsNotNone(self._estratto(esame, {"deploy/app.js": "", nome: testo}), nome)
 
     def test_OGNI_NASCONDIGLIO_VIENE_LETTO_O_FERMA_L_ESAME(self):
         esame, storti = self._esame(), []
@@ -20531,6 +20619,8 @@ class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
                 file = ({"deploy/" + caso[0]: caso[1]} if isinstance(caso, tuple) else {"fase00_prova.py": caso})
                 self.assertIn("CATTIVO", "".join(file.values()))
                 testo = self._estratto(esame, file)
+                if testo and "innerHTML" in caso[1]:     # lo script intero contiene gia' la parola: non conta
+                    testo = testo.replace(caso[1], "")
                 visto = "FERMO" if testo is None else "LETTO" if "CATTIVO(1)" in testo else "MUTO"
                 if visto != attesi:
                     storti.append("%s: atteso %s, visto %s" % (nome, attesi, visto))
