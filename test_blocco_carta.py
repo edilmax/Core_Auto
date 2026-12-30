@@ -32,6 +32,7 @@ import tempfile
 import time
 import unittest
 
+import fase83_server
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import SECONDI_RIPENSAMENTO, crea_router
 
@@ -429,33 +430,36 @@ class TestAFineFinestraSiIncassa(_Base):
         self.r._credito_host_al_pagamento(rif, self.sis.pagamenti_pendenti.info(rif))
         self.assertEqual(self._credito_referral(), dopo)
 
-    def test_Vb_il_premio_al_referente_scatta_all_incasso_del_blocco(self):
-        """Variant-analysis 10/11 (V-b): col blocco il bonifico nasce 'in_attesa' e alla conferma
-        non conta; all'incasso diventa 'maturato' ma il premio non si ricontrollava: se l'host
-        invitato non ha altre prenotazioni, chi l'ha portato non lo riceve mai."""
+    def _giro_premi(self):
+        """Il giro dei premi a soggiorno finito, con la soglia portata alle due notti di qui."""
+        import dataclasses
+        self.sis.config = dataclasses.replace(self.sis.config, referral_soglia_giorni=2)
+        ora = int(time.time()) + 400 * 86400
+        self.sis.garanzia.auto_rilascia(ora_ts=ora)       # ogni ora, prima dei premi: il server
+        return fase83_server.premi_invito_una_passata(self.sis, ora_ts=ora)
+
+    def test_Vb_il_premio_al_referente_solo_a_blocco_incassato(self):
+        """Variant-analysis 10/11 (V-b): col blocco la prenotazione e' gia' «pagata» e i soldi non
+        sono entrati. Il premio non si da' su soldi solo autorizzati; incassati quelli e finito il
+        soggiorno, si da'."""
         viral = self.sis.viral
         codice = viral.genera_codice("ref_vb")
         self.assertTrue(viral.registra_referee(codice, "demo").ok, "premessa: host invitato")
-        import dataclasses
-        self.sis.config = dataclasses.replace(self.sis.config, referral_soglia_prenotazioni=1)
-        prima = viral.credito_disponibile("ref_vb")
         self._bloccata()
-        self.assertEqual(viral.credito_disponibile("ref_vb"), prima,
-                         "premessa: premio dato su soldi solo autorizzati")
+        self.assertEqual((self._giro_premi(), viral.credito_disponibile("ref_vb")),
+                         ({"premiati": 0}, 0), "premio dato su soldi solo autorizzati")
         self.r._incassa_blocchi(ora_ts=int(time.time()) + SECONDI_RIPENSAMENTO + 60)
-        self.assertGreater(viral.credito_disponibile("ref_vb"), prima,
-                           "incassata la prima prenotazione dell'invitato e niente premio")
+        self.assertEqual(self._giro_premi(), {"premiati": 1},
+                         "incassato il soggiorno dell'invitato e niente premio")
+        self.assertGreater(viral.credito_disponibile("ref_vb"), 0)
 
     def test_Vf_morte_dopo_la_conferma_il_ritentativo_non_perde_il_premio(self):
         """Variant-analysis 10/11 (V-f): pagamento in tempo, il processo muore dopo il CAS e
         prima del premio; il ritentativo ('pagato') rifaceva solo incasso e bonifico."""
         class _Morte(BaseException):
             pass
-        import dataclasses
         viral = self.sis.viral
         self.assertTrue(viral.registra_referee(viral.genera_codice("ref_vf"), "demo").ok)
-        self.sis.config = dataclasses.replace(self.sis.config, referral_soglia_prenotazioni=1)
-        prima = viral.credito_disponibile("ref_vf")
         rif, _vt, _tot = self.prenota("2027-04-10", "2027-04-12")
         vera = self.r._email_pagamento_confermato
 
@@ -466,10 +470,10 @@ class TestAFineFinestraSiIncassa(_Base):
             self.r._conferma_pagamento(rif)
         self.r._email_pagamento_confermato = vera
         self.assertEqual(self.stato(rif), "pagato")                        # premessa
-        self.assertEqual(viral.credito_disponibile("ref_vf"), prima)       # premessa
         self.r._conferma_pagamento(rif)                                     # Stripe ritenta
-        self.assertGreater(viral.credito_disponibile("ref_vf"), prima,
-                           "il ritentativo ha perso il premio del referente")
+        self.assertEqual(self._giro_premi(), {"premiati": 1},
+                         "la morte a meta' ha perso il premio del referente")
+        self.assertGreater(viral.credito_disponibile("ref_vf"), 0)
 
     def _incassata_con_credito(self):
         self._credito_referral(1000)

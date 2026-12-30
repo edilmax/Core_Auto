@@ -8,7 +8,8 @@ funzionalità dal primo all'ultimo; vedere dopo come si scalano dopo il tempo ch
 
 Cosa PROVA, sul sistema VERO (crea_sistema + crea_router) con Stripe FINTO iniettato:
 
-  A) BONUS DATO      — 10 host su 20 si iscrivono con codice referral -> €10 benvenuto accreditato.
+  A) BONUS DATO      — 10 host su 20 si iscrivono con codice referral -> €10 benvenuto accreditato,
+                       fermo finché l'host non è al quarto mese dalla prima casa online.
   B) BONUS SCALATO   — quando l'host riceve una prenotazione PAGATA, il suo credito viene scalato
                        dalla commissione: paga meno commissione -> incassa di più. Il credito cala.
   C) SICUREZZA CONTEGGI:
@@ -16,9 +17,9 @@ Cosa PROVA, sul sistema VERO (crea_sistema + crea_router) con Stripe FINTO iniet
        C2 mai due volte (webhook duplicato -> scalo una sola volta);
        C3 mai oltre il dovuto / mai sotto zero (2ª prenotazione: niente credito -> nessun boost);
        C4 host SENZA bonus -> incasso normale (nessuno scalo fantasma).
-  D) SCALO NEL TEMPO — il referente riceve €40 SOLO dopo che l'invitato produce 3 prenotazioni
-                       pagate (mai in perdita), e poi quel €40 si scala a sua volta sulle SUE
-                       prenotazioni successive.
+  D) SCALO NEL TEMPO — il referente riceve €40 SOLO dopo i giorni di soggiorno pagati e finiti
+                       dell'invitato (qui la soglia è accorciata), e poi quel €40 si scala a sua
+                       volta sulle SUE prenotazioni successive.
   E) PANNELLO HOST   — per OGNI host, uno alla volta, si esercita ogni riquadro: foto, link diretto
                        (WhatsApp/Instagram), metriche, alloggi, calendario, payout, referral, export,
                        prezzo dinamico, messaggi, accettazioni firmate.
@@ -29,14 +30,17 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
 
+import fase83_server
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
+from fase98_policy_commissione import LANCIO_GIORNI_GRATIS
 from fase163_accettazioni import doc_sha256, CONTRATTO_HOST_VERSIONE
 from unittest import mock
 
@@ -60,8 +64,8 @@ WHSEC = "whsec_sim20"
 N_HOST = 20
 PREZZO = 10000          # €100/notte -> 1 notte: commissione 10% = €10 = credito benvenuto (scalo netto)
 BENVENUTO = 1000        # €10 credito benvenuto al referee
-PREMIO = 4000           # €40 al referente dopo 3 prenotazioni pagate
-SOGLIA = 3
+PREMIO = 4000           # €40 al referente dopo SOGLIA giorni di soggiorno finiti dell'invitato
+SOGLIA = 3              # qui accorciata: la soglia vera la prova test_simulazione_totale
 
 
 def _fake_fetch(url, body, headers):    # Stripe finto: sessione con url+id, nessuna rete
@@ -89,7 +93,7 @@ class TestSimulazione20Host(unittest.TestCase):
             con_registrazione_host=True, con_mcp=True,
             commissione_bps=1000, psp_bps=300,
             referral_benvenuto_cents=BENVENUTO, referral_premio_cents=PREMIO,
-            referral_soglia_prenotazioni=SOGLIA,
+            referral_soglia_giorni=SOGLIA,
             stripe_secret_key="sk_test_sim", stripe_webhook_secret=WHSEC,
             stripe_success_url="https://bookinvip.com/grazie.html",
             stripe_cancel_url="https://bookinvip.com/annullato.html")
@@ -172,6 +176,23 @@ class TestSimulazione20Host(unittest.TestCase):
     def _credito(self, hid):
         return self.sis.viral.credito_disponibile(hid)
 
+    def _al_quarto_mese(self, hid):
+        """La prima casa di questo host e' online da LANCIO_GIORNI_GRATIS giorni."""
+        con = sqlite3.connect(self.sis.config.db_registro_host)
+        try:
+            self.assertEqual(1, con.execute(
+                "UPDATE lancio_host SET inizio_ts=? WHERE host_id=?",
+                (int(time.time()) - LANCIO_GIORNI_GRATIS * 86400, hid)).rowcount)
+            con.commit()
+        finally:
+            con.close()
+
+    def _giro_premi(self):
+        """Il giro dei premi del server, a soggiorni finiti."""
+        ora = int(time.time()) + 400 * 86400
+        self.sis.garanzia.auto_rilascia(ora_ts=ora)       # ogni ora, prima dei premi: il server
+        return fase83_server.premi_invito_una_passata(self.sis, ora_ts=ora)
+
     def _prenota_paga(self, slug, email, *, doppio_webhook=False):
         ci, co = self._date()
         s, q = self._quote(slug, ci, co)
@@ -211,12 +232,17 @@ class TestSimulazione20Host(unittest.TestCase):
             if referred:
                 self.assertEqual(c.get("referral", {}).get("credito_cents"), BENVENUTO,
                                  f"host {i} referred ma €10 non accreditati")
-                self.assertEqual(self._credito(hid), BENVENUTO)
+                self.assertEqual((self._credito(hid), self.sis.viral.benvenuto_in_attesa(hid)),
+                                 (0, (BENVENUTO, None)), "usabile prima del quarto mese")
                 con_bonus += 1
             else:
                 self.assertEqual(self._credito(hid), 0, f"host {i} NON referred ma ha credito")
             slug = f"casa-{i}"
             self._pubblica(tok, hid, slug)
+            if referred:                    # il quarto mese: solo da qui i €10 si scalano
+                self.assertEqual(self._credito(hid), 0, "usabile il giorno della prima casa")
+                self._al_quarto_mese(hid)
+                self.assertEqual(self._credito(hid), BENVENUTO)
             # RIQUADRO: carica foto (una alla volta, come farà l'host reale)
             s, up = self.g("POST", "/api/host/upload_foto", {"image_base64": png},
                            {"X-Host-Token": tok})
@@ -334,31 +360,26 @@ class TestSimulazione20Host(unittest.TestCase):
                           "incasso pulito.")
 
     def test_04_scalo_nel_tempo_referente(self):
-        """D) Il referente riceve €40 SOLO alla 3ª prenotazione pagata dell'invitato (mai prima),
-        e poi quel €40 si scala sulle SUE prenotazioni successive (scalo nel tempo)."""
+        """D) Il referente riceve €40 SOLO alla soglia dei giorni di soggiorno dell'invitato (mai
+        prima), e poi quel €40 si scala sulle SUE prenotazioni successive (scalo nel tempo)."""
         cls = type(self)
-        # scelgo un invitato B che ha GIÀ 1 prenotazione pagata (dal test_03): gliene servono 3.
-        B = next(x for x in cls.hosts if x["referred"])   # h0: ha già 2 prenotazioni pagate
-        # h0 nel test_03 ha ricevuto 2 pagamenti -> conta_pagati=2. Ne serve 1 per arrivare a 3.
-        n = self.sis.payout.conta_pagati(B["hid"])
-        self.assertGreaterEqual(n, 2)
+        # h0 nel test_03 ha avuto due soggiorni pagati da una notte: gliene manca uno.
+        B = next(x for x in cls.hosts if x["referred"])
         prima = self._credito(cls.R["hid"])
-        # porto B ESATTAMENTE a SOGLIA prenotazioni pagate
-        while self.sis.payout.conta_pagati(B["hid"]) < SOGLIA - 1:
-            rif, _, _ = self._prenota_paga(B["slug"], "warm@sim.it")
-            self._webhook(rif)
-            self.assertEqual(self._credito(cls.R["hid"]), prima,
-                             "D FALLITO: referente premiato PRIMA della soglia")
+        self.assertEqual((self._giro_premi(), self._credito(cls.R["hid"])),
+                         ({"premiati": 0}, prima), "D FALLITO: referente premiato PRIMA della soglia")
         # la prenotazione che raggiunge la SOGLIA
         rif, _, _ = self._prenota_paga(B["slug"], "soglia@sim.it")
+        self.assertEqual(self._giro_premi(), {"premiati": 0}, "premio su un soggiorno non pagato")
         self._webhook(rif)
-        self.assertEqual(self.sis.payout.conta_pagati(B["hid"]), SOGLIA)
-        self.assertEqual(self._credito(cls.R["hid"]), prima + PREMIO,
+        self.assertEqual((self._giro_premi(), self._credito(cls.R["hid"])),
+                         ({"premiati": 1}, prima + PREMIO),
                          "D FALLITO: referente non premiato alla soglia")
-        # non si ripete: una 4ª prenotazione NON ridà il premio
+        # non si ripete: un altro soggiorno NON ridà il premio
         rif, _, _ = self._prenota_paga(B["slug"], "quarta@sim.it")
         self._webhook(rif)
-        self.assertEqual(self._credito(cls.R["hid"]), prima + PREMIO,
+        self.assertEqual((self._giro_premi(), self._credito(cls.R["hid"])),
+                         ({"premiati": 0}, prima + PREMIO),
                          "D FALLITO: premio referral dato due volte")
 
         # ── ora il €40 del referente si SCALA sulle sue prenotazioni ─────────────
@@ -372,8 +393,8 @@ class TestSimulazione20Host(unittest.TestCase):
                          "scalo del premio referente errato")
         self.assertEqual(self._maturato(cls.R["hid"]), mat_prima + netto + atteso,
                          "il €40 del referente non si è scalato sulla sua prenotazione")
-        cls.report.append(f"D) SCALO NEL TEMPO: referente premiato €40 ESATTAMENTE alla 3ª "
-                          f"prenotazione pagata dell'invitato (non prima, non due volte); poi il "
+        cls.report.append(f"D) SCALO NEL TEMPO: referente premiato €40 ESATTAMENTE al giorno di "
+                          f"soggiorno {SOGLIA} dell'invitato (non prima, non due volte); poi il "
                           f"€40 si scala sulle sue prenotazioni (-€{atteso/100:.0f} sulla 1ª).")
 
     def test_05_totali_e_nessun_guadagno_fantasma(self):

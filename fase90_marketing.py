@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -109,14 +110,23 @@ _TESTI = {
               "Preis, sofortiger Gutschein und Self-Check-in mit Code 👇",
     },
     "referral": {
-        "it": "Inviti un altro host su BookinVIP? Ricevete entrambi un credito. La rete "
-              "cresce, le commissioni restano basse 👇",
-        "en": "Invite another host to BookinVIP and you both get a credit. The network "
-              "grows, commissions stay low 👇",
-        "es": "Invita a otro anfitrión a BookinVIP y ambos recibís un crédito 👇",
-        "fr": "Invitez un autre hôte sur BookinVIP : vous recevez tous les deux un crédit 👇",
-        "de": "Lade einen anderen Gastgeber zu BookinVIP ein – ihr bekommt beide ein "
-              "Guthaben 👇",
+        # voce 317: quanto, dopo quante notti e da quando si spende; le cifre le confronta col
+        # motore una prova, e il testo riscritto dall'IA non puo' cambiarle (`_ai_testo`)
+        "it": "Inviti un altro host su BookinVIP? 40 € di credito a te quando le sue case hanno "
+              "ospitato 40 notti, 10 € a lui da usare dopo i primi 90 giorni online. Si "
+              "tolgono dalle commissioni 👇",
+        "en": "Invite another host to BookinVIP: €40 in credit for you once their homes have "
+              "hosted 40 nights, €10 for them to use after their first 90 days online. Taken "
+              "off commissions 👇",
+        "es": "Invita a otro anfitrión a BookinVIP: 40 € de crédito para ti cuando sus casas "
+              "hayan alojado 40 noches, 10 € para él después de sus primeros 90 días en línea. "
+              "Se descuentan de las comisiones 👇",
+        "fr": "Invitez un autre hôte sur BookinVIP : 40 € de crédit pour vous quand ses logements "
+              "ont accueilli 40 nuits, 10 € pour lui après ses 90 premiers jours en ligne. "
+              "Déduits des commissions 👇",
+        "de": "Lade einen anderen Gastgeber zu BookinVIP ein: 40 € Guthaben für dich, sobald "
+              "seine Unterkünfte 40 Nächte beherbergt haben, 10 € für ihn nach seinen ersten 90 "
+              "Tagen online. Wird von den Provisionen abgezogen 👇",
     },
 }
 _HASHTAG = {
@@ -160,13 +170,16 @@ class GeneratoreContenuti:
             return base
         nome = _LINGUE_NOME.get(lng, lng)
         prompt = ("Riscrivi questo come UN solo post social breve e accattivante in %s, "
-                  "massimo 40 parole, con 1 emoji, fedele ai fatti, SENZA link, SENZA hashtag, "
-                  "SENZA elenchi e SENZA virgolette. Testo base: %s" % (nome, base))
+                  "massimo 40 parole, con 1 emoji, fedele ai fatti e con le STESSE cifre, SENZA "
+                  "link, SENZA hashtag, SENZA elenchi e SENZA virgolette. Testo base: %s"
+                  % (nome, base))
         try:
             out = self._pool.genera({"prompt": prompt, "max_token": 160})
             if isinstance(out, dict) and out.get("ok"):
                 t = str(out.get("risultato") or "").strip().strip('"').strip("«»").strip()
-                if 10 <= len(t) <= 600:
+                # le cifre sono promesse nostre: se cambiano, resta il testo di base
+                if 10 <= len(t) <= 600 and \
+                        sorted(re.findall(r"\d+", t)) == sorted(re.findall(r"\d+", base)):
                     return t
         except Exception:
             pass

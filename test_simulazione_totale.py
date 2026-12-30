@@ -22,6 +22,7 @@ import unittest
 
 import fase85_pagamenti_stripe as _stripe
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
+import fase83_server
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
 from fase163_accettazioni import doc_sha256, CONTRATTO_HOST_VERSIONE
@@ -446,10 +447,17 @@ class TestSimulazioneTotale(unittest.TestCase):
         s, lst2 = self.g("GET", "/api/admin/controversie", headers=self.AK)
         self.assertNotIn(rif, [x["prenotazione_id"] for x in lst2["controversie"]])
 
-    def test_15_referral_premio_dopo_3_prenotazioni(self):
-        # A invita B (B riceve €10 benvenuto, A €0). Solo quando B riceve 3 prenotazioni PAGATE
-        # -> A riceve €40. Mai in perdita: prima B produce, poi A viene premiato.
+    def test_15_referral_premio_dopo_i_giorni_di_soggiorno(self):
+        # A invita B (B riceve il benvenuto, A niente). Il premio di A arriva col giro del server
+        # quando i soggiorni pagati e FINITI di B fanno la soglia dei giorni, mai prima (voce 317).
+        import calendar
         import urllib.parse as _u
+
+        def giro(giorno, alle="12:00"):
+            ora = calendar.timegm(time.strptime(giorno + " " + alle, "%Y-%m-%d %H:%M"))
+            self.sis.garanzia.auto_rilascia(ora_ts=ora)    # ogni ora, prima dei premi: il server
+            esito = fase83_server.premi_invito_una_passata(self.sis, ora_ts=ora)
+            return esito, self.sis.viral.credito_disponibile(aid)
         aid, atok, _ = self._registra_host(80)
         s, link = self.g("GET", "/api/host/referral", headers={"X-Host-Token": atok},
                          query={"host_id": aid})
@@ -466,19 +474,23 @@ class TestSimulazioneTotale(unittest.TestCase):
         self.assertEqual(b["referral"]["credito_cents"], 1000)      # B: €10 benvenuto
         self.assertEqual(self.sis.viral.credito_disponibile(aid), 0)   # A: €0 al signup
         self._pubblica(btok, bid, "casa-refB", prezzo=10000)
-        # 3 clienti prenotano+pagano l'alloggio di B
-        for i, (ci, co) in enumerate([("2026-09-03", "2026-09-04"), ("2026-09-06", "2026-09-07"),
-                                      ("2026-09-09", "2026-09-10")]):
+        # tre clienti prenotano e pagano la casa di B: 1 + 38 + 1 notti
+        for i, (ci, co) in enumerate([("2026-09-03", "2026-09-04"), ("2026-09-06", "2026-10-14"),
+                                      ("2026-10-20", "2026-10-21")]):
             s, q = self._quote("casa-refB", ci=ci, co=co, party=1)
             self.assertEqual(s, 200, q)
             s, bk = self.g("POST", "/api/concierge/book",
                            {"quote_token": q["quote_token"], "email": f"g{i}@sim.it"})
+            self.assertEqual(s, 201, bk)
             self._webhook_pagato(bk["riferimento"])
-            got = self.sis.viral.credito_disponibile(aid)
-            if i < 2:
-                self.assertEqual(got, 0, f"A premiato troppo presto ({i+1} prenotazioni)")
-            else:
-                self.assertEqual(got, 4000, "A doveva ricevere €40 alla 3a prenotazione di B")
+            self.assertEqual(self.sis.viral.credito_disponibile(aid), 0,
+                             "A premiato al pagamento, prima dei soggiorni")
+        self.assertEqual(giro("2026-10-20"), ({"premiati": 0}, 0),
+                         "trentanove giorni finiti, il quarantesimo e' in corso")
+        self.assertEqual(giro("2026-10-21"), ({"premiati": 0}, 0),
+                         "l'ospite dell'ultima notte puo' ancora contestare: 24 ore dal check-in")
+        self.assertEqual(giro("2026-10-21", alle="20:00"), ({"premiati": 1}, 4000))
+        self.assertEqual(giro("2026-10-22"), ({"premiati": 0}, 4000), "premio dato due volte")
 
     def test_12_no_overbooking(self):
         # due clienti sulle STESSE date: il secondo NON deve poter tenere la stanza pagata del primo

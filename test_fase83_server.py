@@ -7,6 +7,7 @@ disponibilita' (auth X-Host-Key), errori (json invalido/rotta ignota/sistema spe
 mai solleva. Usa un SistemaCasaVIP reale (fase81).
 """
 import contextlib
+import dataclasses
 import datetime
 import html
 import http.client
@@ -1031,10 +1032,56 @@ class TestSelfServiceHost(unittest.TestCase):
              "codice_referral": codice}))[1]
         self.assertTrue(b["referral"]["ok"])
         self.assertGreater(b["referral"]["credito_cents"], 0)   # B: credito di benvenuto al signup
-        # A NON prende credito al signup di B: lo riceve solo quando B si QUALIFICA (3 prenotazioni).
-        # Mai in perdita: prima l'invitato produce, poi il referente viene premiato.
+        # A NON prende credito al signup di B: lo riceve solo quando B ha fatto i giorni di
+        # soggiorno. Mai in perdita: prima l'invitato produce, poi il referente viene premiato.
         _, ref2 = self.r.gestisci("GET", "/api/host/referral", headers=ha)
-        self.assertEqual(ref2["credito_cents"], 0)
+        self.assertEqual([ref2[k] for k in ("credito_cents", "benvenuto_cents", "benvenuto_dal")],
+                         [0, 0, None])
+
+    def test_IL_BENVENUTO_SI_VEDE_SUBITO_E_SI_SPENDE_DAL_QUARTO_MESE(self):
+        """Voce 317: i dieci euro del nuovo host ci sono dall'iscrizione, ma si spendono solo
+        finiti i giorni della prima fase del lancio, contati dalla sua prima casa online. La
+        pagina deve dirgli quanto, e da quando: prima diceva «hai 10 euro» e non e' vero."""
+        import fase98_policy_commissione as lancio
+        consensi = {"accetta_termini": True, "accetta_clausole": True, "accetta_privacy": True,
+                    "password": "passwordlunga"}
+
+        def iscrivi(email, **altro):
+            s, c = self.r.gestisci("POST", "/api/host/registrazione",
+                                   body=json.dumps(dict(consensi, email=email, **altro)))
+            self.assertEqual(s, 201, c)
+            return c, {"X-Host-Token": c["token"]}
+
+        def pagina(chi):
+            s, c = self.r.gestisci("GET", "/api/host/referral", headers=chi)
+            self.assertEqual(s, 200, c)
+            return [c[k] for k in ("credito_cents", "benvenuto_cents", "benvenuto_dal")]
+        _, chi_invita = iscrivi("a@b.it")
+        codice = self.r.gestisci("GET", "/api/host/referral", headers=chi_invita)[1]["codice"]
+        nuovo, chi = iscrivi("b@b.it", codice_referral=codice)
+        self.assertEqual(pagina(chi), [0, 1000, None], "senza casa online non c'e' una data")
+        s, c = self.r.gestisci("POST", "/api/host/pubblica", headers=chi, body=json.dumps(
+            {"slug": "casa-b", "titolo": "Casa B", "citta": "Varese", "paese": "IT",
+             "cin": "IT012034B4ABC1DEFG", "prezzo_notte_cents": 8000, "capacita": 2}))
+        self.assertEqual(s, 201, c)
+        inizio = self.sys.registro_host.lancio_di(nuovo["host_id"])["inizio_ts"]
+        apre = inizio + lancio.LANCIO_GIORNI_GRATIS * 86400
+        giorno = datetime.datetime.fromtimestamp(apre, tz=datetime.timezone.utc).date().isoformat()
+        self.assertEqual(pagina(chi), [0, 1000, giorno])
+        for adesso, atteso in ((apre - 1, [0, 1000, giorno]), (apre, [1000, 0, giorno])):
+            with mock.patch.object(self.sys.viral, "_now", lambda adesso=adesso: adesso):
+                self.assertEqual(pagina(chi), atteso)
+
+    def test_LA_PAGINA_DEL_REFERRAL_CHE_NON_SI_LEGGE_NON_DICE_ZERO(self):
+        c = self.r.gestisci("POST", "/api/host/registrazione", body=json.dumps(
+            {"email": "a@b.it", "password": "passwordlunga", "accetta_termini": True,
+             "accetta_clausole": True, "accetta_privacy": True}))[1]
+        rotto = mock.Mock(side_effect=sqlite3.DatabaseError("archivio rotto"))
+        with mock.patch.object(self.sys.viral, "benvenuto_in_attesa", rotto), \
+                self.assertLogs("core_auto", level="ERROR"):
+            s, corpo = self.r.gestisci("GET", "/api/host/referral",
+                                       headers={"X-Host-Token": c["token"]})
+        self.assertEqual((s, corpo), (503, {"errore": "service_unavailable"}))
 
     def test_registrazione_termini(self):
         """Da 2026-07-20 il rifiuto avviene A MONTE sui 3 consensi obbligatori (contratto,
@@ -7365,11 +7412,13 @@ class TestUnSoggiornoGiaIniziatoNonSiCancellaDalVoucher(_BancoDeiSoldiDelServer)
     def test_ripetere_la_cancellazione_risponde_ancora_gia_cancellata(self):
         # i freni guardano SOLO una prenotazione pagata e viva: un replay (il pagamento e' gia'
         # 'rimborsato') resta quello di sempre, anche con la garanzia chiusa dalla penale
+        self.sis.config = dataclasses.replace(self.sis.config, credito_viaggio_attivo=True)
         self._casa("casa-rip", "moderata")
         b = self._pagata("casa-rip", 2, "pi_rip")          # moderata a 2 giorni: meta' e meta'
         rif = b["riferimento"]
         s, c = self._cancella(b)
-        _deve(s == 200 and self.sis.garanzia.stato(rif)["stato"] == "risolto",
+        _deve(s == 200 and self.sis.garanzia.stato(rif)["stato"] == "risolto"
+              and c["credito_viaggio_cents"] > 0,
               "PREMESSA: prima cancellazione con penale", s, c, self.sis.garanzia.stato(rif))
         s, c = self._cancella(b)
         self.assertEqual((200, "gia_cancellata"), (s, (c or {}).get("stato")),
@@ -14776,7 +14825,7 @@ class TestPR315PezzoTreLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
     # ── i banchi degli altri file, con le loro prove ──────────────────────────────────────
     def test_Vd_RV2_RV3_Vb_credito_e_premio_sul_blocco_della_carta(self):
         for nome in ("test_Vd_rimborso_totale_il_credito_dell_ospite_torna",
-                     "test_Vb_il_premio_al_referente_scatta_all_incasso_del_blocco",
+                     "test_Vb_il_premio_al_referente_solo_a_blocco_incassato",
                      "test_RV2_il_credito_non_si_scala_due_volte_se_il_giro_si_ripete",
                      "test_RV3_rimborso_totale_il_credito_torna_una_volta_sola"):
             with self.subTest(nome):
@@ -15059,24 +15108,28 @@ class TestPR315PezzoTreLeRigheCheIlGiudiceNonVedeva(unittest.TestCase):
         self.assertTrue(riga[0].endswith("| MOTIVO: -"), riga[0])
 
     def test_PREMIO_REFERRAL_un_guasto_grida_con_la_causa_e_un_premio_scrive_host_puliti(self):
-        cfg = types.SimpleNamespace(referral_soglia_prenotazioni=3, referral_premio_cents=4000)
-        pd = types.SimpleNamespace(conta_pagati=lambda h: 3)
+        cfg = types.SimpleNamespace(referral_soglia_giorni=40, referral_premio_cents=4000)
+        giorni = types.SimpleNamespace(notti_concluse=lambda h, oggi, vale: 40)
 
         def esplode(h, premio_cents):
             raise self._GuastoVies("archivio referral illeggibile")
-        r = RouterHTTP.__new__(RouterHTTP)
-        r._sys = types.SimpleNamespace(viral=types.SimpleNamespace(qualifica_referee=esplode),
-                                       config=cfg)
+
+        def giro(qualifica):
+            return fase83_server.premi_invito_una_passata(types.SimpleNamespace(
+                config=cfg, pagamenti_pendenti=giorni, garanzia=object(),
+                eventi_stripe=types.SimpleNamespace(pagamenti_contestati=set),
+                viral=types.SimpleNamespace(
+                    invitati_senza_premio=lambda: ["h_3\nRIGA FINTA"],
+                    qualifica_referee=qualifica)))
         with self.assertLogs("core_auto", level="ERROR") as reg:
-            r._forse_qualifica_referral("h_3\nRIGA FINTA", pd)
+            self.assertEqual(giro(esplode), {"premiati": 0})
         self.assertEqual(len(reg.records), 1, reg.output)
         self.assertIsInstance(reg.records[0].exc_info, tuple, "il grido ha perso la causa")
         self.assertIs(reg.records[0].exc_info[0], self._GuastoVies)
         self.assertNotIn("\n", reg.records[0].getMessage())
-        r._sys.viral = types.SimpleNamespace(
-            qualifica_referee=lambda h, premio_cents: {"ok": True, "referente_id": "h_R\nFINTO"})
         with self.assertLogs("core_auto", level="INFO") as reg:
-            r._forse_qualifica_referral("h_3\nRIGA FINTA", pd)
+            self.assertEqual(giro(lambda h, premio_cents: {"ok": True, "referente_id":
+                                                           "h_R\nFINTO"}), {"premiati": 1})
         premi = [x.getMessage() for x in reg.records if "Referral qualificato" in x.getMessage()]
         self.assertEqual(len(premi), 1, reg.output)
         self.assertNotIn("\n", premi[0])
@@ -17994,6 +18047,9 @@ class TestIlTettoDeiPreventiviEmailReggeLaGara(unittest.TestCase):
         self.assertEqual(200, self._chiedi(0))
 
 
+_GIRI_A_ORARIO = ("segnalazioni-conservazione", "premi-invito")
+
+
 def _ferma_i_postini_non_demoni():
     """Mutazione PR #335, riga 196 (`daemon=True` -> False) NON DETERMINABILE in CI: un postino
     NON daemon tiene vivo il processo per sempre, e il giro dei test non finiva -- ne' rosso ne'
@@ -18003,11 +18059,11 @@ def _ferma_i_postini_non_demoni():
     chiude (SystemExit, che `_invia_tracciato` non prende). A codice sano non fa niente.
     Vale per TUTTO il processo che importa questo file (registrata all'import) e usa un'API
     privata di CPython: se sparisse, `test_il_gancio_dei_postini_e_registrato` diventa rosso.
-    Dal 27/12 vale anche per il giro che cancella le segnalazioni: dorme un'ora e nessuna lettera
-    lo sveglia, quindi si esce rossi qui. La guardia vera e'
-    `test_il_giro_delle_segnalazioni_non_trattiene_lo_spegnimento`."""
-    if any(f.name == "segnalazioni-conservazione" and not f.daemon for f in threading.enumerate()):
-        os.write(2, b"\nROSSO: il giro delle segnalazioni non e' demone, il processo non finirebbe\n")
+    Dal 27/12 vale anche per il giro che cancella le segnalazioni, e dal 30/12 per quello dei
+    premi a chi invita: dormono un'ora e nessuna lettera li sveglia, quindi si esce rossi qui. La
+    guardia vera e' `test_i_giri_a_orario_non_trattengono_lo_spegnimento`."""
+    if any(f.name in _GIRI_A_ORARIO and not f.daemon for f in threading.enumerate()):
+        os.write(2, b"\nROSSO: un giro a orario non e' demone, il processo non finirebbe\n")
         os._exit(1)
     postini =[f for f in threading.enumerate() if f.name.startswith("email-") and f.is_alive()]
     if all(f.daemon for f in postini):
@@ -21777,9 +21833,10 @@ class TestCarico3IlServerNonRifiutaLeConnessioniInFila(unittest.TestCase):
         self.assertEqual(visti, [socket.SOMAXCONN],
                          "coda d'ingresso di 5: un'ondata di richieste trova la porta chiusa")
 
-    def test_il_giro_delle_segnalazioni_non_trattiene_lo_spegnimento(self):
-        """27/12, voce 384: dorme un'ora fra un giro e l'altro. Non demone, il server non si
-        spegnerebbe e la messa online aspetterebbe. I fili si guardano nascere, non partono."""
+    def test_i_giri_a_orario_non_trattengono_lo_spegnimento(self):
+        """27/12, voce 384 (segnalazioni) e 30/12, voce 317 (premi a chi invita): dormono un'ora
+        fra un giro e l'altro. Non demoni, il server non si spegnerebbe e la messa online
+        aspetterebbe. I fili si guardano nascere, non partono."""
         import http.server
         nati = []
 
@@ -21804,8 +21861,8 @@ class TestCarico3IlServerNonRifiutaLeConnessioniInFila(unittest.TestCase):
         with mock.patch.object(http.server, "ThreadingHTTPServer", ServerFinto), \
                 mock.patch.object(threading, "Thread", FiloSpia):
             fase83_server.servi(sis, host="127.0.0.1", porta=0, host_key="hk", admin_key="ak")
-        self.assertEqual([("segnalazioni-conservazione", True)],
-                         [f for f in nati if f[0] == "segnalazioni-conservazione"])
+        self.assertEqual([(nome, True) for nome in _GIRI_A_ORARIO],
+                         [f for f in nati if f[0] in _GIRI_A_ORARIO])
 
 
 class TestCarico4bLaCommissioneDelBloccoSiChiedeALucchettoAperto(_BancoDelBlocco):

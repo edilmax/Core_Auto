@@ -98,7 +98,7 @@ class TestPagaStrutturaE2E(unittest.TestCase):
             db_garanzia=f"{d}/g.db", db_tassa_comunale=f"{d}/t.db",
             commissione_bps=1000, psp_bps=0, stripe_secret_key="sk",
             stripe_webhook_secret=WH, stripe_success_url="https://x/ok",
-            stripe_cancel_url="https://x/no"))
+            stripe_cancel_url="https://x/no", credito_viaggio_attivo=True))
         self.r = crea_router(self.sys, host_key="hk", admin_key="ak",
                              base_url="https://bookinvip.com")
         s, c = self.g("POST", "/api/host/registrazione",

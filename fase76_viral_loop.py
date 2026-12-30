@@ -36,13 +36,15 @@ import secrets
 import sqlite3
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fase59_concierge import FirmaQuote
 
 logger = logging.getLogger("core_auto.viral_loop")
 
 GIORNO = 86400
+MOTIVO_BENVENUTO = "referral_referee"          # il credito di chi si iscrive con un invito
+MOTIVO_PREMIO = "referral_qualifica:"          # + l'invitato: il credito di chi l'ha portato
 
 
 def _intero_pos(v: Any) -> bool:
@@ -62,7 +64,11 @@ class ViralLoopEngine:
                  credito_referente_cents: int = 5000,
                  credito_referee_cents: int = 5000,
                  validita_giorni: int = 365,
-                 orologio: Optional[Callable[[], int]] = None) -> None:
+                 orologio: Optional[Callable[[], int]] = None,
+                 benvenuto_dal: Optional[Callable[[str], Optional[int]]] = None) -> None:
+        # `benvenuto_dal` (voce 317): da quando un invitato spende il suo benvenuto, che vale
+        # `validita_giorni` da li'. None dalla funzione = non ancora. Senza funzione: da subito.
+        self._benvenuto_dal = benvenuto_dal
         self._conn_factory = conn_factory
         self._firma = firma
         self._cr_ref = max(0, int(credito_referente_cents))
@@ -174,7 +180,7 @@ class ViralLoopEngine:
                         "VALUES (?,?,?,?)", (codice, str(referee_id), tipo, ora))
             self._accredita(con, referente, self._cr_ref, scad, ora, "referral_referente")
             self._accredita(con, str(referee_id), self._cr_ree, scad, ora,
-                            "referral_referee")
+                            MOTIVO_BENVENUTO)
             con.execute("COMMIT")
             return EsitoReferral(True, "", self._cr_ref, self._cr_ree)
         except Exception:
@@ -188,13 +194,13 @@ class ViralLoopEngine:
 
     def qualifica_referee(self, referee_id: Any, *, premio_cents: int,
                           tipo: str = "host") -> Dict[str, Any]:
-        """L'invitato (referee) ha raggiunto la soglia di prenotazioni -> premia il REFERENTE
-        con `premio_cents`, UNA SOLA VOLTA. Mai in perdita: il premio scatta solo dopo che
-        l'invitato ha già prodotto (chiamato a valle del conteggio prenotazioni)."""
+        """L'invitato (referee) ha fatto i giorni di soggiorno richiesti -> premia il REFERENTE
+        con `premio_cents`, UNA SOLA VOLTA. I giorni li conta chi chiama
+        (`fase83_server.premi_invito_una_passata`)."""
         if not (isinstance(referee_id, str) and referee_id.strip()) or \
                 not _intero_pos(premio_cents):
             return {"ok": False, "motivo": "input_non_valido"}
-        motivo = "referral_qualifica:" + str(referee_id)
+        motivo = MOTIVO_PREMIO + str(referee_id)
         ora = self._now()
         scad = ora + self._validita
         con = self._apri()
@@ -227,6 +233,17 @@ class ViralLoopEngine:
         finally:
             con.close()
 
+    def invitati_senza_premio(self, tipo: str = "host") -> List[str]:
+        """Chi e' arrivato da un invito e non ha ancora fatto premiare chi l'ha portato."""
+        con = self._apri()
+        try:
+            return [r["referee_id"] for r in con.execute(
+                "SELECT referee_id FROM referral_eventi WHERE tipo=? AND NOT EXISTS "
+                "(SELECT 1 FROM crediti WHERE motivo = ? || referral_eventi.referee_id) "
+                "ORDER BY ts, id", (tipo, MOTIVO_PREMIO))]
+        finally:
+            con.close()
+
     @staticmethod
     def _accredita(con: sqlite3.Connection, utente: str, importo: int, scad: int,
                    ora: int, motivo: str) -> None:
@@ -237,16 +254,49 @@ class ViralLoopEngine:
                     (utente, importo, importo, scad, motivo, ora))
 
     # ── credito: disponibile + uso (non-cashabile, solo riduzione del dovuto) ──
+    def _dal(self, utente_id: str) -> Optional[int]:
+        """Da quando si spende il benvenuto. Si chiede PRIMA di aprire il nostro archivio, mai
+        con la scrittura in corso: legge un altro archivio, e se quello non si legge grida."""
+        return self._benvenuto_dal(str(utente_id)) if self._benvenuto_dal is not None else None
+
+    def _spendibili(self, con: sqlite3.Connection, utente_id: str, dal: Optional[int],
+                    ora: int) -> List[Tuple[int, int, int]]:
+        """I crediti che si possono spendere adesso: (scadenza, id, residuo), prima quelli che
+        scadono prima. Il benvenuto si apre a `dal` e scade contando da li'."""
+        fuori = []
+        for r in con.execute("SELECT id, residuo_cents, scadenza, motivo FROM crediti "
+                             "WHERE utente_id=? AND residuo_cents>0", (str(utente_id),)):
+            scade = r["scadenza"]
+            if self._benvenuto_dal is not None and r["motivo"] == MOTIVO_BENVENUTO:
+                if dal is None or ora < dal:
+                    continue
+                scade = dal + self._validita
+            if scade > ora:
+                fuori.append((scade, r["id"], r["residuo_cents"]))
+        return sorted(fuori)
+
     def credito_disponibile(self, utente_id: str) -> int:
-        ora = self._now()
+        ora, dal = self._now(), self._dal(utente_id)
         con = self._apri()
         try:
-            r = con.execute("SELECT COALESCE(SUM(residuo_cents),0) AS s FROM crediti "
-                            "WHERE utente_id=? AND scadenza>? AND residuo_cents>0",
-                            (str(utente_id), ora)).fetchone()
-            return int(r["s"])
+            return sum(residuo for _scade, _id, residuo in
+                       self._spendibili(con, utente_id, dal, ora))
         finally:
             con.close()
+
+    def benvenuto_in_attesa(self, utente_id: str) -> Tuple[int, Optional[int]]:
+        """Per il pannello: (centesimi di benvenuto non ancora spendibili, da quando lo sono).
+        La data e' None finche' non c'e'; i centesimi sono 0 da quando il benvenuto e' aperto."""
+        ora, dal = self._now(), self._dal(utente_id)
+        con = self._apri()
+        try:
+            r = con.execute("SELECT residuo_cents FROM crediti WHERE utente_id=? AND motivo=?",
+                            (str(utente_id), MOTIVO_BENVENUTO)).fetchone()
+        finally:
+            con.close()
+        if r is None or self._benvenuto_dal is None:
+            return 0, None
+        return (r["residuo_cents"] if dal is None or ora < dal else 0), dal
 
     def rendi_credito(self, utente_id: str, importo_cents: int, motivo: str) -> bool:
         """Rende un credito gia' consumato su una prenotazione poi rimborsata tutta. Una volta
@@ -277,21 +327,17 @@ class ViralLoopEngine:
         dovuto. Mai sotto zero, mai oltre il dovuto. Ritorna {scontato, da_pagare}."""
         if not _intero_pos(dovuto_cents):
             return {"scontato_cents": 0, "da_pagare_cents": 0}
-        ora = self._now()
+        ora, dal = self._now(), self._dal(utente_id)
         con = self._apri()
         try:
             con.execute("BEGIN IMMEDIATE")
-            righe = con.execute(
-                "SELECT id, residuo_cents FROM crediti WHERE utente_id=? AND scadenza>? "
-                "AND residuo_cents>0 ORDER BY scadenza ASC, id ASC",
-                (str(utente_id), ora)).fetchall()
             scontato = 0
-            for r in righe:
+            for _scade, id_credito, residuo in self._spendibili(con, utente_id, dal, ora):
                 if scontato >= dovuto_cents:
                     break
-                applica = min(r["residuo_cents"], dovuto_cents - scontato)
+                applica = min(residuo, dovuto_cents - scontato)
                 con.execute("UPDATE crediti SET residuo_cents=residuo_cents-? WHERE id=?",
-                            (applica, r["id"]))
+                            (applica, id_credito))
                 scontato += applica
             con.execute("COMMIT")
             return {"scontato_cents": scontato,

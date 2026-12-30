@@ -864,7 +864,8 @@ Diese Erklaerung erfolgt gemaess Art. 13 und 14 der Verordnung (EU) 2016/679 (DS
 
 1. WELCHE DATEN WIR VERARBEITEN
 Registrierungsdaten: E-Mail, Passwort (verschluesselt und nicht umkehrbar gespeichert),
-Firmenname, Land.
+Firmenname, Land und, falls Sie sie angeben, Telefon und Kontaktdaten fuer Benachrichtigungen
+(Telegram, LINE, WeChat).
 Buchungsdaten: Zeitraum, Anzahl der Gaeste, Betraege, Nachrichten mit der Gegenseite.
 Steuerdaten des Gastgebers: Steuernummer oder USt-IdNr., Anschrift, IBAN — nur dann
 erhoben, wenn das Gesetz es verlangt (EU-Richtlinie 2021/514, DAC7).
@@ -922,11 +923,12 @@ In diesem Fall erfolgt die Uebermittlung auf Grundlage von Angemessenheitsbeschl
 oder von der Europaeischen Kommission genehmigten Standardvertragsklauseln.
 
 7. IHRE RECHTE
-Wenn Sie eine Anzeige veroeffentlichen und wenn wir Ihr Konto loeschen, bewahren wir
+Wenn Sie eine Anzeige veroeffentlichen, wenn Sie spaeter Ihre Steuerdaten speichern und wenn
+wir Ihr Konto loeschen, bewahren wir
 ausschliesslich zur Missbrauchsverhinderung und auf Grundlage unseres berechtigten Interesses
 einen UNUMKEHRBAREN FINGERABDRUCK (nicht die Daten) von E-Mail, Steuernummer und
 Objektkennzeichen zusammen mit dem Datum der ersten Registrierung, dem Datum der ersten
-veroeffentlichten Anzeige und gegebenenfalls dem Platz in der Aktion auf. Aus dem Fingerabdruck
+veroeffentlichten Anzeige, der Region und gegebenenfalls dem Platz in der Aktion auf. Aus dem Fingerabdruck
 lassen sich Ihre Daten nicht wiederherstellen und Sie koennen damit nicht kontaktiert werden: er
 verhindert lediglich, dass die Aktion fuer neue Gastgeber durch Loeschen und Neuanmeldung oder
 durch weitere Konten mehrfach in Anspruch genommen wird. Widerspruch an {EMAIL}.
@@ -961,7 +963,7 @@ Este aviso e prestado nos termos dos artigos 13.o e 14.o do Regulamento (UE) 201
 
 1. QUE DADOS TRATAMOS
 Dados de registo: email, palavra-passe (guardada cifrada e nao reversivel), denominacao
-social, pais.
+social, pais e, se os indicar, telefone e contactos para os avisos (Telegram, LINE, WeChat).
 Dados de reserva: datas, numero de hospedes, montantes, comunicacoes com a outra parte.
 Dados fiscais do anfitriao: numero de identificacao fiscal ou de IVA, morada, IBAN —
 solicitados apenas quando a lei o exige (Diretiva UE 2021/514, DAC7).
@@ -1017,10 +1019,11 @@ transferencia assenta em decisoes de adequacao ou em clausulas contratuais-tipo 
 pela Comissao Europeia.
 
 7. OS SEUS DIREITOS
-Quando publica um anuncio e quando eliminamos a sua conta conservamos, apenas para prevenir
+Quando publica um anuncio, quando mais tarde guarda os seus dados fiscais e quando eliminamos a
+sua conta conservamos, apenas para prevenir
 abusos e com base no nosso interesse legitimo, uma IMPRESSAO IRREVERSIVEL (nao os dados) de
 email, numero fiscal e codigo de identificacao do alojamento, juntamente com a data do
-primeiro registo, a do primeiro anuncio publicado e o lugar na promocao, se existir.
+primeiro registo, a do primeiro anuncio publicado, a regiao e o lugar na promocao, se existir.
 A impressao nao permite recuperar os seus dados nem contacta-lo: impede apenas que a
 promocao para novos Anfitrioes seja obtida mais do que uma vez cancelando e voltando a
 registar-se ou abrindo outras contas. Pode opor-se escrevendo para {EMAIL}.
@@ -1053,7 +1056,8 @@ versao ITALIANA.
 されます。
 
 1. 取り扱うデータ
-登録情報：メールアドレス、パスワード（暗号化され復元不可能な形で保存）、事業者名、国。
+登録情報：メールアドレス、パスワード（暗号化され復元不可能な形で保存）、事業者名、国、および入力された場合は電話番号と
+通知用の連絡先（Telegram、LINE、WeChat）。
 予約情報：日程、宿泊人数、金額、相手方とのやり取り。
 ホストの税務情報：納税者番号または付加価値税番号、住所、IBAN — 法律が求める場合にのみ取得
 します（EU指令2021/514、DAC7）。
@@ -1098,10 +1102,11 @@ versao ITALIANA.
 または欧州委員会が承認した標準契約条項に基づいて行われます。
 
 7. お客様の権利
-掲載を公開する際およびアカウントを削除する際、不正利用の防止のみを目的とし、当社の正当な
+掲載を公開する際、その後に税務情報を保存する際およびアカウントを削除する際、不正利用の防止
+のみを目的とし、当社の正当な
 利益に基づき、メールアドレス・納税者番号・物件識別コードの「不可逆な指紋」（デー
-タそのものではありません）を、初回登録日、最初の掲載の公開日および優遇枠の番号（ある場合）
-とともに保存します。指紋からお客様のデータを復元することも、ご連絡することもできません。
+タそのものではありません）を、初回登録日、最初の掲載の公開日、地域および優遇枠の番号（ある
+場合）とともに保存します。指紋からお客様のデータを復元することも、ご連絡することもできません。
 新規ホスト向けの優遇が、退会と再登録または別のアカウントの開設によって繰り返し取得されるの
 を防ぐためだけに用います。異議は {EMAIL} までご連絡ください。
 いつでも次を請求できます：データへのアクセス、訂正、削除、処理の制限、データポータビリティ、
@@ -1129,7 +1134,8 @@ versao ITALIANA.
 本政策依据《欧盟通用数据保护条例》（GDPR，条例(EU)2016/679）第13条和第14条提供。
 
 1. 我们处理哪些数据
-注册数据：电子邮箱、密码（以加密且不可还原的方式保存）、企业名称、国家。
+注册数据：电子邮箱、密码（以加密且不可还原的方式保存）、企业名称、国家，以及您填写的电话及接收通知的联系方式
+（Telegram、LINE、WeChat）。
 预订数据：日期、入住人数、金额、与对方的沟通记录。
 房东税务数据：税号或增值税号、地址、IBAN — 仅在法律要求时收集（欧盟指令2021/514，DAC7）。
 技术数据：IP地址、设备类型、重要操作的日期和时间。
@@ -1168,9 +1174,10 @@ versao ITALIANA.
 条款进行。
 
 7. 您的权利
-在您发布房源时以及在删除您的账户时，我们仅出于防止滥用的目的、基于我们的正当利益，保留电子
+在您发布房源时、其后保存税务信息时以及在删除您的账户时，我们仅出于防止滥用的目的、基于我们的
+正当利益，保留电子
 邮箱、税号及房源识别码的「不可逆指纹」（并非数据本身），以及首次注册日期、首个房源的
-发布日期和优惠名额（如有）。该指纹无法还原为您的数据，也无法用于联系您：其唯一用途是防止通过
+发布日期、所在地区和优惠名额（如有）。该指纹无法还原为您的数据，也无法用于联系您：其唯一用途是防止通过
 注销并重新注册或另开账户而多次获得面向新房东的优惠。如需反对，请写信至 {EMAIL}。
 您可随时要求：访问您的数据、更正、删除、限制处理、数据可携，并可反对基于正当利益的处理。
 在处理基于同意时，您可撤回同意，且不影响撤回前处理的合法性。
@@ -1196,7 +1203,8 @@ Questa informativa e' resa ai sensi degli artt. 13 e 14 del Regolamento (UE) 201
 
 1. QUALI DATI TRATTIAMO
 Dati di registrazione: email, password (conservata in forma cifrata e non reversibile),
-ragione sociale, paese.
+ragione sociale, paese e, se li scrivi, telefono e recapiti per gli avvisi (Telegram, LINE,
+WeChat).
 Dati di prenotazione: date, numero di ospiti, importi, comunicazioni con la controparte.
 Dati fiscali dell'Host: codice fiscale o partita IVA, indirizzo, IBAN — richiesti solo
 quando la legge lo impone (Direttiva UE 2021/514, DAC7).
@@ -1252,11 +1260,12 @@ il trasferimento avviene sulla base di decisioni di adeguatezza o di clausole co
 standard approvate dalla Commissione Europea.
 
 7. I TUOI DIRITTI
-Quando pubblichi un annuncio e quando cancelliamo il tuo account conserviamo, per la sola
+Quando pubblichi un annuncio, quando in seguito salvi i dati fiscali e quando cancelliamo il
+tuo account conserviamo, per la sola
 prevenzione degli abusi e sulla base del nostro legittimo interesse, un'IMPRONTA IRREVERSIBILE
 (non i dati) di email, codice fiscale/P.IVA e codice identificativo della struttura,
-insieme alla data di prima iscrizione, a quella del primo annuncio pubblicato e all'eventuale
-posto nella promozione. Dall'impronta non e' possibile risalire ai tuoi dati ne' contattarti:
+insieme alla data di prima iscrizione, a quella del primo annuncio pubblicato, alla regione e
+all'eventuale posto nella promozione. Dall'impronta non e' possibile risalire ai tuoi dati ne' contattarti:
 serve solo a impedire che la promozione riservata ai nuovi Host venga ottenuta piu' volte
 cancellandosi e riscrivendosi o aprendo altri account. Puoi opporti scrivendo a {EMAIL}.
 Puoi chiedere in ogni momento: accesso ai tuoi dati, rettifica, cancellazione, limitazione
@@ -1287,7 +1296,8 @@ This notice is provided pursuant to Articles 13 and 14 of Regulation (EU) 2016/6
 
 1. WHAT DATA WE PROCESS
 Registration data: email, password (stored encrypted and non-reversible), business name,
-country.
+country and, if you enter them, telephone and contact details for alerts (Telegram, LINE,
+WeChat).
 Booking data: dates, number of guests, amounts, messages with the other party.
 Host tax data: tax code or VAT number, address, IBAN — requested only where the law
 requires it (EU Directive 2021/514, DAC7).
@@ -1343,10 +1353,12 @@ transfer takes place on the basis of adequacy decisions or standard contractual 
 approved by the European Commission.
 
 7. YOUR RIGHTS
-When you publish a listing and when we delete your account we keep, solely to prevent abuse and
+When you publish a listing, when you later save your tax data and when we delete your account
+we keep, solely to prevent abuse and
 on the basis of our legitimate interest, an IRREVERSIBLE FINGERPRINT (not the data) of email,
 tax number and property identification code, together with the date of first
-registration, that of the first published listing and the place in the promotion, if any.
+registration, that of the first published listing, the region and the place in the promotion,
+if any.
 The fingerprint cannot be reversed to your data and cannot be used to contact you: it
 only prevents the new-Host promotion from being obtained more than once by deleting and
 re-registering or by opening other accounts. You may object by writing to {EMAIL}.
@@ -1379,7 +1391,8 @@ Este aviso se facilita conforme a los articulos 13 y 14 del Reglamento (UE) 2016
 
 1. QUE DATOS TRATAMOS
 Datos de registro: correo electronico, contrasena (guardada cifrada y no reversible),
-razon social, pais.
+razon social, pais y, si los escribes, telefono y contactos para los avisos (Telegram, LINE,
+WeChat).
 Datos de reserva: fechas, numero de huespedes, importes, comunicaciones con la otra parte.
 Datos fiscales del anfitrion: NIF o numero de IVA, direccion, IBAN — solicitados solo
 cuando la ley lo exige (Directiva UE 2021/514, DAC7).
@@ -1435,10 +1448,12 @@ transferencia se basa en decisiones de adecuacion o en clausulas contractuales t
 aprobadas por la Comision Europea.
 
 7. TUS DERECHOS
-Cuando publicas un anuncio y cuando eliminamos tu cuenta conservamos, unicamente para prevenir
+Cuando publicas un anuncio, cuando mas tarde guardas tus datos fiscales y cuando eliminamos tu
+cuenta conservamos, unicamente para prevenir
 abusos y sobre la base de nuestro interes legitimo, una HUELLA IRREVERSIBLE (no los datos) de
 email, numero fiscal y codigo identificativo del alojamiento, junto con la fecha de
-primer registro, la del primer anuncio publicado y la plaza en la promocion, si la hay. La
+primer registro, la del primer anuncio publicado, la region y la plaza en la promocion, si la
+hay. La
 huella no permite recuperar tus datos ni contactarte: solo impide obtener mas de una vez la
 promocion para nuevos Anfitriones cancelandose y volviendo a registrarse o abriendo otras
 cuentas. Puedes oponerte escribiendo a {EMAIL}.
@@ -1472,7 +1487,8 @@ La presente politique est fournie conformement aux articles 13 et 14 du Reglemen
 
 1. QUELLES DONNEES NOUS TRAITONS
 Donnees d'inscription : adresse e-mail, mot de passe (conserve chiffre et non reversible),
-raison sociale, pays.
+raison sociale, pays et, si vous les indiquez, telephone et coordonnees pour les alertes
+(Telegram, LINE, WeChat).
 Donnees de reservation : dates, nombre de voyageurs, montants, echanges avec l'autre partie.
 Donnees fiscales de l'hote : numero fiscal ou de TVA, adresse, IBAN — demandes uniquement
 lorsque la loi l'exige (Directive UE 2021/514, DAC7).
@@ -1529,11 +1545,12 @@ transfert repose alors sur des decisions d'adequation ou des clauses contractuel
 approuvees par la Commission europeenne.
 
 7. VOS DROITS
-Lorsque vous publiez une annonce et lorsque nous supprimons votre compte, nous conservons,
+Lorsque vous publiez une annonce, lorsque vous enregistrez ensuite vos donnees fiscales et
+lorsque nous supprimons votre compte, nous conservons,
 uniquement pour prevenir les abus et sur la base de notre interet legitime, une EMPREINTE
 IRREVERSIBLE (et non les donnees) de l'e-mail, du numero fiscal et du code
 d'identification du logement, avec la date de premiere inscription, celle de la premiere annonce
-publiee et la place dans la promotion, le cas echeant. L'empreinte ne permet ni de retrouver vos
+publiee, la region et la place dans la promotion, le cas echeant. L'empreinte ne permet ni de retrouver vos
 donnees ni de vous contacter : elle empeche seulement d'obtenir plusieurs fois la promotion
 reservee aux nouveaux Hotes en se desinscrivant puis en se reinscrivant ou en ouvrant d'autres
 comptes. Vous pouvez vous y opposer en ecrivant a {EMAIL}.

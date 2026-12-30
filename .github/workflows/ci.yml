@@ -545,17 +545,16 @@ jobs:
   #  Il 26/12/2026 il tetto e' salito a 170 su 20 macchine per la sola PR #446 (170 punti), col si'
   #  del fondatore, ed e' tornato 80 nella PR dopo. Un tetto alzato e non piu' necessario e' ROSSO
   #  (`tetto_di_troppo`).
-  #  ⛔ 30/12/2026, TETTO DA 80 A 96 E PEZZI DA 10 A 12, SOLO PER LA PR #463 (94 punti): la regola dei
-  #  primi venti e la sua cura (voci 322, 452, 454) stanno nella stessa funzione, dividerla vorrebbe
-  #  dire unire prima la meta' che toglieva lo zero a host onesti. I guasti si provano tutti, nessuno
-  #  in meno. La PR dopo rimette 80 su 10 macchine, se no e' rossa.
+  #  Il 30/12/2026 e' salito a 96 su 12 macchine per la sola PR #463 (94 punti: la regola dei primi
+  #  venti e la sua cura, voci 322, 452, 454, stanno nella stessa funzione), ed e' tornato 80 su 10
+  #  nella PR dopo.
   #  I punti con l'operatore a cavallo di due righe il Giudice NON li prova:
   #  voce 365 di RIPRENDI.
   #  ⛔ `--di` E' IL NUMERO DI VOCI DELLA MATRICE: se diverge, una parte dei guasti non la prova
   #  nessuno. Guardia: test_pipeline_ci.TestLaMisuraSegueIlCodice.
   giudice-diff:
     # MISURATO A PEZZI (PR #444, giro 51854530117, 77 punti): da 21 a 43 minuti a pezzo, con 7 o 8
-    # punti l'uno; 96 punti su 12 pezzi fanno al massimo 8 a pezzo, come 80 su 10. Un guasto che blocca le prove ne
+    # punti l'uno; il tetto di 80 punti fa al massimo 8 a pezzo. Un guasto che blocca le prove ne
     # aggiunge fino a 80 (8 file da 600 s): 150 ne regge uno nel pezzo piu' lento, non due.
     timeout-minutes: 150
     runs-on: ubuntu-24.04
@@ -563,7 +562,7 @@ jobs:
       # Un pezzo rosso NON ferma gli altri: servono gli esiti di tutti.
       fail-fast: false
       matrix:
-        pezzo: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']
+        pezzo: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
     steps:
       - uses: actions/checkout@v7
         with:
@@ -575,7 +574,7 @@ jobs:
       - name: Dipendenze di test
         run: pip install -r requirements.txt hypothesis pyyaml coverage z3-solver
       - name: La sua parte dei guasti sulle righe cambiate
-        run: python collaudi/mutazione_prodotto.py --diff HEAD^1 --tetto 96 --pezzo ${{ matrix.pezzo }} --di 12
+        run: python collaudi/mutazione_prodotto.py --diff HEAD^1 --tetto 80 --pezzo ${{ matrix.pezzo }} --di 10
 
   # ==========================================================================
   #  LA MACCHINA A STATI DI HYPOTHESIS SUI SOLDI (dal 2026-12-17) — BLOCCA

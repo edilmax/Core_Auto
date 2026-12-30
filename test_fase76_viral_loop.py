@@ -185,6 +185,77 @@ class TestRendiCredito(unittest.TestCase):
                       "il guasto ha bruciato il motivo: il credito non torna piu'")
 
 
+class TestIlBenvenutoSiSpendeQuandoDiceChiLoDa(unittest.TestCase):
+    """Voce 317: il credito di benvenuto dell'invitato e' suo dall'iscrizione, ma si spende solo
+    da quando dice `benvenuto_dal` (per noi: finiti i primi mesi di lancio), e vale un anno da
+    quel giorno. Gli altri crediti restano com'erano."""
+
+    def setUp(self):
+        self.t, self.dal = {"v": 1000}, {"host2": None}
+        self.e = crea_viral_loop(":memory:", SEG, credito_referente_cents=0,
+                                 credito_referee_cents=2000, orologio=lambda: self.t["v"],
+                                 benvenuto_dal=self.dal.get)
+        self.assertTrue(self.e.registra_referee(self.e.genera_codice("host1"), "host2").ok)
+
+    def test_senza_una_data_non_si_spende_e_non_si_perde(self):
+        self.assertEqual(self.e.credito_disponibile("host2"), 0)
+        self.assertEqual(self.e.usa_credito("host2", 5000),
+                         {"scontato_cents": 0, "da_pagare_cents": 5000})
+        self.assertEqual(self.e.benvenuto_in_attesa("host2"), (2000, None))
+        self.assertEqual(self.e.benvenuto_in_attesa("host1"), (0, None), "chi invita non ha benvenuto")
+
+    def test_si_apre_nell_istante_detto_e_vale_un_anno_da_li(self):
+        dal = self.dal["host2"] = 1000 + 400 * GIORNO      # oltre un anno dopo l'iscrizione
+        self.t["v"] = dal - 1
+        self.assertEqual((self.e.credito_disponibile("host2"), self.e.benvenuto_in_attesa("host2")),
+                         (0, (2000, dal)))
+        self.assertEqual(self.e.usa_credito("host2", 500)["scontato_cents"], 0)
+        self.t["v"] = dal
+        self.assertEqual((self.e.credito_disponibile("host2"), self.e.benvenuto_in_attesa("host2")),
+                         (2000, (0, dal)))
+        self.assertEqual(self.e.usa_credito("host2", 500)["scontato_cents"], 500)
+        self.t["v"] = dal + 365 * GIORNO - 1
+        self.assertEqual(self.e.credito_disponibile("host2"), 1500)
+        self.t["v"] = dal + 365 * GIORNO
+        self.assertEqual((self.e.credito_disponibile("host2"), self.e.benvenuto_in_attesa("host2")),
+                         (0, (0, dal)))
+        self.assertEqual(self.e.usa_credito("host2", 500)["scontato_cents"], 0)
+
+    def test_gli_altri_crediti_non_aspettano_il_benvenuto(self):
+        self.e.rendi_credito("host2", 700, "reso:R1")
+        self.assertEqual(self.e.credito_disponibile("host2"), 700)
+        self.assertEqual(self.e.usa_credito("host2", 5000)["scontato_cents"], 700)
+        self.assertEqual(self.e.benvenuto_in_attesa("host2"), (2000, None), "benvenuto toccato")
+
+    def test_se_la_data_non_si_legge_grida_e_non_consuma(self):
+        def rotto(_utente):
+            raise RuntimeError("archivio degli host rotto")
+        self.e._benvenuto_dal = rotto
+        for chiama in (lambda: self.e.credito_disponibile("host2"),
+                       lambda: self.e.usa_credito("host2", 500),
+                       lambda: self.e.benvenuto_in_attesa("host2")):
+            with self.assertRaises(RuntimeError):
+                chiama()
+        self.e._benvenuto_dal = self.dal.get
+        self.assertEqual(self.e.benvenuto_in_attesa("host2"), (2000, None))
+
+
+class TestGliInvitatiSenzaPremio(unittest.TestCase):
+    """Voce 317: il giro a orario chiede chi e' arrivato da un invito e non ha ancora fatto
+    premiare chi l'ha portato. Chi e' gia' premiato esce dall'elenco."""
+
+    def test_elenco_e_uscita_dopo_il_premio(self):
+        e = _eng()
+        self.assertEqual(e.invitati_senza_premio(), [])
+        cod, ospite = e.genera_codice("host1"), e.genera_codice("u1", tipo="guest")
+        for nuovo in ("host2", "host3"):
+            self.assertTrue(e.registra_referee(cod, nuovo).ok)
+        self.assertTrue(e.registra_referee(ospite, "u2").ok)
+        self.assertEqual(e.invitati_senza_premio(), ["host2", "host3"], "solo gli host")
+        self.assertTrue(e.qualifica_referee("host2", premio_cents=4000)["ok"])
+        self.assertEqual(e.invitati_senza_premio(), ["host3"])
+
+
 class TestRobustezza(unittest.TestCase):
     def test_mai_solleva(self):
         e = _eng()

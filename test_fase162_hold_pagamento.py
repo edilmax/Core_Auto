@@ -1,9 +1,11 @@
 """Test HOLD prima del pagamento (fase162) + webhook conferma + ledger tassa (fase147) + sweep.
 Chiude il buco: una prenotazione non pagata NON blocca piu' la stanza per sempre."""
+import datetime
 import hashlib
 import hmac
 import json
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -70,6 +72,108 @@ class TestModulo(unittest.TestCase):
         self.assertEqual(atteso, self.p.stati_di([["altra"], "casa", {"a": 1}, "", None, "mare"]))
         for niente in (None, [], [""]):
             self.assertEqual({}, self.p.stati_di(niente))
+
+
+class TestLeNottiConcluse(unittest.TestCase):
+    """Voce 317: chi invita un host e' premiato dopo i giorni di soggiorno EFFETTIVI: si contano
+    le notti pagate e gia' finite, di tutte le case dell'host. Un archivio che non si legge non
+    e' «zero notti»: si grida, e il giro riprova."""
+
+    OGGI = datetime.date(2027, 1, 20)
+
+    def setUp(self):
+        self.p = crea_pagamenti_pendenti(":memory:", orologio=lambda: 1000)
+        self.p.inizializza_schema()
+
+    def _soggiorno(self, rif, entra, esce, *, casa="casa", host="h1", paga=True):
+        self.assertTrue(self.p.registra(rif, alloggio_id=casa, check_in=entra, check_out=esce,
+                                        idem_key="k" + rif, scadenza_ts=2000, host_id=host,
+                                        corpo_json='{"stripe_cs": "cs_%s"}' % rif))
+        if paga:
+            self.assertIsNotNone(self.p.conferma(rif))
+
+    def _notti(self, host="h1", vale=lambda *_a: True):
+        return self.p.notti_concluse(host, self.OGGI, vale)
+
+    def test_somma_le_notti_finite_di_tutte_le_case_dell_host(self):
+        self.assertEqual(self._notti(), 0)
+        self._soggiorno("R1", "2027-01-10", "2027-01-13")                     # 3
+        self._soggiorno("R2", "2027-01-10", "2027-01-12", casa="mare")        # 2, stesse notti
+        self._soggiorno("R3", "2027-01-19", "2027-01-20")                     # finisce oggi: 1
+        self.assertEqual(self._notti(), 6)
+
+    def test_chi_chiama_dice_quali_soggiorni_pagati_e_finiti_valgono(self):
+        """La garanzia e la banca stanno in altri archivi: qui si chiede, un soggiorno alla volta,
+        col suo riferimento e il suo corpo, e un «no» toglie solo le sue notti."""
+        for rif, entra, esce in (("R1", "2027-01-10", "2027-01-13"),
+                                 ("R2", "2027-01-14", "2027-01-16"),
+                                 ("R3", "2027-01-18", "2027-01-21")):         # finisce domani
+            self._soggiorno(rif, entra, esce)
+        self._soggiorno("R4", "2027-01-01", "2027-01-05", paga=False)
+        chiesti = []
+
+        def solo_il_secondo(rif, corpo):
+            chiesti.append((rif, corpo["stripe_cs"]))
+            return rif == "R2"
+        self.assertEqual(self._notti(vale=solo_il_secondo), 2)
+        self.assertEqual(sorted(chiesti), [("R1", "cs_R1"), ("R2", "cs_R2")])
+        self.assertEqual(self._notti(vale=lambda *_a: False), 0)
+
+    def test_un_corpo_che_non_si_legge_ferma_il_conto_e_si_dice(self):
+        """Senza il corpo non si sa se quei soldi sono contesi: ne' contati ne' saltati zitti."""
+        self._soggiorno("R1", "2027-01-10", "2027-01-13")
+        con = self.p._apri()
+        with con:
+            con.execute("UPDATE pendenti SET corpo_json='{tagliato' WHERE riferimento='R1'")
+        with self.assertLogs("core_auto.pagamenti_pendenti", level="WARNING") as reg:
+            with self.assertRaises(ValueError):
+                self._notti()
+        self.assertIn("punto: notti_concluse | riferimento: R1", reg.output[0])
+
+    def test_non_conta_futuri_non_pagati_annullati_e_di_altri(self):
+        self._soggiorno("R1", "2027-01-15", "2027-01-21")                     # finisce domani
+        self._soggiorno("R2", "2027-01-01", "2027-01-05", paga=False)
+        self._soggiorno("R3", "2027-01-01", "2027-01-05", host="h2")
+        self._soggiorno("R4", "2027-01-05", "2027-01-09")
+        self.assertTrue(self.p.marca_da_rimborsare("R4"))
+        self._soggiorno("R5", "2027-01-05", "2027-01-08", casa="mare")
+        self.assertTrue(self.p.marca_cancellata_host("R5"))
+        # una riga vecchia senza il nome dell'host non fa giorni per nessuno
+        self._soggiorno("R6", "2027-01-05", "2027-01-09", casa="senza", host="")
+        self.assertEqual(self._notti(), 0)
+        self.assertEqual(self._notti("h2"), 4)
+        for nessuno in ("", None):
+            self.assertEqual(self._notti(nessuno), 0)
+
+    def test_una_carta_solo_bloccata_non_e_un_soggiorno_pagato(self):
+        """Col blocco sulla carta la riga e' gia' «pagato» e i soldi non sono entrati: conta solo
+        dopo l'incasso, mai se il blocco e' stato annullato."""
+        self._soggiorno("R1", "2027-01-10", "2027-01-13")
+        self.assertTrue(self.p.segna_blocco("R1", blocco_pi="pi_1", blocco_incassa_dal_ts=1500))
+        self.assertEqual(self._notti(), 0)
+        self.assertTrue(self.p.segna_blocco("R1", blocco_incassato_ts=1600))
+        self.assertEqual(self._notti(), 3)
+        self._soggiorno("R2", "2027-01-14", "2027-01-16")
+        self.assertTrue(self.p.segna_blocco("R2", blocco_pi="pi_2", blocco_incassa_dal_ts=1500))
+        self.assertTrue(self.p.segna_blocco("R2", blocco_annullato_ts=1600))
+        self.assertEqual(self._notti(), 3)
+
+    def test_una_data_rotta_non_conta_e_non_ferma_le_altre(self):
+        self._soggiorno("R1", "2027-01-10", "2027-01-13")
+        for rif, entra, esce in (("R2", "boh", "2027-01-05"), ("R3", "2027-01-09", "2027-01-05")):
+            self._soggiorno(rif, "2027-01-01", "2027-01-05", casa=rif)
+            con = self.p._apri()
+            with con:
+                con.execute("UPDATE pendenti SET check_in=?, check_out=? WHERE riferimento=?",
+                            (entra, esce, rif))
+        self.assertEqual(self._notti(), 3)
+
+    def test_archivio_illeggibile_grida_mai_zero(self):
+        con = self.p._apri()
+        with con:
+            con.execute("DROP TABLE pendenti")
+        with self.assertRaises(sqlite3.Error):
+            self._notti()
 
 
 class TestUnaConfermaContesaNonSembraRiuscita(unittest.TestCase):

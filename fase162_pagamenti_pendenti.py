@@ -621,6 +621,39 @@ class PagamentiPendenti:
             d["pren"] += 1
         return out
 
+    def notti_concluse(self, host_id: Any, oggi: Any,
+                       vale: Callable[[str, Dict[str, Any]], bool]) -> int:
+        """Voce 317: i giorni di soggiorno VERI di un host (una notte = un giorno), sommati su
+        tutte le sue case: soggiorni pagati e finiti entro `oggi`. Fuori i cancellati e i blocchi
+        sulla carta non incassati (la riga e' gia' «pagato», i soldi no), e quelli per cui
+        `vale(riferimento, corpo)` dice di no: se i soldi sono rimasti lo sanno altri archivi.
+        Una data rotta non conta; un corpo o un archivio illeggibile SOLLEVA: «zero giorni»
+        sarebbe una bugia."""
+        import datetime as _dt
+        if not (isinstance(host_id, str) and host_id):
+            return 0
+        con = self._apri()
+        try:
+            righe = con.execute(
+                "SELECT riferimento, check_in, check_out, corpo_json FROM pendenti "
+                "WHERE host_id=? AND stato='pagato'", (host_id,)).fetchall()
+        finally:
+            con.close()
+        notti = 0
+        for r in righe:
+            try:
+                entra = _dt.date.fromisoformat(str(r["check_in"]))
+                esce = _dt.date.fromisoformat(str(r["check_out"]))
+            except (ValueError, TypeError):
+                continue
+            if not entra < esce <= oggi:
+                continue
+            corpo = _corpo_salvato(r["corpo_json"], "notti_concluse", r["riferimento"])
+            if (blocco_della_carta(corpo, r["riferimento"])["stato"] in ("nessuno", "incassato")
+                    and vale(r["riferimento"], corpo)):
+                notti += (esce - entra).days
+        return notti
+
     def conferma(self, riferimento: Any) -> Optional[Dict[str, Any]]:
         """Pagamento riuscito -> 'pagato', ma SOLO da 'in_attesa' o 'scaduto' (CAS in
         BEGIN IMMEDIATE: chiude la GARA con lo sweeper che nello stesso istante può

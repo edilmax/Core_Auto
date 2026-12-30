@@ -29,8 +29,9 @@ class _PoolBoom:
 
 
 class TestGeneratoreAI(unittest.TestCase):
+    # Il testo dell'IA vale solo con le stesse cifre di quello di base (voce 317): qui le porta.
     def test_usa_ai_quando_ok(self):
-        p = _PoolOK("Vieni su BookinVIP! 🏠")
+        p = _PoolOK("Vieni su BookinVIP, altrove lasci fino al 20%! 🏠")
         g = GeneratoreContenuti(pool_testo=p)
         post = g.crea("host", "it")
         self.assertIn("Vieni su BookinVIP", post.testo)
@@ -54,14 +55,20 @@ class TestGeneratoreAI(unittest.TestCase):
             GeneratoreContenuti(pool_testo=_PoolOK("x" * 700)).crea("host", "it").testo, det)
 
     def test_toglie_virgolette(self):
-        post = GeneratoreContenuti(pool_testo=_PoolOK('"Post tra virgolette 🎉"')).crea("host", "it")
+        post = GeneratoreContenuti(
+            pool_testo=_PoolOK('"Post tra virgolette, altrove il 20% 🎉"')).crea("host", "it")
         self.assertTrue(post.testo.startswith("Post tra virgolette"))   # virgolette rimosse
 
     def test_senza_pool_invariato(self):
         self.assertIsNotNone(GeneratoreContenuti().crea("host", "it"))
 
     def test_motore_accetta_pool(self):
-        m = crea_motore_marketing(pool_testo=_PoolOK("Ciao dall'AI di BookinVIP 🚀"))
+        class _Riscrive:
+            """Come l'IA vera: riceve il testo di base e lo ridice con le sue cifre."""
+            def genera(self, r):
+                base = r["prompt"].split("Testo base: ", 1)[1]
+                return {"ok": True, "risultato": "Ciao dall'AI di BookinVIP 🚀 " + base}
+        m = crea_motore_marketing(pool_testo=_Riscrive())
         posts = m._gen.campagna_completa(["it"])
         self.assertTrue(posts and all("Ciao dall'AI di BookinVIP" in p.testo for p in posts))
 

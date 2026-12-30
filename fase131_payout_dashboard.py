@@ -253,7 +253,7 @@ class PayoutDashboard:
 
     def conta_pagati(self, host_id: str) -> int:
         """Quante prenotazioni PAGATE ha ricevuto l'host (stati maturato/in_transito/pagato).
-        Usato per la qualifica referral (l'invitato produce -> premio al referente)."""
+        Il premio degli inviti non la usa piu': conta le notti (voce 317)."""
         con = self._apri()
         try:
             r = con.execute("SELECT COUNT(*) FROM payout WHERE host_id=? AND stato IN "

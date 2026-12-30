@@ -9126,7 +9126,6 @@ class RouterHTTP:
                 self._riga_payout_scritta(pd.registra_maturato(ref, host, netto, valuta), ref)
                 # conferma immediata (no Stripe): scala subito il credito referral dell'host
                 self._applica_credito_host(ref, host, self._commissione_regalabile(corpo), corpo)
-                self._forse_qualifica_referral(host, pd)
         except Exception:
             logger.warning("registra payout fallito (ignorato)", exc_info=True)
 
@@ -12170,7 +12169,11 @@ class RouterHTTP:
         minori DELLA VALUTA della prenotazione). Riusa il riscatto floor-guarded del
         concierge (tipo 'credito_fondatore'). Il credito porta la SUA valuta: senza,
         una penale in valuta debole coniava un credito spendibile come €50 su annunci
-        EUR (leak cross-valuta farmabile con self-booking)."""
+        EUR (leak cross-valuta farmabile con self-booking).
+        SPENTO dalla configurazione (voce 319, `credito_viaggio_attivo`): chi annulla non riceve
+        niente in cambio della penale. I codici gia' dati restano spendibili."""
+        if not getattr(getattr(self._sys, "config", None), "credito_viaggio_attivo", False):
+            return 0, ""
         import time
         firma = getattr(self._sys, "firma", None)
         t = trattenuto_cents if isinstance(trattenuto_cents, int) and trattenuto_cents > 0 else 0
@@ -14521,9 +14524,6 @@ class RouterHTTP:
         if stato == "succeeded":
             self._registra_incasso_del_blocco(rif, pi)
             self._credito_host_al_pagamento(rif, pp.info(rif))
-            # V-b (10/11): il bonifico e' appena diventato 'maturato': solo ora conta per il premio
-            self._forse_qualifica_referral((pp.info(rif) or {}).get("host_id"),
-                                           getattr(self._sys, "payout", None))
             logger.info("BLOCCO SULLA CARTA | INCASSATO | rif %s | pi %s",
                         _rif_per_registro(rif), pi)
             self._bonifico_della_garanzia_decisa(rif)
@@ -14947,11 +14947,6 @@ class RouterHTTP:
                         self._credito_host_al_pagamento(rif, rec)
                         if self._bonifico_della_garanzia_decisa(rif) is False:
                             return False
-                    # V-f (10/11): il premio al referente si ricontrolla anche qui (una volta
-                    # sola: lo garantisce qualifica_referee). Lo sconto referral dell'host NO:
-                    # `_applica_credito_host` non e' ripetibile (limite dichiarato, foglio V-f).
-                    self._forse_qualifica_referral(rec.get("host_id"),
-                                                   getattr(self._sys, "payout", None))
                 return
             # WHITELIST: si conferma SOLO 'in_attesa' (hold vivo) o 'scaduto' (re-block sotto).
             # Ogni altro stato (cancellata dal cliente/host, rimborsata, richiesta NON ancora
@@ -15103,12 +15098,7 @@ class RouterHTTP:
             # ri-asseriti anche sul retry per sanare un crash del primo handler - BUG #32).
             incassato = self._riasserisci_incasso(rec, rif)
             self._email_pagamento_confermato(rec)      # C3: conferma col link voucher
-            pd = getattr(self._sys, "payout", None)
-            # REFERRAL: se l'host di questa prenotazione è stato INVITATO e raggiunge la soglia
-            # di prenotazioni pagate -> premia il referente (una volta sola, mai in perdita).
-            hid_pag = rec.get("host_id") if isinstance(rec, dict) else None
             self._credito_host_al_pagamento(rif, rec)
-            self._forse_qualifica_referral(hid_pag, pd)
             # C53-B1-5: bonifico rimasto fermo -> False (503); il ritentativo passa dal ramo
             # 'pagato' qui sopra e lo matura senza rifare email e crediti
             return incassato is not False
@@ -15489,33 +15479,6 @@ class RouterHTTP:
                          "credito e bonifico", _testo_per_registro(host_id),
                          _rif_per_registro(ref), exc_info=True)
             return 0
-
-    def _forse_qualifica_referral(self, host_id, pd):
-        """Alla N-esima prenotazione pagata dell'invitato, premia chi l'ha invitato."""
-        try:
-            viral = getattr(self._sys, "viral", None)
-            cfg = getattr(self._sys, "config", None)
-            if viral is None or pd is None or cfg is None or not (isinstance(host_id, str) and host_id):
-                return
-            soglia = getattr(cfg, "referral_soglia_prenotazioni", 3)
-            premio = getattr(cfg, "referral_premio_cents", 4000)
-            # scatta DALLA soglia in poi (>=): il "una volta sola" lo garantisce lo store
-            # (qualifica_referee: BEGIN IMMEDIATE + dedup 'gia_qualificato'), non il
-            # confronto. Con '==' esatto, due webhook CONCORRENTI (3a e 4a prenotazione
-            # pagate insieme) contavano entrambi 4 -> il premio al referente non scattava
-            # MAI piu' (finestra persa per sempre). '>= ' recupera al pagamento successivo.
-            if pd.conta_pagati(host_id) >= max(1, int(soglia)):
-                out = viral.qualifica_referee(host_id, premio_cents=int(premio))
-                if out.get("ok"):
-                    logger.info("Referral qualificato: host %s ha raggiunto %d prenotazioni -> "
-                                "premio %d al referente %s", _testo_per_registro(host_id),
-                                soglia, premio, _testo_per_registro(out.get("referente_id")))
-        except Exception:
-            # Ha un recupero (il `>=` fa riprovare a ogni pagamento successivo), ma un guasto
-            # PERSISTENTE lascerebbe il referente senza il premio promesso, in silenzio.
-            logger.error("PREMIO REFERRAL non assegnato per l'invitato %s: chi l'ha portato "
-                         "non ha ricevuto il premio (si riprova al prossimo pagamento)",
-                         _testo_per_registro(host_id), exc_info=True)
 
     @staticmethod
     def _risposta_ospite(status, corpo):
@@ -15998,6 +15961,8 @@ class RouterHTTP:
         try:
             codice = viral.genera_codice(host_id, tipo="host")
             credito = viral.credito_disponibile(host_id)
+            # voce 317: i 10 euro di chi e' arrivato da un invito, e da quando li spende
+            benvenuto, dal = viral.benvenuto_in_attesa(host_id)
         except Exception:
             logger.error("host referral: eccezione ISOLATA", exc_info=True)
             return 503, {"errore": "service_unavailable"}
@@ -16005,7 +15970,11 @@ class RouterHTTP:
             return 503, {"errore": "codice_non_generato"}
         from urllib.parse import quote
         link = (self._base_url or "https://bookinvip.com") + "/diventa-host.html?ref=" + quote(codice)
-        return 200, {"codice": codice, "link": link, "credito_cents": int(credito)}
+        import datetime as _dt
+        giorno = None if dal is None else \
+            _dt.datetime.fromtimestamp(dal, tz=_dt.timezone.utc).date().isoformat()
+        return 200, {"codice": codice, "link": link, "credito_cents": int(credito),
+                     "benvenuto_cents": int(benvenuto), "benvenuto_dal": giorno}
 
     def _prezzo_suggerito(self, query, headers):
         if not self._auth_host(headers):
@@ -19908,6 +19877,19 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
             __import__("time").sleep(3600)         # ogni ora
     _ths.Thread(target=_tick_segnalazioni, name="segnalazioni-conservazione", daemon=True).start()
 
+    # I 40 euro a chi ha invitato un host, quando l'invitato ha fatto i suoi giorni (voce 317).
+    import threading as _thp
+
+    def _tick_premi_invito():
+        while True:
+            try:
+                premi_invito_una_passata(sistema)
+            except Exception:
+                logger.error("PREMIO REFERRAL: giro dei premi fallito (thread TENUTO VIVO)",
+                             exc_info=True)
+            __import__("time").sleep(3600)         # ogni ora
+    _thp.Thread(target=_tick_premi_invito, name="premi-invito", daemon=True).start()
+
     # ── MARCA TEMPORALE (fase184) — indipendente da tutto il resto ──────────────
     # DIFETTO CHIUSO 2026-07-21, trovato avviando main_casavip.py per davvero: questo
     # giro stava dentro il blocco `if pp is not None and email_prov is not None`, cioe'
@@ -20102,6 +20084,67 @@ def ospiti_per_la_questura(ospiti: Any, gruppo: bool, check_in: Any,
             errori.append({"ospite": i, "errori": motivi})
         pronti.append(scheda)
     return pronti, errori
+
+
+def premi_invito_una_passata(sistema: Any, *, ora_ts: Any = None) -> Dict[str, Any]:
+    """UNA passata dei premi a chi ha invitato un host (voce 317), con l'orologio iniettabile
+    come le altre passate. Il premio scatta quando l'invitato ha fatto i giorni di soggiorno
+    della configurazione, pagati e finiti (`fase162.notti_concluse`), i cui soldi sono rimasti
+    all'host: garanzia chiusa con qualcosa per lui, e banca che non li contesta. E' un giro a
+    orario perche' l'ultimo giorno si compie quando nessuno sta pagando. Il «una volta sola» e'
+    dell'archivio (`fase76.qualifica_referee`); chi fallisce non ferma gli altri e si ritenta
+    l'ora dopo."""
+    viral = getattr(sistema, "viral", None)
+    pendenti = getattr(sistema, "pagamenti_pendenti", None)
+    garanzia = getattr(sistema, "garanzia", None)
+    eventi = getattr(sistema, "eventi_stripe", None)
+    if viral is None or pendenti is None or garanzia is None or eventi is None:
+        return {"saltata": "senza_archivi"}
+    import datetime as _dt
+    import time as _t
+    ora = ora_ts if (isinstance(ora_ts, (int, float))
+                     and not isinstance(ora_ts, bool)) else _t.time()
+    oggi = _dt.datetime.fromtimestamp(ora, tz=_dt.timezone.utc).date()
+    try:
+        invitati = viral.invitati_senza_premio()
+        contestati = eventi.pagamenti_contestati()
+    except Exception:
+        logger.error("PREMIO REFERRAL | codice: elenco_illeggibile | messaggio: non si legge chi e' "
+                     "arrivato da un invito, o quali pagamenti contesta la banca: nessun premio "
+                     "dato, si riprova fra un'ora", exc_info=True)
+        return {"saltata": "elenco_illeggibile"}
+
+    def soldi_rimasti(rif: str, corpo: Dict[str, Any]) -> bool:
+        if contestati & {corpo.get(c) for c in ("stripe_pi", "blocco_pi", "penale_pi")}:
+            return False
+        if corpo.get("modo_pagamento") == "in_struttura":
+            return True          # i soldi li ha presi l'host di persona: li' la garanzia non nasce
+        chiusa = garanzia.stato(rif)
+        return chiusa is not None and chiusa["host_riceve_cents"] > 0
+
+    premiati = 0
+    for host_id in invitati:
+        try:
+            giorni = pendenti.notti_concluse(host_id, oggi, soldi_rimasti)
+            if giorni < sistema.config.referral_soglia_giorni:
+                continue
+            premio = sistema.config.referral_premio_cents
+            esito = viral.qualifica_referee(host_id, premio_cents=premio)
+            if esito.get("ok"):
+                premiati += 1
+                logger.info("Referral qualificato: host %s ha fatto %d giorni di soggiorno -> "
+                            "premio %d al referente %s", _testo_per_registro(host_id), giorni,
+                            premio, _testo_per_registro(esito.get("referente_id")))
+            elif esito.get("motivo") != "gia_qualificato":
+                logger.error("PREMIO REFERRAL | codice: premio_non_dato | sottocodice: %s | "
+                             "messaggio: l'invitato %s ha fatto i giorni e chi l'ha portato non ha "
+                             "il premio, si riprova fra un'ora",
+                             _testo_per_registro(esito.get("motivo")), _testo_per_registro(host_id))
+        except Exception:
+            logger.error("PREMIO REFERRAL | codice: premio_non_dato | sottocodice: eccezione | "
+                         "messaggio: l'invitato %s non si e' potuto controllare, si riprova fra "
+                         "un'ora", _testo_per_registro(host_id), exc_info=True)
+    return {"premiati": premiati}
 
 
 def segnalazioni_una_passata(sistema: Any) -> int:

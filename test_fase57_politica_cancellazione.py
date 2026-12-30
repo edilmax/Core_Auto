@@ -5,11 +5,13 @@ dall'ospite furbo) + Credito Viaggio anti-rimpianto sulla penale.
 Date RELATIVE a oggi (niente 'bombe a tempo'). Il RIPENSAMENTO 48h (arrivo >=72h + annullo
 entro 2 giorni) dà 100% a prescindere dalla politica; per testare la PENALE si usa un arrivo
 imminente (<3 giorni) fuori dal ripensamento."""
+import dataclasses
 import datetime
 import json
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
@@ -83,6 +85,23 @@ class TestPoliticaCancellazione(unittest.TestCase):
         # gira il test (moderata: giorni 0 -> 0% rimborso = 100% penale; giorni>=1 -> 50%).
         # Era un test A TEMPO (flaky, visto ROSSO in CI). A +2gg giorni-all-arrivo e' SEMPRE
         # 1-2 (moderata = 50%) e le ore sono SEMPRE < 72h (nessun ripensamento). Deterministico.
+        self.sis.config = dataclasses.replace(self.sis.config, credito_viaggio_attivo=True)
+        c = self._annulla_con_penale()
+        self.assertEqual(c["credito_viaggio_cents"], 5000)        # 50% della penale torna in credito
+        self.assertTrue(c["credito_viaggio_token"])               # token firmato, riscattabile
+
+    def test_il_credito_viaggio_nasce_SPENTO(self):
+        """Voce 319: il fondatore l'ha spento. La stessa penale, con la macchina come parte da
+        sola, non regala piu' niente, e l'email non lo nomina."""
+        with mock.patch.object(self.r, "_email_cancellazione") as posta:
+            c = self._annulla_con_penale()
+        self.assertEqual((c["credito_viaggio_cents"], c["credito_viaggio_token"]), (0, ""))
+        self.assertNotIn("credito", json.dumps(c["nota"]).lower())
+        for chiamata in posta.call_args_list:
+            self.assertEqual(chiamata.args[3], 0)
+        self.assertIs(ConfigCasaVIP.__dataclass_fields__["credito_viaggio_attivo"].default, False)
+
+    def _annulla_con_penale(self):
         self._pubblica("moderata")                                # moderata: giorni 1-4 -> 50%
         _, q = self.g("POST", "/api/concierge/quote", {
             "alloggio_id": "casa", "check_in": self._d(2), "check_out": self._d(4),
@@ -92,8 +111,7 @@ class TestPoliticaCancellazione(unittest.TestCase):
         _, c = self.g("POST", "/api/concierge/cancella", {"voucher_token": b["voucher_token"]})
         self.assertFalse(c["ripensamento"])                       # arrivo <3gg -> niente ripensamento
         self.assertEqual(c["trattenuto_cents"], 10000)            # 50% di 20000
-        self.assertEqual(c["credito_viaggio_cents"], 5000)        # 50% della penale torna in credito
-        self.assertTrue(c["credito_viaggio_token"])               # token firmato, riscattabile
+        return c
 
     def test_catalogo_badge_cancellazione_gratuita(self):
         # in RICERCA: flessibile/moderata -> badge "cancellazione gratuita" (leva di conversione)

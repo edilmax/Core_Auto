@@ -610,6 +610,96 @@ class TestIPostiEIGiorniSonoDettiComeFaIlCodice(unittest.TestCase):
             with self.subTest(lingua=lang):
                 self._dice(L.testo_privacy(lang), frase)
 
+    # Voce 456: l'impronta si lascia anche salvando dopo i dati fiscali, e porta la regione.
+    ANCHE_QUANDO_E_COSA = {
+        "it": ("quando in seguito salvi i dati fiscali", "alla regione"),
+        "en": ("when you later save your tax data", "the region"),
+        "es": ("cuando mas tarde guardas tus datos fiscales", "la region"),
+        "fr": ("lorsque vous enregistrez ensuite vos donnees fiscales", "la region"),
+        "de": ("wenn Sie spaeter Ihre Steuerdaten speichern", "der Region"),
+        "pt": ("quando mais tarde guarda os seus dados fiscais", "a regiao"),
+        "ja": ("その後に税務情報を保存する際", "地域"),
+        "zh": ("其后保存税务信息时", "所在地区")}
+
+    def test_l_informativa_dice_tutte_le_volte_e_tutto_quello_che_resta(self):
+        self.assertEqual(set(self.ANCHE_QUANDO_E_COSA), set(L.LINGUE))
+        for lang, frasi in self.ANCHE_QUANDO_E_COSA.items():
+            for frase in frasi:
+                with self.subTest(lingua=lang, frase=frase):
+                    self._dice(L.testo_privacy(lang), frase)
+
+
+class TestLInformativaNominaTuttoQuelloCheSiSalvaDellHost(unittest.TestCase):
+    """Voce 456: il telefono era sparito dall'informativa, ma il server lo salva. Qui comanda la
+    tabella VERA degli host: ogni colonna ha la sua parola nell'informativa che fa fede, o il
+    motivo per cui non ce l'ha. Una colonna nuova senza ne' l'una ne' l'altro e' rossa."""
+
+    PAROLA = {
+        "email": "email", "pw_hash": "password", "salt": "password",
+        "ragione_sociale": "ragione sociale", "paese": "paese", "telefono": "telefono",
+        "telegram_chat_id": "Telegram", "line_token": "LINE", "wechat_webhook": "WeChat",
+        "codice_fiscale": "codice fiscale", "partita_iva": "partita IVA",
+        "indirizzo_fiscale": "indirizzo", "iban": "IBAN",
+        "stripe_account_id": "Stripe", "stripe_customer_id": "Stripe",
+        "stripe_payment_method": "Stripe", "termini_versione": "versione del documento",
+        "termini_ts": "data e ora", "creato_ts": "data di prima iscrizione",
+        "verifica_stato": "esito", "verifica_ts": "esito"}
+    MOTIVO = {
+        "host_id": "numero nostro, non dice niente della persona",
+        "stato": "se l'account e' attivo o sospeso",
+        "tipo_soggetto": "persona o azienda: lo dice gia' il codice fiscale o la partita IVA",
+        "verifica_note": "scritta da chi gestisce il sito, non dall'host",
+        "verifica_da": "chi ha fatto la verifica, non l'host",
+        "piva_vies_esito": "risposta del registro pubblico sulla partita IVA gia' nominata",
+        "piva_vies_ts": "come sopra", "piva_vies_prova": "come sopra",
+        "piva_vies_nome": "come sopra",
+        "data_nascita": "nessuna pagina la chiede: lo controlla la prova qui sotto"}
+    # I recapiti facoltativi, in ogni lingua (punto 1).
+    TELEFONO = {
+        "it": "telefono e recapiti per gli avvisi", "en": "telephone and contact details for alerts",
+        "es": "telefono y contactos para los avisos",
+        "fr": "telephone et coordonnees pour les alertes",
+        "de": "Telefon und Kontaktdaten fuer Benachrichtigungen",
+        "pt": "telefone e contactos para os avisos",
+        "ja": "電話番号と通知用の連絡先", "zh": "电话及接收通知的联系方式"}
+
+    @staticmethod
+    def _punto_1(lang):
+        """Solo il punto che elenca i dati: «telefono» detto altrove non vale."""
+        return re.sub(r"\s+", " ", re.split(r"(?m)^[12]\. ", L.testo_privacy(lang))[1])
+
+    def test_ogni_colonna_ha_la_sua_parola_o_il_suo_motivo(self):
+        from fase88_registro_host import crea_registro_host
+        con = crea_registro_host(":memory:", b"informativa-e-colonne")._apri()
+        try:
+            colonne = {r["name"] for r in con.execute("PRAGMA table_info(host)")}
+        finally:
+            con.close()
+        self.assertIn("telefono", colonne)          # la tabella si e' letta davvero
+        self.assertEqual(colonne, set(self.PAROLA) | set(self.MOTIVO))
+        self.assertEqual(set(self.PAROLA) & set(self.MOTIVO), set())
+        testo = re.sub(r"\s+", " ", L.testo_privacy("it"))
+        for colonna, parola in sorted(self.PAROLA.items()):
+            with self.subTest(colonna=colonna):
+                self.assertIn(parola, testo)
+
+    def test_i_recapiti_facoltativi_stanno_fra_i_dati_in_ogni_lingua(self):
+        self.assertEqual(set(self.TELEFONO), set(L.LINGUE))
+        for lang, frase in self.TELEFONO.items():
+            with self.subTest(lingua=lang):
+                punto = self._punto_1(lang)
+                self.assertIn(re.sub(r"\s", "", frase), re.sub(r"\s", "", punto))
+                for canale in ("Telegram", "LINE", "WeChat"):
+                    self.assertIn(canale, punto)
+
+    def test_nessuna_pagina_chiede_la_data_di_nascita_all_host(self):
+        """Il giorno che una pagina la chiede, va scritta nell'informativa."""
+        cartella = os.path.join(QUI, "deploy")
+        pagine = [n for n in os.listdir(cartella) if n.endswith((".html", ".js"))]
+        self.assertIn("host.html", pagine)
+        self.assertEqual([n for n in pagine
+                          if "data_nascita" in _leggi(os.path.join(cartella, n))], [])
+
 
 class TestUnaVersioneFirmataNonCambiaParole(unittest.TestCase):
     """Correggere l'indirizzo (D1) cambia le parole dell'informativa, e quindi l'impronta del

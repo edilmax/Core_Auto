@@ -68,8 +68,8 @@ def normalizza_telefono(v: Any) -> Optional[str]:
     """ORDINE DEL FONDATORE (10/11): il telefono dell'host si salva in formato internazionale
     E.164 (+393331234567). Toglie spazi, trattini, punti e parentesi; «00» davanti vale «+».
     "" se non c'e' (resta facoltativo); None se non e' un numero internazionale valido.
-    Salvato sempre uguale, lo stesso numero scritto in due modi da' la stessa impronta
-    anti-riciclo: prima ripartivano i 90 giorni allo 0%."""
+    Salvato sempre uguale, lo stesso numero non compare in due forme. Non entra
+    nell'impronta anti-riciclo: due persone possono avere lo stesso telefono."""
     if v is None:
         return ""
     if not isinstance(v, str):

@@ -16,8 +16,11 @@ Guardie di questo compartimento (anti-deriva testi<->codice):
     versione aggiornata e impronta coerente.
   - TERMINI PUBBLICI: la tariffa tecnica e' dichiarata anche fuori dal pannello host.
 """
+import json
 import os
 import re
+import shutil
+import subprocess  # nosec B404 -- lancia solo node con lo script scritto nella prova
 import unittest
 
 import fase185_testi_legali as TL
@@ -425,7 +428,8 @@ class TestIlLibroDiceLeRegoleDelMotore(unittest.TestCase):
                 coniati.append(dati)
                 return "gettone"
 
-        finto = types.SimpleNamespace(_sys=types.SimpleNamespace(firma=_Firma()))
+        config = types.SimpleNamespace(credito_viaggio_attivo=True)      # quello che darebbe da acceso
+        finto = types.SimpleNamespace(_sys=types.SimpleNamespace(firma=_Firma(), config=config))
         prima = int(time.time())
         tetto, _ = S.RouterHTTP._credito_anti_rimpianto(finto, 10 ** 9)
         durata = (coniati[-1]["exp"] - prima) // 86400
@@ -436,6 +440,19 @@ class TestIlLibroDiceLeRegoleDelMotore(unittest.TestCase):
         self.assertIn("al massimo **%d €** (%s centesimi"
                       % (tetto // 100, "{:,}".format(tetto).replace(",", ".")), r)
         self.assertIn("**%d giorni**, si usa" % durata, r)
+
+    def test_senza_una_scelta_scritta_il_credito_viaggio_resta_spento(self):
+        """Voce 319: una configurazione che non dice niente vale «spento». Acceso da solo darebbe
+        soldi che nessuno ha deciso di dare."""
+        import types
+        import fase83_server as S
+
+        class _Firma:
+            def codifica(self, _dati):
+                return "gettone"
+        for config in (types.SimpleNamespace(), None):
+            finto = types.SimpleNamespace(_sys=types.SimpleNamespace(firma=_Firma(), config=config))
+            self.assertEqual(S.RouterHTTP._credito_anti_rimpianto(finto, 1000), (0, ""))
 
     def _servizio(self):
         """«3%»: la percentuale letta dal motore, mai scritta qui."""
@@ -955,6 +972,136 @@ class TestLEsempioDelleCommissioniDiceINumeriDelMotore(unittest.TestCase):
                                _leggi("deploy/commissioni.html"))
         self.assertEqual(len(riassunto), 1)
         self.assertRegex(riassunto[0], r"5% \+ €0\.25")
+
+
+class TestIRegaliScrittiSonoQuelliDelMotore(unittest.TestCase):
+    """Voci 317, 318 e 319. In sei lingue su otto la pagina dell'host prometteva un credito gia'
+    all'iscrizione, nelle altre due la regola vecchia (le prenotazioni invece dei giorni), e la
+    chat del sito diceva all'ospite che il rimborso «torna come credito». Chi legge deve trovare
+    quanto, dopo quanti giorni di soggiorno e da quando si spende, coi numeri del motore."""
+
+    @staticmethod
+    def _numeri_del_motore():
+        from fase81_bootstrap_casavip import ConfigCasaVIP
+        campi = ConfigCasaVIP.__dataclass_fields__
+        return sorted([campi["referral_benvenuto_cents"].default // 100,
+                       campi["referral_premio_cents"].default // 100,
+                       campi["referral_soglia_giorni"].default, LANCIO_GIORNI_GRATIS])
+
+    @staticmethod
+    def _numeri(testo):
+        return sorted(int(n) for n in re.findall(r"\d+", testo))
+
+    def test_chi_invita_legge_quanto_e_quando_in_ogni_lingua(self):
+        attesi = self._numeri_del_motore()
+        for pagina, chiave in (("deploy/host.html", "ref_p"), ("deploy/kit-marketing.html", "after3"),
+                               ("deploy/partner.html", "host_p")):
+            sorgente = _leggi(pagina)
+            testi = re.findall(r'\b%s:"([^"]*)"' % chiave, sorgente)
+            self.assertEqual(len(testi), 8, pagina)
+            for testo in testi:
+                with self.subTest(pagina=pagina, testo=testo[:40]):
+                    self.assertEqual(self._numeri(testo), attesi)
+            fisso = re.findall(r'data-i18n="%s">(.*?)</(?:p|li)>' % chiave, sorgente)
+            self.assertEqual(fisso, testi[:1], "il testo scritto nella pagina non e' l'italiano")
+
+    def test_chi_invita_legge_che_le_notti_rimborsate_non_contano(self):
+        """Il motore non conta le notti rese per intero all'ospite, da noi o dalla sua banca, e la
+        pagina diceva solo «soggiorni finiti»: chi invita contava le notti e non vedeva il premio."""
+        parole = (("rimborsate per intero", "banca"), ("fully refunded", "bank"),
+                  ("reembolsadas por completo", "banco"), ("entièrement remboursées", "banque"),
+                  ("ganz erstattet", "Bank"), ("reembolsadas por inteiro", "banco"),
+                  ("全額返金", "銀行"), ("全额退款", "银行"))
+        for pagina, chiave in (("deploy/host.html", "ref_p"), ("deploy/kit-marketing.html", "after3"),
+                               ("deploy/partner.html", "host_p")):
+            testi = re.findall(r'\b%s:"([^"]*)"' % chiave, _leggi(pagina))
+            self.assertEqual(len(testi), len(parole), pagina)
+            for testo, attese in zip(testi, parole):
+                with self.subTest(pagina=pagina, testo=testo[:40]):
+                    self.assertEqual([p for p in attese if p not in testo], [])
+
+    def test_l_host_invitato_vede_quanto_lo_aspetta_e_da_che_giorno(self):
+        """Il server manda il benvenuto non ancora spendibile e il giorno da cui lo e'; la pagina
+        taceva, e chi era arrivato da un invito leggeva solo «credito disponibile» a zero."""
+        sorgente = _leggi("deploy/host.html")
+        for chiave, segni in (("ref_benv_dal", ["{C}", "{D}"]), ("ref_benv_poi", ["{C}"])):
+            testi = re.findall(r'\b%s:"([^"]*)"' % chiave, sorgente)
+            self.assertEqual(len(set(testi)), 8, chiave)
+            for testo in testi:
+                self.assertEqual(sorted(re.findall(r"\{[A-Z]\}", testo)), segni, testo)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        inizio = sorgente.index("async function caricaReferral(){")
+        prova = """
+const LANG = 'it', location = {origin: 'https://sito'}, pezzi = {}, fraseErrore = String;
+const document = {getElementById: id => pezzi[id] = pezzi[id] || {}}, authHeaders = () => ({});
+const T = k => ({ref_benv_dal: 'DAL {C} {D}', ref_benv_poi: 'POI {C}'})[k] || k;
+let risposta;
+const getJson = async () => risposta;
+%s
+(async () => {
+  const esiti = [];
+  for (const r of [{credito_cents: 0, benvenuto_cents: 1000, benvenuto_dal: '2027-03-29'},
+                   {credito_cents: 0, benvenuto_cents: 1000, benvenuto_dal: null},
+                   {credito_cents: 4000, benvenuto_cents: 0, benvenuto_dal: null}]) {
+    risposta = {link: '/x', ...r};
+    await caricaReferral();
+    esiti.push(pezzi.ref_credito.textContent);
+  }
+  console.log(JSON.stringify(esiti));
+})();
+""" % sorgente[inizio:sorgente.index("\n}\n", inizio) + 3]
+        giro = subprocess.run([node, "-e", prova], capture_output=True, text=True,  # nosec B603  # noqa: S603
+                              encoding="utf-8", timeout=60)
+        self.assertEqual(giro.returncode, 0, giro.stderr)
+        self.assertEqual(json.loads(giro.stdout), [
+            "credito_disp €0.00 · DAL 10.00 29 marzo 2027", "credito_disp €0.00 · POI 10.00",
+            "credito_disp €40.00"])
+
+    def test_i_post_che_invitano_un_host_dicono_le_stesse_cose(self):
+        import fase90_marketing
+        for lingua, testo in fase90_marketing._TESTI["referral"].items():
+            with self.subTest(lingua):
+                self.assertEqual(self._numeri(testo), self._numeri_del_motore())
+
+    def test_un_post_riscritto_dall_intelligenza_non_cambia_le_cifre(self):
+        """Il testo riscritto si usa solo se porta le stesse cifre: «ricevi 400 euro» sarebbe una
+        promessa nostra."""
+        import fase90_marketing
+
+        class _Pool:
+            def genera(self, _richiesta):
+                return {"ok": True, "risultato": self.testo}
+        pool = _Pool()
+        motore = fase90_marketing.GeneratoreContenuti(pool_testo=pool)
+        base = fase90_marketing._TESTI["referral"]["it"]
+        pool.testo = "Invita un host e ricevi subito 400 euro, senza condizioni!"
+        self.assertIn(base, motore.crea("referral", "it").testo)
+        pool.testo = "Un modo nuovo di dirlo: " + " / ".join(re.findall(r"\d+", base))
+        self.assertIn(pool.testo, motore.crea("referral", "it").testo)
+
+    def test_la_chat_non_promette_un_credito_ne_documenti_certificati(self):
+        from fase139_chatbot_guest import crea_chatbot_guest
+        from fase160_escrow_garanzia import FINESTRA_ORE_DEFAULT
+        chat = crea_chatbot_guest()
+        for italiano in (True, False):
+            with self.subTest(italiano=italiano):
+                fiducia = chat._fiducia_home(italiano)["risposta"]
+                for testo in (fiducia, chat._cancellazione_home(italiano)["risposta"]):
+                    self.assertNotRegex(testo.lower(), r"credit|autorita' europee|european auth")
+                self.assertRegex(fiducia, r"\b%d (ore|hours)\b" % FINESTRA_ORE_DEFAULT)
+
+    def test_da_spento_il_credito_viaggio_non_lo_nomina_nessuna_pagina(self):
+        from fase81_bootstrap_casavip import ConfigCasaVIP
+        self.assertIs(ConfigCasaVIP.__dataclass_fields__["credito_viaggio_attivo"].default, False)
+        nomi = re.compile(r"credito viaggio|travel credit|crédito de viaje|crédit voyage|"
+                          r"reiseguthaben|crédito de viagem|旅行クレジット|旅行积分", re.I)
+        pagine = [f for f in sorted(os.listdir(os.path.join(BASE, "deploy"))) if f.endswith(".html")]
+        self.assertGreater(len(pagine), 5)
+        self.assertEqual([f for f in pagine if nomi.search(_leggi("deploy/" + f))], [])
+        capitolo = _leggi("README.md").split("### 1.6 ", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("SPENTO", capitolo.split("\n\n", 2)[1], "il libro non dice che e' spento")
 
 
 class TestLOspiteNonPagaSempreIlPrezzoPulito(unittest.TestCase):
