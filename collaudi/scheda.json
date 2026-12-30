@@ -830,9 +830,9 @@
  "7acff0d335b3": {
   "blocco": 3,
   "comando": "python collaudi/esame_javascript.py --scrivi",
-  "commit": "c9e6360",
+  "commit": "6ff9eac",
   "condizione": "il JavaScript delle pagine lo legge a ogni richiesta di unione almeno un analizzatore di sicurezza di primo rango, e ogni rilievo e' curato o spiegato: nessuno resta da leggere",
-  "denominatore": 36,
+  "denominatore": 72,
   "esito": true,
   "impronta": "1eaa1fa6675b",
   "impronte_moduli": {
@@ -847,7 +847,7 @@
    "fase80_sentinel": "ebc8a451110f"
   },
   "motivo": "",
-  "quando": "2026-12-30T15:32:35"
+  "quando": "2026-12-30T18:14:21"
  },
  "7d0c5b891c14": {
   "blocco": 5,
