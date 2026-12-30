@@ -2,11 +2,11 @@
  "060057a71575": {
   "blocco": 6,
   "comando": "python collaudi/esame_recensioni.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "una recensione la scrive solo chi ha soggiornato davvero -- una prenotazione pagata e conclusa -- e arriva fino alla pagina dell'annuncio, che dice come lo verifichiamo",
   "denominatore": 23,
   "esito": true,
-  "impronta": "c0f1510dc5a8",
+  "impronta": "bfff77dd3a97",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "f31887f8db46",
@@ -15,7 +15,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "18a819790387",
+   "fase139_chatbot_guest": "38234433ffbc",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -25,12 +25,12 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:40"
+  "quando": "2026-12-30T05:32:21"
  },
  "091ebabcbd2e": {
   "blocco": 4,
   "comando": "python collaudi/esame_zero_venti.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "lo 0% per 90 giorni ce l'hanno solo i primi venti host della regione aperta, contati da quando pubblicano una casa; tutti gli altri pagano il 3% per 90 giorni, poi vale per tutti la rampa di oggi; la regione dopo la apre il fondatore dal pannello, e ogni pagina, email e contratto dice questa regola con la tariffa tecnica accanto (voci 315 e 322)",
   "denominatore": 17,
   "esito": true,
@@ -50,7 +50,7 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:13:02"
+  "quando": "2026-12-30T05:33:41"
  },
  "0d33183e3804": {
   "blocco": 3,
@@ -104,21 +104,21 @@
  "0f42c4387710": {
   "blocco": 1,
   "comando": "python collaudi/esame_webhook.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "un evento Stripe consegnato due volte entro 72 ore viene elaborato UNA volta sola: la memoria della deduplicazione degli eventi (evt_) dura almeno 3 giorni, e due Event diversi per lo stesso fatto (stesso oggetto e stesso tipo) contano come uno",
   "denominatore": 8,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -138,7 +138,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:18"
+  "quando": "2026-12-30T05:42:24"
  },
  "159ad2c8ab8f": {
   "blocco": 1,
@@ -260,21 +260,21 @@
  "227c35ec4353": {
   "blocco": 1,
   "comando": "python collaudi/esame_percorso_ruoli.py --casella coerenza --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "lo stesso fatto sui soldi -- una prenotazione, un rimborso, un bonifico -- letto dal pannello dell'host, da quello dell'admin e dal bunker da' lo STESSO numero al centesimo, riga per riga e non solo nei totali (due errori che si compensano danno un totale giusto), e le letture si enumerano dal codice, non a memoria",
   "denominatore": 4,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -294,16 +294,16 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:25"
+  "quando": "2026-12-30T05:42:30"
  },
  "24faa37bd025": {
   "blocco": 7,
   "comando": "python collaudi/esame_host_da_solo.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "un host si iscrive, carica un annuncio e incassa SENZA che nessuno lo aiuti",
   "denominatore": 23,
   "esito": true,
-  "impronta": "b45f4ab4211d",
+  "impronta": "7cf63b5f4966",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -312,29 +312,29 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "b4242dce8283"
+   "fase88_registro_host": "a443a14a35d0"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:52"
+  "quando": "2026-12-30T05:32:32"
  },
  "3226d2908ddf": {
   "blocco": 1,
   "comando": "python collaudi/esame_webhook.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "il gestore dei webhook di Stripe verifica la firma sul corpo grezzo, SALVA l'evento con il suo identificativo prima di fare qualunque cosa, e risponde 2xx solo quando l'evento e' salvato E applicato: altrimenti NON-2xx, cosi' Stripe ritenta e l'evento resta allo sweeper. La consegna avviene dentro la risposta, come nella guida di Stripe per il Checkout",
   "denominatore": 9,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -354,26 +354,26 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:18"
+  "quando": "2026-12-30T05:42:24"
  },
  "33adcd0164e8": {
   "blocco": 1,
   "comando": "python collaudi/esame_webhook.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "lo stato di un pagamento si rilegge dall'API di Stripe con l'identificativo (payment_status della sessione di Checkout, o status del PaymentIntent), non dal contenuto dell'evento: l'ordine di arrivo degli eventi non conta, e se la rilettura fallisce non si conferma niente (Stripe ritenta)",
   "denominatore": 10,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -393,7 +393,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:18"
+  "quando": "2026-12-30T05:42:25"
  },
  "3a547df3a743": {
   "blocco": 8,
@@ -464,21 +464,21 @@
  "50691c557e6e": {
   "blocco": 1,
   "comando": "python collaudi/esame_soldi.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "le dimostrazioni z3 sugli invarianti GIRANO in CI, e i test che le portano NON risultano saltati",
   "denominatore": 58,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -498,7 +498,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:22:24"
+  "quando": "2026-12-30T05:41:10"
  },
  "506a24febc87": {
   "blocco": 6,
@@ -555,21 +555,21 @@
  "5522dae9d264": {
   "blocco": 1,
   "comando": "python collaudi/esame_crosshair.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "CrossHair cerca controesempi sulle funzioni che calcolano gli importi (commissione, tariffa tecnica, divisione fra ospiti, rimborso, bonifico) contro le loro condizioni scritte, e non ne trova nessuno entro il tempo dichiarato",
   "denominatore": 8,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -589,7 +589,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:39:36"
+  "quando": "2026-12-30T06:35:54"
  },
  "555972b586e3": {
   "blocco": 2,
@@ -620,11 +620,11 @@
  "5c447a0ee514": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella spunte --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "le 3 spunte obbligatorie sono bloccate lato browser E rifiutate 422 lato server",
   "denominatore": 36,
   "esito": true,
-  "impronta": "2e0846c9806b",
+  "impronta": "9dbdb25c0bf6",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -634,12 +634,12 @@
    "fase156_erasure": "87a40fee4539",
    "fase163_accettazioni": "fef0839df32a",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "18a97f91a4d2",
+   "fase185_testi_legali": "b84a4732982d",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:15"
+  "quando": "2026-12-30T05:32:00"
  },
  "60dbdb18df4f": {
   "blocco": 1,
@@ -738,21 +738,21 @@
  "6ede8f323461": {
   "blocco": 1,
   "comando": "python collaudi/esame_rimborso_scritto.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "chi paga cosa in un rimborso e' SCRITTO dove si legge, in tutte le lingue, e coincide col motore: all'ospite che gli torna il prezzo secondo la politica e la tassa di soggiorno per intero, senza trattenute; all'host, nel contratto, che sulla parte trattenuta commissione e tariffa tecnica restano dovute pro quota e che il costo del gestore di pagamento non torna a nessuno",
   "denominatore": 776,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -772,16 +772,16 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:43"
+  "quando": "2026-12-30T05:37:57"
  },
  "72fdfe0f61ed": {
   "blocco": 6,
   "comando": "python collaudi/esame_chat.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "ogni messaggio fra ospite e host mostra il giorno e l'ora in cui e' stato scritto, uguali nelle tre pagine (ospite, host, admin), e nessuna conversazione vecchia sparisce dall'elenco senza che la pagina lo dica",
   "denominatore": 10,
   "esito": true,
-  "impronta": "c0f1510dc5a8",
+  "impronta": "bfff77dd3a97",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "f31887f8db46",
@@ -790,7 +790,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "18a819790387",
+   "fase139_chatbot_guest": "38234433ffbc",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -800,12 +800,12 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:12:21"
+  "quando": "2026-12-30T05:33:03"
  },
  "7916d7ea7a27": {
   "blocco": 4,
   "comando": "python collaudi/conti_stripe.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "i costi fissi che Stripe prende ogni mese per ogni host pagato (conto attivo di Connect, Radar, versamento in banca) stanno nel conto dei costi, che rifa' al centesimo un mese vero letto da Stripe e dice, per ogni eta' dell'host, quante prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
   "denominatore": 1,
   "esito": true,
@@ -825,16 +825,16 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:10:32"
+  "quando": "2026-12-30T05:31:24"
  },
  "7d0c5b891c14": {
   "blocco": 5,
   "comando": "python collaudi/esame_legale.py --casella lingue --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "termini e privacy sono leggibili in tutte le lingue dichiarate",
   "denominatore": 43,
   "esito": true,
-  "impronta": "2e0846c9806b",
+  "impronta": "9dbdb25c0bf6",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -844,12 +844,12 @@
    "fase156_erasure": "87a40fee4539",
    "fase163_accettazioni": "fef0839df32a",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "18a97f91a4d2",
+   "fase185_testi_legali": "b84a4732982d",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:18"
+  "quando": "2026-12-30T05:32:02"
  },
  "7d18024afbe0": {
   "blocco": 1,
@@ -932,9 +932,9 @@
  "8267c64a367a": {
   "blocco": 4,
   "comando": "python collaudi/esame_cifre_pubbliche.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "ogni cifra pubblica coincide col motore (lo misura gia' `audit_millimetrico.py`)",
-  "denominatore": 87,
+  "denominatore": 89,
   "esito": true,
   "impronta": "a8ad290e7df9",
   "impronte_moduli": {
@@ -952,12 +952,12 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:11"
+  "quando": "2026-12-30T05:31:55"
  },
  "8567495fd163": {
   "blocco": 4,
   "comando": "python collaudi/esame_prezzi.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "le relazioni metamorfiche reggono: raddoppiare le notti raddoppia il listino e la quota fissa della carta resta una sola, gli sconti seguono l'ordine dichiarato e l'inverso sposta al massimo un centesimo, la commissione tocca solo l'host, il credito viene per ultimo e non lo paga l'host, la tassa cresce esatta con paganti e notti e un esente in piu' non la cambia",
   "denominatore": 3300,
   "esito": true,
@@ -977,26 +977,26 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:09"
+  "quando": "2026-12-30T05:31:54"
  },
  "87cdff641d29": {
   "blocco": 1,
   "comando": "python collaudi/esame_schermate.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "le pagine dove si leggono i soldi (pagamento dell'ospite, guadagni dell'host, conti dell'admin) si confrontano con una schermata di riferimento in un browser vero: una cifra, una valuta o un pulsante cambiati fanno fallire la prova",
   "denominatore": 6,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1016,7 +1016,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:24:47"
+  "quando": "2026-12-30T05:36:22"
  },
  "98ef97fd624f": {
   "blocco": 1,
@@ -1056,6 +1056,31 @@
   },
   "motivo": "",
   "quando": "2026-12-16T11:38:57"
+ },
+ "a287723fadb9": {
+  "blocco": 4,
+  "comando": "python collaudi/esame_regali.py --scrivi",
+  "commit": "c3d2e77",
+  "condizione": "i regali sono quelli decisi e ci restiamo dentro coi conti: i 40 euro a chi invita arrivano dopo 40 giorni di soggiorno veri del nuovo host, i 10 euro al nuovo host si usano dal quarto mese, e il Credito Viaggio dopo una penale e' spento, senza una pagina o un'email che lo prometta ancora (voci 317 e 319)",
+  "denominatore": 10,
+  "esito": true,
+  "impronta": "a8ad290e7df9",
+  "impronte_moduli": {
+   "fase106_dynamic_pricing": "da3e8db92758",
+   "fase119_calendario_prezzi": "639b1cc7da79",
+   "fase125_confronto_guest": "119ea6fb913c",
+   "fase147_tassa_comunale": "88b662186bf3",
+   "fase189_price_alerts": "4bc332dab757",
+   "fase190_rate_parity": "b1097e2c9469",
+   "fase43_commissione": "36a13525e3a0",
+   "fase44_prezzo": "ae9adeea4b07",
+   "fase45_pricing": "8e36b1a277d9",
+   "fase66_tassa_soggiorno": "c859506f2386",
+   "fase69_trasparenza": "19e03f01b95e",
+   "fase98_policy_commissione": "109fbc48c134"
+  },
+  "motivo": "",
+  "quando": "2026-12-30T05:31:24"
  },
  "a36e3373da1d": {
   "blocco": 8,
@@ -1111,11 +1136,11 @@
  "a5c77ac6c76a": {
   "blocco": 5,
   "comando": "python collaudi/esame_oblio.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "il giro del CANCELLAMI e' percorso intero: ogni archivio che conteneva il dato e' pulito oppure DICHIARATO trattenuto per legge col suo perche', e il dato non si rilegge dai byte di quelli da pulire",
   "denominatore": 7,
   "esito": true,
-  "impronta": "2e0846c9806b",
+  "impronta": "9dbdb25c0bf6",
   "impronte_moduli": {
    "fase100_dac7": "f587e642ee3b",
    "fase103_reverse_charge": "5ca652e5af5a",
@@ -1125,12 +1150,12 @@
    "fase156_erasure": "87a40fee4539",
    "fase163_accettazioni": "fef0839df32a",
    "fase184_marca_temporale": "dd31eb53f86c",
-   "fase185_testi_legali": "18a97f91a4d2",
+   "fase185_testi_legali": "b84a4732982d",
    "fase205_segnalazioni": "64188a1e6e8a",
    "fase79_dichiarazione": "fdafb04a19ea"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:13"
+  "quando": "2026-12-30T05:31:58"
  },
  "a6c9694a48f1": {
   "blocco": 2,
@@ -1161,21 +1186,21 @@
  "a93418ec01f2": {
   "blocco": 1,
   "comando": "python collaudi/esame_hypothesis_soldi.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "una macchina a stati di Hypothesis guida i soldi con sequenze casuali -- pagamento, webhook doppi, fuori ordine o malformati, rimborso, bonifico, controversia -- e dopo OGNI passo gli invarianti dei soldi reggono",
   "denominatore": 230,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1195,26 +1220,26 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:35:38"
+  "quando": "2026-12-30T06:17:57"
  },
  "b083bc980d6f": {
   "blocco": 1,
   "comando": "python collaudi/esame_money_float.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "nessun numero con la virgola tocca un prezzo o un importo: l'ispettore statico conta ZERO rilievi money-float su tutto il codice, non solo sul percorso del pagamento",
   "denominatore": 610,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1234,7 +1259,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:20:51"
+  "quando": "2026-12-30T05:36:45"
  },
  "b594067f6dce": {
   "blocco": 3,
@@ -1261,11 +1286,11 @@
  "bf93b1c1b0ce": {
   "blocco": 7,
   "comando": "python collaudi/esame_pannello_soldi.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "il pannello dice sempre la verita' sui suoi soldi (nessun saldo stimato)",
   "denominatore": 20,
   "esito": true,
-  "impronta": "b45f4ab4211d",
+  "impronta": "7cf63b5f4966",
   "impronte_moduli": {
    "fase109_referral_host": "aa71a91b0559",
    "fase115_dashboard_metriche": "582b15ad00df",
@@ -1274,29 +1299,29 @@
    "fase72_digital_twin": "9004ef285f00",
    "fase75_guardian_engine": "c6b61d9e6d89",
    "fase78_sleep_guarantee": "05e5c1b2a549",
-   "fase88_registro_host": "b4242dce8283"
+   "fase88_registro_host": "a443a14a35d0"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:48"
+  "quando": "2026-12-30T05:32:27"
  },
  "c3cf3da4543f": {
   "blocco": 1,
   "comando": "python collaudi/esame_soldi.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "esistono le relazioni metamorfiche sull'aritmetica del denaro",
   "denominatore": 15,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1316,26 +1341,26 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:22:24"
+  "quando": "2026-12-30T05:41:11"
  },
  "c4e33f825ea3": {
   "blocco": 1,
   "comando": "python collaudi/esame_mypy.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "mypy controlla i tipi dei moduli che muovono soldi (i cinque del percorso del denaro e i tre motori di commissione, cancellazione e paga in struttura) e BLOCCA l'unione in CI se trova anche un solo errore: niente `|| true`, niente report-only",
   "denominatore": 8,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1355,26 +1380,26 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:00"
+  "quando": "2026-12-30T05:37:06"
  },
  "cdb4797be3c9": {
   "blocco": 1,
   "comando": "python collaudi/esame_webhook.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "un'elaborazione fallita di un evento Stripe NON sparisce: l'evento resta «non elaborato» nell'archivio, viene ritentato da noi e dopo un'ora di tentativi e' un'anomalia del Guardiano con email -- anche sul ramo dell'identita' (KYC), non solo su quello del pagamento",
   "denominatore": 9,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1394,26 +1419,26 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:18"
+  "quando": "2026-12-30T05:42:24"
  },
  "cf8fea83acb0": {
   "blocco": 1,
   "comando": "python collaudi/esame_campi_stripe.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "i campi degli oggetti di Stripe che il nostro codice legge (sessione di Checkout, PaymentIntent, evento, rimborso, trasferimento, bonifico, contestazione) esistono nella descrizione ufficiale pubblicata da Stripe (OpenAPI, alla versione API che usiamo): un campo che leggiamo e Stripe non manda piu' fa fallire la prova",
   "denominatore": 143,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1433,7 +1458,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:21:24"
+  "quando": "2026-12-30T05:37:30"
  },
  "d22022c687dd": {
   "blocco": 3,
@@ -1460,11 +1485,11 @@
  "d4e612aafcd1": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella giurisdizioni --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "si pubblica SOLO dove e' lecito (le giurisdizioni le decide fase154)",
   "denominatore": 8,
   "esito": true,
-  "impronta": "5ac84afa6e19",
+  "impronta": "199ce0a8f35f",
   "impronte_moduli": {
    "fase158_domanda": "f3a99ec1e363",
    "fase161_domanda_allarme": "fa75bc0fe516",
@@ -1482,10 +1507,10 @@
    "fase24_channels": "12c9022b17ca",
    "fase48_advertising": "e694368273cc",
    "fase68_niche_profiler": "48ae64216384",
-   "fase76_viral_loop": "d9e0e83877a7",
+   "fase76_viral_loop": "135effdaa5ce",
    "fase77_portability": "5d6d4978552f",
    "fase89_jurisdiction_outreach": "70a2c856af08",
-   "fase90_marketing": "7e03531da8ab",
+   "fase90_marketing": "6b146872954e",
    "fase91_canali_social": "e10d754a3fd0",
    "fase92_canale_x": "3303b0dd1d37",
    "fase93_canale_tiktok": "76c90176a632",
@@ -1495,7 +1520,7 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:57"
+  "quando": "2026-12-30T05:32:38"
  },
  "d70ecb7a31cc": {
   "blocco": 1,
@@ -1539,21 +1564,21 @@
  "ded6dcdcf4c7": {
   "blocco": 1,
   "comando": "python collaudi/esame_tla.py --scrivi",
-  "commit": "97607a4",
+  "commit": "c3d2e77",
   "condizione": "il modello TLA+ degli stati del denaro (hold, cattura, rimborso, bonifico, controversia) gira in CI col model checker TLC a ogni unione: le proprieta' vere passano, e le varianti col difetto messo apposta vengono trovate (il controllo e' visto fallire, non solo passare)",
   "denominatore": 12,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "f11e54911f9f",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "0c6322aec0c8",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1573,16 +1598,16 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-28T22:23:12"
+  "quando": "2026-12-30T06:18:55"
  },
  "df0678e71e35": {
   "blocco": 9,
   "comando": "python collaudi/esame_marketing.py --casella interruttore --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "nessun canale pubblica senza che una persona possa fermarlo",
   "denominatore": 26,
   "esito": true,
-  "impronta": "5ac84afa6e19",
+  "impronta": "199ce0a8f35f",
   "impronte_moduli": {
    "fase158_domanda": "f3a99ec1e363",
    "fase161_domanda_allarme": "fa75bc0fe516",
@@ -1600,10 +1625,10 @@
    "fase24_channels": "12c9022b17ca",
    "fase48_advertising": "e694368273cc",
    "fase68_niche_profiler": "48ae64216384",
-   "fase76_viral_loop": "d9e0e83877a7",
+   "fase76_viral_loop": "135effdaa5ce",
    "fase77_portability": "5d6d4978552f",
    "fase89_jurisdiction_outreach": "70a2c856af08",
-   "fase90_marketing": "7e03531da8ab",
+   "fase90_marketing": "6b146872954e",
    "fase91_canali_social": "e10d754a3fd0",
    "fase92_canale_x": "3303b0dd1d37",
    "fase93_canale_tiktok": "76c90176a632",
@@ -1613,16 +1638,16 @@
    "fase97_inbound_seo": "bface742e2fe"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:54"
+  "quando": "2026-12-30T05:32:33"
  },
  "e0c5eaf17028": {
   "blocco": 6,
   "comando": "python collaudi/esame_testi_congelati.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "nessun testo resta congelato in italiano dove la pagina dichiara 8 lingue: l'occhio del fondatore conta ZERO parole ferme sulle pagine che non sono gusci riempiti dal server",
   "denominatore": 72,
   "esito": true,
-  "impronta": "c0f1510dc5a8",
+  "impronta": "bfff77dd3a97",
   "impronte_moduli": {
    "fase107_traduzione_annunci": "e0fc5c8e8eb1",
    "fase113_messaggistica": "f31887f8db46",
@@ -1631,7 +1656,7 @@
    "fase123_web_push": "674827600458",
    "fase129_traduzione_recensioni": "2d80591ac6cd",
    "fase137_fedelta_guest": "5394500c8163",
-   "fase139_chatbot_guest": "18a819790387",
+   "fase139_chatbot_guest": "38234433ffbc",
    "fase166_geocoder": "162da4a35b88",
    "fase175_poi_osm": "c1ad5e11dd94",
    "fase26_ricerca": "c51cf25fe989",
@@ -1641,7 +1666,7 @@
    "fase74_sensory_engine": "6f64cb3f6e59"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:11:19"
+  "quando": "2026-12-30T05:32:03"
  },
  "ec84faaea398": {
   "blocco": 2,
@@ -1753,7 +1778,7 @@
  "f320e9363872": {
   "blocco": 4,
   "comando": "python collaudi/esame_parita.py --scrivi",
-  "commit": "a7f60b5",
+  "commit": "c3d2e77",
   "condizione": "il sito non mostra mai un risparmio sulle OTA che non venga da un prezzo visto davvero; chi paga online paga il prezzo dell'host e la tassa di soggiorno, niente altro; e nel pannello admin il controllo a campione sceglie annunci e date, confronta il nostro prezzo con quello che una persona ha visto sulle OTA, avvisa se da noi costa di piu' e non da' mai per a posto un annuncio non controllato",
   "denominatore": 912,
   "esito": true,
@@ -1773,7 +1798,7 @@
    "fase98_policy_commissione": "109fbc48c134"
   },
   "motivo": "",
-  "quando": "2026-12-30T04:10:49"
+  "quando": "2026-12-30T05:31:37"
  },
  "f5d22a937896": {
   "blocco": 2,

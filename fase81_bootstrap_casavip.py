@@ -53,9 +53,12 @@ class ConfigCasaVIP:
     psp_bps_valuta_estera: int = 0      # idem su annunci NON in euro: Stripe converte e aggiunge il 2%
     psp_fisso_cents: int = 0            # quota FISSA per transazione (Stripe: percentuale + 0,25 EUR)
     # Referral host-porta-host: premio al referente SOLO dopo che l'invitato produce (mai in perdita)
-    referral_benvenuto_cents: int = 1000        # €10 di benvenuto al nuovo host all'iscrizione
+    referral_benvenuto_cents: int = 1000        # €10 al nuovo host invitato, spendibili a fine lancio
     referral_premio_cents: int = 4000           # €40 al referente quando l'invitato si qualifica
-    referral_soglia_prenotazioni: int = 3       # l'invitato si qualifica dopo 3 prenotazioni pagate
+    referral_soglia_giorni: int = 40            # giorni di soggiorno pagati e finiti dell'invitato
+    # Credito Viaggio (la penale di chi cancella torna come sconto): SPENTO (voce 319). Chi lo
+    # riaccende rimette prima le promesse nei testi. I codici gia' dati restano spendibili.
+    credito_viaggio_attivo: bool = False
     stripe_secret_key: str = ""        # gated: se vuoto, niente link di pagamento
     stripe_success_url: str = ""
     stripe_cancel_url: str = ""
@@ -402,10 +405,19 @@ def crea_sistema(config: Optional[ConfigCasaVIP] = None) -> SistemaCasaVIP:
     viral = None
     if cfg.con_viral:
         from fase76_viral_loop import crea_viral_loop
+        from fase98_policy_commissione import LANCIO_GIORNI_GRATIS
+
+        def _benvenuto_dal(host_id):
+            """Il benvenuto si spende finiti i primi mesi di lancio, contati dalla prima casa
+            online come la rampa. None = nessuna casa online ancora."""
+            inizio = registro_host.lancio_di(host_id)["inizio_ts"]
+            return None if inizio is None else inizio + LANCIO_GIORNI_GRATIS * 86400
+
         # signup: €10 al NUOVO host (referee), €0 al referente (che prende €40 alla QUALIFICA)
-        viral = crea_viral_loop(cfg.db_viral, bytes(cfg.segreto_hmac),
-                                credito_referente_cents=0,
-                                credito_referee_cents=cfg.referral_benvenuto_cents)
+        viral = crea_viral_loop(
+            cfg.db_viral, bytes(cfg.segreto_hmac), credito_referente_cents=0,
+            credito_referee_cents=cfg.referral_benvenuto_cents,
+            benvenuto_dal=_benvenuto_dal if registro_host is not None else None)
         componenti.append("viral(76)")
 
     # 3f-bis) messaggistica host-guest (thread per prenotazione, mascheramento PII)

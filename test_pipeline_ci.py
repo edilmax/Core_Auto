@@ -17692,6 +17692,79 @@ class TestLEsameDelloZeroAiPrimiVentiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro
         self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
 
 
+class TestLEsameDeiRegaliNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_regali.py` (Blocco 4, voci 317 e 319: a chi vanno i regali,
+    quando si usano, e se ci restiamo dentro). L'esame si ESEGUE, sano e con ogni guasto dentro: ogni
+    guasto deve far nominare il SUO anello, e nessun anello puo' restare senza un guasto."""
+
+    ISCRIZIONE = ("all'iscrizione chi invita non prende niente e il nuovo host vede il suo credito in "
+                  "attesa")
+    PANNELLO = "il pannello dice al nuovo host da che giorno usa il suo credito, e prima non lo usa"
+    MANCA_UN_GIORNO = "tre soggiorni pagati e finiti, ma un giorno in meno del dovuto: niente premio"
+    PREMIO = "il premio arriva a chi ha invitato quando l'ultimo giorno e' finito, una volta sola"
+    QUARTO_MESE = "dal quarto mese il nuovo host usa il suo credito sulla commissione"
+    CONTI = ("i giorni del premio ripagano i due regali da 50 euro a notte in su, anche a commissione "
+             "zero")
+    ANELLI_ROTTI = {
+        "premio-a-prenotazioni": (MANCA_UN_GIORNO, PREMIO),
+        "cancellati-contano": (MANCA_UN_GIORNO, PREMIO),
+        "soglia-corta": (MANCA_UN_GIORNO, PREMIO),
+        "soggiorni-da-finire": (PREMIO,),
+        "premio-doppio": (PREMIO, CONTI),
+        "premio-gonfiato": (PREMIO, CONTI),
+        "benvenuto-subito": (ISCRIZIONE, PANNELLO, QUARTO_MESE),
+        "benvenuto-mai": (PANNELLO, QUARTO_MESE),
+        "pannello-muto": (ISCRIZIONE, PANNELLO),
+        "tecnica-scontata": ("il credito sconta solo la commissione, mai la tariffa tecnica",),
+        "credito-viaggio-acceso": ("chi annulla con una penale non riceve nessun credito, e nessuno "
+                                   "glielo dice",),
+        "codici-vecchi-buttati": ("un codice dato prima si spende ancora",),
+        "pagina-monca": ("pannello, post, chat, pagine e libro dicono le stesse cose del motore",),
+    }
+
+    def _esame(self):
+        return self._carica("esame_regali.py", "_esame_regali_sotto_guardia")
+
+    def test_SANO_E_VERDE_E_OGNI_GUASTO_NOMINA_IL_SUO_ANELLO(self):
+        e = self._esame()
+        self.assertEqual(set(e.GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_regali.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        self.assertEqual(codice, 0, testo[-3000:])
+        self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        self.assertEqual(set(re.findall(r"(?m)^  OK {5}(.+?)\s*$", testo)),
+                         {nome for nomi in self.ANELLI_ROTTI.values() for nome in nomi},
+                         "un anello che nessun guasto fa diventare rosso non dimostra niente")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                self.assertNotIn("PREMESSA MANCANTE", testo)
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_NON_SI_SCRIVE_E_UN_GUASTO_NEMMENO(self):
+        from unittest import mock
+        e = self._esame()
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno invita")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "soglia-corta"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno invita", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
 class TestLEsameDelPannelloSoldiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_pannello_soldi.py`, l'attrezzo della casella «il pannello
     dice sempre la verita' sui suoi soldi (nessun saldo stimato)» (Blocco 7, chat A 2026-09-07).

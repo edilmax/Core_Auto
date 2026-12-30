@@ -175,7 +175,7 @@ class _Base(unittest.TestCase):
             db_partner=d + "/pa.db", db_kyc=d + "/k.db",
             commissione_bps=1000, psp_bps=300, stripe_secret_key="sk",
             stripe_webhook_secret=WHSEC, stripe_success_url="https://x/ok",
-            stripe_cancel_url="https://x/ko"))
+            stripe_cancel_url="https://x/ko", credito_viaggio_attivo=True))
         self.posta = _Posta()
         self.sis.email_provider = self.posta
         self.r = crea_router(self.sis, host_key="hk", admin_key="ak",

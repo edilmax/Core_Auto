@@ -538,8 +538,7 @@ BLOCCHI = (
             "prenotazioni al mese servono perche' l'host non ci costi piu' di quanto rende",
             # ⛔ IN CODA (29/12/2026): decise dal fondatore a Natale (voci 315, 317, 319, 322), «prima dei
             # primi host», e nessuna casella le contava. La prima la misura `collaudi/esame_zero_venti.py`;
-            # per la seconda il codice sblocca ancora i 40 euro dopo tre prenotazioni e regala il
-            # Credito Viaggio.
+            # la seconda la misura `collaudi/esame_regali.py`.
             "lo 0% per 90 giorni ce l'hanno solo i primi venti host della regione aperta, contati da "
             "quando pubblicano una casa; tutti gli altri pagano il 3% per 90 giorni, poi vale per tutti "
             "la rampa di oggi; la regione dopo la apre il fondatore dal pannello, e ogni pagina, email "

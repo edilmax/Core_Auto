@@ -439,12 +439,22 @@ il rimborso lo esegue una persona dal pannello.
 
 ### 1.6 Il Credito Viaggio («anti-rimpianto»)
 
-Quando l'ospite perde dei soldi per una penale, **metà della penale** torna come Credito
-Viaggio: al massimo **50 €** (5.000 centesimi, nella valuta della prenotazione), vale
-**365 giorni**, si usa **una volta sola** (`fase83_server.py:8372`, `:8380`;
-`fase167_credito_single_use.py:140`). Non sono soldi: è uno sconto su una prenotazione futura,
-e al riscatto non può superare il nostro margine su quella prenotazione
-(`fase59_concierge.py:535-536`).
+**SPENTO** (deciso dal fondatore il 24/12/2026: «lo teniamo spento e magari un domani lo aggiungiamo
+come novità»): chi annulla e paga una penale non riceve niente in cambio, e nessuna pagina né email
+lo promette. Lo comanda `credito_viaggio_attivo` (`fase81_bootstrap_casavip.py`); i codici già dati
+si spendono ancora. Da acceso, **metà della penale** torna come Credito Viaggio:
+al massimo **50 €** (5.000 centesimi, nella valuta della prenotazione), vale **365 giorni**, si usa
+**una volta sola** (`_credito_anti_rimpianto`, `fase83_server.py`; `fase167_credito_single_use.py`).
+Non sono soldi: è uno sconto su una prenotazione futura, e al riscatto non può superare il nostro
+margine su quella prenotazione (`_sconto_credito`, `fase59_concierge.py`).
+
+**I regali fra host** sono un'altra cosa (decisi il 24/12/2026):
+- **40 €** di credito a chi invita, quando il nuovo host arriva a **40 giorni di soggiorno** veri: si
+  sommano le notti di tutte le sue case, solo soggiorni pagati e finiti, i cancellati non contano
+  (`notti_concluse`, `fase162_pagamenti_pendenti.py`; il giro `premi_invito_una_passata`, `fase83_server.py`);
+- **10 €** di credito al nuovo host invitato, che si usano **dal quarto mese**, cioè finiti i primi 90
+  giorni dalla prima casa online (`benvenuto_dal`, `fase76_viral_loop.py`); il pannello dice da che giorno.
+- Non sono soldi: scontano solo la commissione di chi li ha, e nessuno li può incassare.
 
 **Il buono della lista d'attesa** è un'altra cosa. Chi lascia l'email per una città dove non
 abbiamo ancora case riceve **5 €**, spendibili **una volta sola, in quella città**, per un
@@ -491,8 +501,8 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 - **(ai)** Le pagine non spiegano i quattro rifiuti nuovi (`non_ancora_arrivato`, `finestra_chiusa`, `controversia_aperta`, `decide_la_banca`): chi preme troppo presto legge solo «Operazione non riuscita». E il pulsante «la banca ha deciso» c'è solo nell'API, non nel pannello.
 - **(aa)** Il menu dell'host dice «Gratuita fino a **24h** prima» (`deploy/host.html:381`), ma il motore conta **giorni di calendario** (`fase83_server.py:7832`): chi cancella alle 23 del giorno prima riprende tutto.
 - **(aj)** Le Filippine (Manila, Cebu) non sono nella tabella dei fusi orari (`fase187_fuso_orario.py:65-77`): lì il pass della serratura, le recensioni e la cancellazione usano l'ora prudente, non quella del posto. I due pulsanti no: si aprono al primo arrivo possibile (§1.2, punto 7).
-- **B9** — al riscatto il Credito Viaggio non supera il nostro margine: con un host nei primi 90 giorni (commissione zero) vale **zero**, mentre l'email all'ospite annuncia la cifra piena, fino a 50 € (`fase59_concierge.py:535-536`).
-- **B10** — il Credito Viaggio è **al portatore**: non porta l'email di nessuno (`fase83_server.py:8378`), quindi chi ha il codice lo spende.
+- **B9** — vale solo per i codici già dati e se il Credito Viaggio si riaccende (oggi è SPENTO, §1.6): al riscatto non supera il nostro margine, quindi con un host a commissione zero vale **zero**, mentre l'email annuncia la cifra piena, fino a 50 € (`_sconto_credito`, `fase59_concierge.py`).
+- **B10** — come B9: il Credito Viaggio è **al portatore**, non porta l'email di nessuno (`_credito_anti_rimpianto`, `fase83_server.py`), quindi chi ha il codice lo spende.
 - Il **contratto dell'host** non nomina le 48 ore (ART. 6-TER, `fase163_accettazioni.py:129-135`): chi sceglie «non rimborsabile» rende comunque tutto nelle 48 ore, e il contratto non glielo dice. I Termini dell'ospite invece lo dicono.
 - **Paga in struttura**: per l'ospite che **non si presenta e non cancella** non c'è penale, perché manca chi la faccia partire. E la strada nuova (servizio all'host, penale all'host) è provata sul banco, **mai con soldi veri**.
 - **Non guardato**: il primo bonifico vero legato al suo pagamento (`source_transaction`) sul pannello di Stripe. I pagamenti veri non girano nella CI (§9).
@@ -505,7 +515,7 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 > «SOSTITUITA DA» e resta qui, così nessuno la scambia per una regola valida e nessuno la
 > deve riscoprire.
 
-**D-01 · 2026-07-10 · Le regole di cancellazione** — ✅ VALIDA
+**D-01 · 2026-07-10 · Le regole di cancellazione** — ✅ VALIDA; il Credito Viaggio è SOSTITUITO DA D-20
 - *Chi:* il fondatore (la ricordava il 2026-10-13, quando è stata ritrovata).
 - *Decisione:* 4 politiche scelte dall'host; soglie come Airbnb (24 ore, 5 giorni, 30 giorni); rimborso pieno → metà → niente; 48 ore di ripensamento per tutti; metà della penale torna come Credito Viaggio.
 - *Perché:* penali proporzionate sono legali ovunque; il ripensamento e il credito ci mettono sopra ai colossi.
@@ -615,10 +625,16 @@ Misurato, non ricordato. Il dettaglio di ognuno sta in `RIPRENDI_QUI.md`.
 - *Limite dichiarato:* chi si dichiara impresa e scrive la partita IVA di un altro passa. Il pannello mostra all'admin il nome che il VIES dà a quel numero, ma nessuno lo confronta da solo. Se il 21% tocchi anche l'anticipo che in struttura teniamo noi non è deciso: è una domanda per il commercialista (voce 316).
 - *Fonte:* D.L. 50/2017 art. 4; circolare dell'Agenzia delle Entrate 24/E del 12/10/2017 (la verità dei dati è responsabilità di chi affitta, l'intermediario non deve verificarne l'autenticità); voce 316 di `RIPRENDI_QUI.md`; guardie in `test_privati_solo_struttura.py`.
 
+**D-20 · 2026-12-24 · I regali: 40 € a chi invita, 10 € al nuovo host, Credito Viaggio spento** — ✅ VALIDA
+- *Chi:* il fondatore il 24/12 («40 giorni intendo non contiamo le prenotazioni, i giorni effettivi di soggiorno»; sul Credito Viaggio: «lo togliamo, casini in più, lo teniamo spento e magari un domani lo aggiungiamo come novità»).
+- *Decisione:* i 40 € arrivano a chi invita quando il nuovo host ha 40 giorni di soggiorno veri, non più dopo tre prenotazioni; i 10 € del nuovo host si usano dal quarto mese; dopo una penale l'ospite non riceve più credito. I 5 € della lista d'attesa restano quelli della D-18.
+- *Perché:* tre prenotazioni da una notte bastavano a prendere 40 €; e il Credito Viaggio con un host a commissione zero valeva zero, mentre l'email prometteva la cifra piena (B9).
+- *Limite dichiarato:* il premio conta le notti, non i soldi: quanto deve costare una notte perché i 40 giorni lo ripaghino lo misura `collaudi/esame_regali.py`. Un rimborso arrivato dopo il premio non lo toglie.
+- *Fonte:* voci 317, 318 e 319 di `RIPRENDI_QUI.md`; guardie in `test_trasparenza_costi.py` e `test_fase83_server.py`.
+
 ### Domande aperte — le decide il fondatore (soldi e strategia)
 
 - **(aa)** 24 ore o giorni di calendario? Si corregge la scritta del menu o il motore?
-- **(r)** Il Credito Viaggio: oggi vale zero con gli host nei primi 90 giorni (B9) ed è al portatore (B10). Come deve funzionare?
 - **Le 48 ore**: uguali in tutto il mondo o legate al luogo dell'alloggio? La ricerca del 2026-08-20 dice: troppe per l'Europa, il doppio di quanto chiede la California, forse poche per il Brasile (`REGISTRO_INGEGNERIA.md:7192`).
 - **L'IVA nel confronto con Airbnb e il forfettario** (il fondatore, 2026-10-22): Airbnb prende il 15,5% e sulla sua commissione si applica l'IVA del 22% (le fonti lette non dicono se è dentro o si aggiunge: se si aggiunge, l'host italiano paga circa il 18,9%); noi, in regime forfettario, sulla commissione non mettiamo IVA. Da far confermare al commercialista: il limite degli 85.000 € di ricavi, e se le commissioni di Stripe (fornitore irlandese) chiedono un'autofattura o l'IVA integrata.
 - **Il contratto dell'host** deve nominare le 48 ore? Cambiarlo prima che firmino host veri costa poco; dopo, vorrà dire farlo riaccettare a ognuno.

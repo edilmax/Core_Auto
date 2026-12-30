@@ -47,7 +47,7 @@ class TestCreditoValuta(unittest.TestCase):
             db_registro_host=f"{d}/r.db", db_accettazioni=f"{d}/acc.db",
             db_pendenti=f"{d}/p.db", db_payout=f"{d}/pay.db", db_garanzia=f"{d}/g.db",
             db_domanda=f"{d}/dom.db", db_credito_usati=f"{d}/cu.db",
-            commissione_bps=1500, psp_bps=300,
+            commissione_bps=1500, psp_bps=300, credito_viaggio_attivo=True,
             stripe_secret_key="sk_test_x", stripe_webhook_secret="whsec_x",
             stripe_success_url="https://x/ok", stripe_cancel_url="https://x/ko"))
         self.r = crea_router(self.sis, host_key="hk", base_url="https://bookinvip.com")

@@ -322,20 +322,19 @@ class ChatbotGuest:
         return self._out("host", risposta, "fase98")
 
     def _fiducia_home(self, it: bool) -> Dict[str, Any]:
+        # Voce 318: solo quello che la macchina fa davvero (il rimborso non torna come credito).
+        from fase160_escrow_garanzia import FINESTRA_ORE_DEFAULT
         risposta = (
-            "Perche' puoi fidarti: (1) i soldi RESTANO IN GARANZIA fino al check-in: "
-            "all'host arrivano solo se tutto va bene (escrow, sblocco entro 24h); "
-            "(2) il prezzo che vedi e' FIRMATO crittograficamente e non cambia; "
+            "Perche' puoi fidarti: (1) se paghi online i soldi RESTANO IN GARANZIA: all'host "
+            "partono %d ore dopo l'arrivo, e se segnali un problema prima di allora restano "
+            "fermi; (2) il prezzo che vedi e' FIRMATO crittograficamente e non cambia; "
             "(3) le recensioni arrivano SOLO da chi ha pagato davvero; "
-            "(4) il voucher con il PIN ti arriva firmato via email; "
-            "(5) l'ora e i documenti sono certificati da autorita' europee. "
-            "E se non sei contento, il rimborso torna come credito." if it else
-            "Why you can trust us: (1) the money stays in ESCROW until check-in; "
+            "(4) il voucher con il PIN ti arriva firmato via email." if it else
+            "Why you can trust us: (1) if you pay online the money stays in ESCROW: it leaves for "
+            "the host %d hours after arrival, and if you report a problem before then it stays put; "
             "(2) the price you see is cryptographically signed and cannot change; "
             "(3) reviews come only from guests who actually paid; "
-            "(4) your voucher with the PIN arrives signed by email; "
-            "(5) timestamps and documents are certified by European authorities. "
-            "And if you're not happy, the refund comes back as credit.")
+            "(4) your voucher with the PIN arrives signed by email.") % FINESTRA_ORE_DEFAULT
         return self._out("fiducia", risposta + " " + self._dove_scrivere(it), "motore")
 
     @staticmethod
@@ -407,11 +406,11 @@ class ChatbotGuest:
     def _cancellazione_home(self, it: bool) -> Dict[str, Any]:
         risposta = (
             "La politica di cancellazione e il rimborso sono mostrati al checkout, "
-            "PRIMA di pagare, cosi' sai sempre a cosa vai incontro. E se qualcosa "
-            "va storto, il rimborso ti torna come credito." if it else
+            "PRIMA di pagare, cosi' sai sempre a cosa vai incontro. Quello che ti "
+            "spetta torna sul mezzo con cui hai pagato." if it else
             "The cancellation policy and refund are shown at checkout, BEFORE you "
-            "pay, so you always know where you stand. And if something goes wrong, "
-            "your refund comes back as credit.")
+            "pay, so you always know where you stand. What you are owed goes back "
+            "to the method you paid with.")
         return self._out("cancellazione", risposta, "policy")
 
     def _prezzo(self, slug: str, ctx: Dict[str, Any], it: bool) -> Dict[str, Any]:

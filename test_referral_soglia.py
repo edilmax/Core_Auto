@@ -1,75 +1,238 @@
-"""Collaudo ramo REFERRAL (2026-07-16, metodo libro) — soglia '==' fragile.
+"""Il premio a chi invita un host (voce 317) e il credito che non sparisce in silenzio.
 
-BUG: `_forse_qualifica_referral` premiava il referente SOLO se `conta_pagati == soglia`
-ESATTO. Due webhook CONCORRENTI (3a e 4a prenotazione pagate nello stesso istante)
-aggiornano entrambi il payout a 'maturato' PRIMA che uno dei due conti -> entrambi
-contano 4 -> la finestra '==3' e' persa PER SEMPRE e il premio (€40) non scatta mai.
-Il "una volta sola" e' gia' garantito dallo store (fase76.qualifica_referee: BEGIN
-IMMEDIATE + dedup 'gia_qualificato') -> il fix e' `>=`: si recupera al pagamento
-successivo e il dedup impedisce il doppio premio.
+Il premio arriva quando l'invitato ha fatto i giorni di soggiorno EFFETTIVI scritti nella
+configurazione: li conta un giro a orario sui soggiorni pagati e finiti. Prima lo decideva ogni
+pagamento, contando le prenotazioni: il soggiorno finisce giorni dopo, e nessun pagamento passava
+di li' quando l'ultimo giorno era compiuto. Il «una volta sola» resta dell'archivio
+(`fase76.qualifica_referee`: BEGIN IMMEDIATE e «gia_qualificato»).
 """
+import calendar
+import datetime
+import logging
+import os
 import shutil
+import socket
+import sqlite3
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
+import fase83_server
 from fase76_viral_loop import crea_viral_loop
-
-
-class _PayoutFinto:
-    def __init__(self, n):
-        self.n = n
-
-    def conta_pagati(self, host_id):
-        return self.n
+from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
+from fase162_pagamenti_pendenti import crea_pagamenti_pendenti
+from test_gatekeeper import server_a_riposo
 
 
 class _Cfg:
-    referral_soglia_prenotazioni = 3
+    referral_soglia_giorni = 40
     referral_premio_cents = 4000
 
 
 class _SysFinto:
-    def __init__(self, viral):
+    def __init__(self, viral, pendenti=None):
         self.viral = viral
+        self.pagamenti_pendenti = pendenti
         self.config = _Cfg()
 
 
-class TestReferralSoglia(unittest.TestCase):
+def _mezzogiorno(giorno):
+    return calendar.timegm(giorno.timetuple()) + 43200
+
+
+class TestIlPremioArrivaAiGiorniDiSoggiorno(unittest.TestCase):
+    INIZIO = datetime.date(2027, 3, 1)
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        self.viral = crea_viral_loop(self.dir + r"\v.db", b"S" * 32)
-        cod = self.viral.genera_codice("referente1")
-        self.assertTrue(cod)
-        self.assertTrue(self.viral.registra_referee(cod, "invitato1").ok)
-        # la registrazione stessa accredita un benvenuto al referente: misuro i DELTA
-        self.base = self.viral.credito_disponibile("referente1")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.t = {"v": _mezzogiorno(self.INIZIO)}
+        self.viral = crea_viral_loop(os.path.join(self.dir, "v.db"), b"S" * 32,
+                                     credito_referente_cents=0, orologio=lambda: self.t["v"])
+        self.pendenti = crea_pagamenti_pendenti(os.path.join(self.dir, "p.db"),
+                                                orologio=lambda: self.t["v"])
+        self.pendenti.inizializza_schema()
+        self.sis = _SysFinto(self.viral, self.pendenti)
+        for chi_invita, invitato in (("referente1", "invitato1"), ("referente2", "invitato2")):
+            codice = self.viral.genera_codice(chi_invita)
+            self.assertTrue(self.viral.registra_referee(codice, invitato).ok)
 
-    def tearDown(self):
-        shutil.rmtree(self.dir, ignore_errors=True)
+    def _soggiorno(self, rif, host, dopo, notti):
+        """Un soggiorno pagato che comincia `dopo` giorni dall'inizio e dura `notti`."""
+        entra = self.INIZIO + datetime.timedelta(days=dopo)
+        esce = entra + datetime.timedelta(days=notti)
+        self.assertTrue(self.pendenti.registra(
+            rif, alloggio_id="casa-" + rif, check_in=entra.isoformat(), check_out=esce.isoformat(),
+            idem_key="k" + rif, scadenza_ts=self.t["v"] + 3600, host_id=host))
+        self.assertIsNotNone(self.pendenti.conferma(rif))
 
-    def _qualifica(self, n_pagate):
-        from fase83_server import RouterHTTP
-        r = RouterHTTP.__new__(RouterHTTP)          # solo il metodo sotto test
-        r._sys = _SysFinto(self.viral)
-        r._forse_qualifica_referral("invitato1", _PayoutFinto(n_pagate))
+    def _giro(self, giorni):
+        self.t["v"] = _mezzogiorno(self.INIZIO + datetime.timedelta(days=giorni))
+        return fase83_server.premi_invito_una_passata(self.sis, ora_ts=self.t["v"])
 
-    def test_finestra_saltata_recupera(self):
-        # scenario della GARA: il conteggio ha gia' superato la soglia (==3 mai visto)
-        self._qualifica(4)
-        self.assertEqual(self.viral.credito_disponibile("referente1") - self.base, 4000,
-                         "soglia SUPERATA (non ==): il premio deve scattare lo stesso")
+    def _premi(self):
+        return tuple(self.viral.credito_disponibile(c) for c in ("referente1", "referente2"))
 
-    def test_mai_doppio_premio(self):
-        self._qualifica(3)
-        self.assertEqual(self.viral.credito_disponibile("referente1") - self.base, 4000)
-        self._qualifica(4)                          # pagamento successivo: dedup
-        self._qualifica(5)
-        self.assertEqual(self.viral.credito_disponibile("referente1") - self.base, 4000,
-                         "il dedup dello store deve impedire il doppio premio")
+    def test_scatta_quando_e_finito_il_quarantesimo_giorno_e_una_volta_sola(self):
+        self._soggiorno("R1", "invitato1", 0, 30)
+        self._soggiorno("R2", "invitato1", 0, 9)          # altra casa, stesse notti: contano
+        self.assertEqual((self._giro(200), self._premi()), ({"premiati": 0}, (0, 0)), "trentanove")
+        self._soggiorno("R3", "invitato1", 300, 1)
+        self.assertEqual((self._giro(300), self._premi()), ({"premiati": 0}, (0, 0)),
+                         "pagato e non ancora finito: non e' un giorno di soggiorno")
+        self.assertEqual((self._giro(301), self._premi()), ({"premiati": 1}, (4000, 0)))
+        self._soggiorno("R4", "invitato1", 310, 60)
+        self.assertEqual((self._giro(400), self._premi()), ({"premiati": 0}, (4000, 0)), "doppio")
 
-    def test_sotto_soglia_niente_premio(self):
-        self._qualifica(2)
-        self.assertEqual(self.viral.credito_disponibile("referente1") - self.base, 0)
+    def test_molte_prenotazioni_brevi_non_bastano(self):
+        """Il guasto di prima: tre prenotazioni di una notte, e il premio partiva."""
+        for i in range(5):
+            self._soggiorno("B%d" % i, "invitato1", i, 1)
+        self.assertEqual((self._giro(60), self._premi()), ({"premiati": 0}, (0, 0)))
+
+    def test_un_annullo_non_fa_giorni(self):
+        self._soggiorno("R1", "invitato1", 0, 39)
+        self._soggiorno("R2", "invitato1", 50, 5)
+        self.assertTrue(self.pendenti.marca_da_rimborsare("R2"))
+        self.assertEqual((self._giro(100), self._premi()), ({"premiati": 0}, (0, 0)))
+
+    def test_un_invitato_guasto_non_ferma_gli_altri_e_si_ritenta(self):
+        self._soggiorno("R1", "invitato1", 0, 40)
+        self._soggiorno("R2", "invitato2", 0, 40)
+        vero = self.pendenti.notti_concluse
+
+        def rotto_per_il_primo(host_id, oggi):
+            if host_id == "invitato1":
+                raise sqlite3.OperationalError("archivio occupato")
+            return vero(host_id, oggi)
+        self.pendenti.notti_concluse = rotto_per_il_primo
+        with self.assertLogs("core_auto", level="ERROR") as reg:
+            self.assertEqual(self._giro(41), {"premiati": 1})
+        self.assertEqual(self._premi(), (0, 4000))
+        testo = " ".join(reg.output)
+        for pezzo in ("PREMIO REFERRAL", "codice: ", "messaggio: ", "invitato1"):
+            self.assertIn(pezzo, testo)
+        self.assertNotIn("invitato2", testo)
+        self.assertIsInstance(reg.records[0].exc_info, tuple, "manca la riga che si e' rotta")
+        self.pendenti.notti_concluse = vero
+        self.assertEqual((self._giro(42), self._premi()), ({"premiati": 1}, (4000, 4000)))
+
+    def test_l_elenco_degli_invitati_illeggibile_si_dice(self):
+        self._soggiorno("R1", "invitato1", 0, 40)
+
+        def rotto():
+            raise sqlite3.DatabaseError("archivio dei crediti rotto")
+        self.viral.invitati_senza_premio = rotto
+        with self.assertLogs("core_auto", level="ERROR") as reg:
+            self.assertEqual(self._giro(41), {"saltata": "elenco_illeggibile"})
+        self.assertIn("PREMIO REFERRAL", " ".join(reg.output))
+        self.assertIsInstance(reg.records[0].exc_info, tuple, "manca la riga che si e' rotta")
+        self.assertEqual(self._premi(), (0, 0))
+
+    def test_un_premio_rifiutato_dall_archivio_si_dice(self):
+        """`qualifica_referee` che risponde «no» per un motivo diverso da «gia' premiato» lascia chi
+        ha invitato senza il suo premio: si scrive, e l'ora dopo si ritenta."""
+        self._soggiorno("R1", "invitato1", 0, 40)
+        self.viral.qualifica_referee = lambda *_a, **_k: {"ok": False, "motivo": "errore"}
+        with self.assertLogs("core_auto", level="ERROR") as reg:
+            self.assertEqual(self._giro(41), {"premiati": 0})
+        self.assertIn("errore", " ".join(reg.output))
+        self.assertIn("invitato1", " ".join(reg.output))
+
+    def test_un_premio_arrivato_da_un_altro_giro_non_grida(self):
+        self._soggiorno("R1", "invitato1", 0, 40)
+        self.viral.qualifica_referee = lambda *_a, **_k: {"ok": False, "motivo": "gia_qualificato"}
+        with _SenzaErrori(self):
+            self.assertEqual(self._giro(41), {"premiati": 0})
+
+    def test_senza_i_due_archivi_il_giro_lo_dice_e_non_esplode(self):
+        self.assertEqual(fase83_server.premi_invito_una_passata(_SysFinto(None, self.pendenti)),
+                         {"saltata": "senza_archivi"})
+        self.assertEqual(fase83_server.premi_invito_una_passata(_SysFinto(self.viral, None)),
+                         {"saltata": "senza_archivi"})
+
+    def test_nomi_ripuliti_nel_registro(self):
+        """Un identificativo con un a capo dentro non deve poter scrivere una riga finta."""
+        self.viral.invitati_senza_premio = lambda: ["h_3\nRIGA FINTA"]
+        self.viral.qualifica_referee = lambda *_a, **_k: {"ok": True, "referente_id": "h_1\nFINTA"}
+        self.pendenti.notti_concluse = lambda *_a: 40
+        with self.assertLogs("core_auto", level="INFO") as reg:
+            self.assertEqual(self._giro(41), {"premiati": 1})
+        self.pendenti.notti_concluse = lambda *_a: 1 // 0
+        with self.assertLogs("core_auto", level="ERROR") as reg_rosso:
+            self.assertEqual(self._giro(41), {"premiati": 0})
+        for riga in [r.getMessage() for r in reg.records + reg_rosso.records]:
+            self.assertNotIn("\n", riga)
+
+    def test_la_macchina_parte_coi_quaranta_giorni_e_quaranta_euro(self):
+        """I numeri della casella, letti dalla configurazione vera e non da questa prova."""
+        cfg = ConfigCasaVIP.__dataclass_fields__
+        self.assertEqual((cfg["referral_soglia_giorni"].default, cfg["referral_premio_cents"].default,
+                          cfg["referral_benvenuto_cents"].default), (40, 4000, 1000))
+        self.assertNotIn("referral_soglia_prenotazioni", cfg, "la regola vecchia e' ancora li'")
+
+
+class TestIlGiroDeiPremiParteColServer(unittest.TestCase):
+    """COSTRUITO non basta: il giro deve partire quando parte il server, e restare vivo quando
+    una passata solleva."""
+
+    def test_il_filo_parte_chiama_il_giro_e_sopravvive_a_un_errore(self):
+        cartella = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cartella, True)
+        ambiente = mock.patch.dict(os.environ, {
+            "MARCA_TEMPORALE": "0", "UPLOAD_DIR": os.path.join(cartella, "uploads"),
+            "OUTREACH_OPTOUT_FILE": os.path.join(cartella, "optout.json")})
+        ambiente.start()
+        self.addCleanup(ambiente.stop)
+        sis = crea_sistema(ConfigCasaVIP(
+            abilitato=True, segreto_hmac=b"T" * 32,
+            db_catalogo=os.path.join(cartella, "c.db"),
+            db_inventario=os.path.join(cartella, "i.db")))
+        self.addCleanup(server_a_riposo, sis)
+        with socket.socket() as presa:
+            presa.bind(("127.0.0.1", 0))
+            porta = presa.getsockname()[1]
+        nome = "premi-invito"
+        prima = [t for t in threading.enumerate() if t.name == nome]
+
+        def _fallito(visti):
+            return [r for r in visti.records if "giro dei premi fallito" in r.getMessage()]
+        with mock.patch.object(fase83_server, "premi_invito_una_passata",
+                               side_effect=RuntimeError("giro rotto apposta")) as giro:
+            with self.assertLogs("core_auto.server", level="ERROR") as visti:
+                threading.Thread(target=fase83_server.servi, daemon=True, kwargs=dict(
+                    sistema=sis, host="127.0.0.1", porta=porta, cartella_statica=cartella,
+                    host_key="hk", admin_key="ak")).start()
+                fine = time.time() + 15
+                while time.time() < fine and not _fallito(visti):
+                    time.sleep(0.05)
+        nuovi = [t for t in threading.enumerate() if t.name == nome and t not in prima]
+        self.assertEqual(len(nuovi), 1, "il giro dei premi non e' partito col server")
+        self.assertTrue(_fallito(visti), "il filo non ha chiamato il giro")
+        self.assertIs(giro.call_args.args[0], sis)
+        self.assertIsInstance(_fallito(visti)[0].exc_info, tuple, "manca il perche' nel registro")
+
+
+class _SenzaErrori(logging.Handler):
+    """`assertNoLogs` esiste solo dalla 3.10: qui gira anche la 3.9."""
+
+    def __init__(self, prova):
+        super().__init__(level=logging.ERROR)
+        self.prova, self.visti = prova, []
+
+    def emit(self, record):
+        self.visti.append(record.getMessage())
+
+    def __enter__(self):
+        logging.getLogger("core_auto").addHandler(self)
+        return self
+
+    def __exit__(self, tipo, _valore, _traccia):
+        logging.getLogger("core_auto").removeHandler(self)
+        if tipo is None:
+            self.prova.assertEqual(self.visti, [])
 
 
 class TestCreditoReferralPersoInSilenzio(unittest.TestCase):
@@ -131,7 +294,6 @@ class TestCreditoReferralPersoInSilenzio(unittest.TestCase):
 
     def test_applicazione_RIUSCITA_non_scrive_errori(self):
         """Prova di rimozione: percorso sano -> nessun ERROR, o diventa rumore quotidiano."""
-        import logging
         visti = []
 
         class _Spia(logging.Handler):
@@ -147,18 +309,6 @@ class TestCreditoReferralPersoInSilenzio(unittest.TestCase):
         usato = self._router(_PayoutOk())._applica_credito_host("rif-2", "referente1", 100000)
         self.assertGreater(usato, 0, "setup: il credito doveva essere applicato")
         self.assertEqual(visti, [], "grida su un'applicazione riuscita: %r" % (visti,))
-
-    def test_premio_al_referente_fallito_e_un_ERRORE(self):
-        """Il premio ha un recupero (riprova a ogni pagamento successivo), ma un guasto
-        PERSISTENTE resterebbe invisibile: va comunque detto."""
-        class _PayoutRotto:
-            def conta_pagati(self, host_id):
-                raise RuntimeError("conteggio non leggibile")
-        r = self._router(_PayoutRotto())
-        with self.assertLogs("core_auto", level="ERROR") as reg:
-            r._forse_qualifica_referral("invitato1", _PayoutRotto())
-        self.assertTrue(any("referral" in x.lower() or "premio" in x.lower() for x in reg.output),
-                        "il premio mancato non e' udibile: %r" % (reg.output,))
 
 
 if __name__ == "__main__":

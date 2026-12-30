@@ -74,6 +74,7 @@ class TestCancellazioneMoney(unittest.TestCase):
             db_pendenti=f"{d}/p.db", db_payout=f"{d}/pay.db", db_garanzia=f"{d}/g.db",
             db_tassa_comunale=f"{d}/t.db",
             commissione_bps=1000, psp_bps=300,
+            credito_viaggio_attivo=True,     # spento, gli zeri misurati qui sotto non direbbero niente
             stripe_secret_key="sk_test_cm", stripe_webhook_secret=WHSEC,
             stripe_success_url="https://bookinvip.com/grazie.html",
             stripe_cancel_url="https://bookinvip.com/annullato.html"))

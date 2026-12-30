@@ -73,7 +73,7 @@ sa nemmeno di avere saltato.**
 fase76_viral_loop.py:88          referral_codici     host_id, codice invito
 fase76_viral_loop.py:95          referral_eventi     host_id referente e referee
 fase76_viral_loop.py:103         crediti             utente, credito residuo
-fase88_registro_host.py:142      host_impronte       HMAC di email/telefono/CF/P.IVA/CIN  [tenuta APPOSTA]
+fase88_registro_host.py:142      host_impronte       HMAC di email/CF/P.IVA/CIN, date, regione e posto  [tenuta APPOSTA]
 fase162_pagamenti_pendenti.py:61 pendenti            EMAIL OSPITE + corpo_json dell'intera prenotazione + quote_token
 fase127_checkin_digitale.py:87   checkin             ospiti_json: nome e documento di OGNI ospite
 fase163_accettazioni.py:443      accettazioni        host_id, documento, VERSIONE, INDIRIZZO IP, firma HMAC
