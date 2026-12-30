@@ -127,8 +127,11 @@ pari allo 0%. Riepilogo del tariffario vigente:
 Regione aperta e posti. La regione aperta e i posti rimasti sono indicati sul sito. Il posto e'
 assegnato una sola volta, quando l'Host pubblica il primo alloggio, in base alla regione
 risultante dal CIN di quell'alloggio, e resta suo anche se BookinVIP apre poi un'altra regione.
-Chi cancella l'account e si registra di nuovo conserva i giorni gia' trascorsi e il posto che
-aveva, o il fatto di non averlo.
+Chi si registra di nuovo dopo aver cancellato l'account, apre un altro account o pubblica come
+primo alloggio uno gia' pubblicato da un altro account conserva i giorni gia' trascorsi e il
+posto, o il fatto di non averlo; vale anche se il codice fiscale o la partita IVA vengono
+comunicati dopo. Ogni posto e' di un solo account alla volta: se un altro account lo tiene
+ancora, restano i giorni ma non il posto.
 La tariffa tecnica e' destinata a coprire i costi del servizio di pagamento; a seconda del
 circuito della carta utilizzata dall'Ospite e dell'importo della transazione, il costo
 effettivamente sostenuto da BookinVIP puo' risultare inferiore o superiore alla tariffa.
@@ -323,8 +326,11 @@ applies also during periods in which the platform Commission is 0%. Current fee 
 Open region and places. The open region and the places left are shown on the site. The place is
 assigned once only, when the Host publishes the first listing, according to the region resulting
 from that listing's CIN, and is kept even if BookinVIP later opens another region. A Host who
-deletes the account and registers again keeps the days already elapsed and the place held, or the
-fact of not having one.
+registers again after deleting the account, opens another account, or publishes as first listing
+one already published by another account keeps the days already elapsed and the place, or the fact
+of not having one; this also applies if the tax code or VAT number is provided later. Each place
+belongs to one account at a time: if another account still holds it, the days remain but not the
+place.
 The technical fee is intended to cover payment-service costs; depending on the card scheme used
 by the Guest and on the transaction amount, the cost actually borne by BookinVIP may be lower
 or higher than the fee. The Guest bears no commission (0% Guest model).
@@ -461,7 +467,7 @@ DOCUMENTO_PRIVACY = "privacy_gdpr"
 # nessuno dei due era rotto -- erano d'accordo con se stessi e in disaccordo fra loro
 # (famiglia 20.2 del METODO). Il ripiego qui sotto esiste solo perche' un'informativa
 # illeggibile non deve impedire una registrazione, e una guardia pretende che combaci.
-_PRIVACY_VERSIONE_RIPIEGO = "2026-10-01"
+_PRIVACY_VERSIONE_RIPIEGO = "2026-12-29"
 try:
     from fase185_testi_legali import PRIVACY_VERSIONE
 except Exception:          # pragma: no cover - il motore dei testi non si importa

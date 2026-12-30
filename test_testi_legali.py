@@ -557,6 +557,42 @@ class TestLIndirizzoDelGestoreEQuelloVero(unittest.TestCase):
         self.assertIn("GESTORE", sorgente)
 
 
+class TestIPostiEIGiorniSonoDettiComeFaIlCodice(unittest.TestCase):
+    """Voce 452: un posto a zero e' di un account solo alla volta, i giorni si riconoscono anche
+    da un secondo account e dalla casa, e l'impronta si lascia pubblicando, non solo
+    cancellandosi. Lo dicono i Termini, il contratto e l'informativa, in ogni lingua."""
+
+    UN_ACCOUNT = {
+        "it": "un solo account alla volta", "en": "one account at a time",
+        "es": "una sola cuenta a la vez", "fr": "un seul compte a la fois",
+        "de": "jeweils nur einem Konto", "pt": "uma so conta de cada vez",
+        "ja": "同時に一つのアカウント", "zh": "同一时间只属于一个账户"}
+    PUBBLICANDO = {
+        "it": "Quando pubblichi un annuncio", "en": "When you publish a listing",
+        "es": "Cuando publicas un anuncio", "fr": "Lorsque vous publiez une annonce",
+        "de": "Wenn Sie eine Anzeige veroeffentlichen", "pt": "Quando publica um anuncio",
+        "ja": "掲載を公開する際", "zh": "在您发布房源时"}
+
+    def _dice(self, testo, frase):
+        self.assertIn(re.sub(r"\s+", "", frase), re.sub(r"\s+", "", testo))
+
+    def test_i_termini_e_il_contratto(self):
+        import fase163_accettazioni as A
+        self.assertEqual(set(self.UN_ACCOUNT), set(L.LINGUE))
+        for lang, frase in self.UN_ACCOUNT.items():
+            with self.subTest(lingua=lang):
+                self._dice(L.testo_termini(lang), frase)
+        for lang in ("it", "en"):
+            with self.subTest(contratto=lang):
+                self._dice(A.testo_contratto(lang), self.UN_ACCOUNT[lang])
+
+    def test_l_informativa(self):
+        self.assertEqual(set(self.PUBBLICANDO), set(L.LINGUE))
+        for lang, frase in self.PUBBLICANDO.items():
+            with self.subTest(lingua=lang):
+                self._dice(L.testo_privacy(lang), frase)
+
+
 class TestUnaVersioneFirmataNonCambiaParole(unittest.TestCase):
     """Correggere l'indirizzo (D1) cambia le parole dell'informativa, e quindi l'impronta del
     consenso. Se la VERSIONE resta la stessa, due testi diversi portano lo stesso nome e la
@@ -568,6 +604,7 @@ class TestUnaVersioneFirmataNonCambiaParole(unittest.TestCase):
     FIRMATE = {
         "2026-09-12": "5a11dc068b7a15fde65ae338c014778253a006edd8a8214a4dc557e8f6e6f25b",
         "2026-09-29": "d972fb06ca3186e32068263bf94a267e3c9a74ad497abf4d7252e1ff5fe0d0b1",
+        "2026-10-01": "28f0a88bb792d73e9939e06d8d557e6857ca854948dd4064c446a2cef792330f",
     }
 
     def test_la_versione_corrente_se_gia_firmata_ha_le_SUE_parole(self):

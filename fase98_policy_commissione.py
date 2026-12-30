@@ -135,7 +135,8 @@ LANCIO_BPS_AVVIO = 300           # chi non ha il posto paga questa, per gli stes
 
 # Regione di ogni provincia: le tre cifre che nel CIN vengono subito dopo «IT».
 # Fonte: ISTAT, «Codici statistici delle unita' amministrative territoriali» (elenco dei comuni
-# letto il 29/12/2026), coi codici storici di province e citta' metropolitane.
+# letto il 29/12/2026), coi codici storici di province e citta' metropolitane. La Sardegna ha
+# cambiato TUTTI i codici dal 1/1/2026: ci sono i vecchi (i CIN gia' rilasciati) e i nuovi.
 _PROVINCE_ISTAT: Dict[str, str] = {
     "Piemonte": "001 002 003 004 005 006 096 103",
     "Valle d'Aosta": "007",
@@ -156,7 +157,8 @@ _PROVINCE_ISTAT: Dict[str, str] = {
     "Basilicata": "076 077",
     "Calabria": "078 079 080 101 102",
     "Sicilia": "081 082 083 084 085 086 087 088 089",
-    "Sardegna": "090 091 092 095 104 105 106 107 111",
+    "Sardegna": "090 091 092 095 104 105 106 107 111 "
+                "112 113 114 115 116 117 118 119",
 }
 REGIONI = tuple(_PROVINCE_ISTAT)
 _REGIONE_DI = {codice: regione for regione, codici in _PROVINCE_ISTAT.items()

@@ -43,7 +43,7 @@ LINGUA_CHE_FA_FEDE = "it"
 LINGUA_RIPIEGO = "en"
 
 TERMINI_VERSIONE = "2026-12-29"   # punto 5: lo zero dei primi mesi e' a posti contati (voce 322)
-PRIVACY_VERSIONE = "2026-10-01"   # i dati del check-in per la Questura (art. 109 TULPS)
+PRIVACY_VERSIONE = "2026-12-29"   # l'impronta si lascia anche pubblicando (voce 452)
 
 # Per quanti ANNI si tengono le comunicazioni di una prenotazione (chat e prove foto).
 # ⛔ QUESTO E' L'UNICO POSTO DOVE IL TERMINE ESISTE. `_componi` lo sostituisce in tutte e
@@ -161,8 +161,11 @@ per tutti, {FASE1}% fino a un anno dalla stessa data e {REGIME}% a regime. Sulle
 provenienti dal link diretto dell'Host: {DIRETTO}% in ogni periodo.
 La regione aperta e i posti rimasti sono indicati sul sito. Il posto e' assegnato quando
 l'Host pubblica il primo alloggio, in base alla regione risultante dal CIN; resta suo anche se
-la Piattaforma apre poi un'altra regione. Chi cancella l'account e si registra di nuovo
-conserva i giorni gia' trascorsi e il posto che aveva, o il fatto di non averlo.
+la Piattaforma apre poi un'altra regione. Chi si registra di nuovo dopo aver cancellato
+l'account, apre un altro account o pubblica come primo alloggio uno gia' pubblicato da un altro
+account conserva i giorni gia' trascorsi e il posto, o il fatto di non averlo; vale anche se il
+codice fiscale o la partita IVA vengono comunicati dopo. Ogni posto e' di un solo account alla
+volta: se un altro account lo tiene ancora, restano i giorni ma non il posto.
 TARIFFA TECNICA: oltre alla commissione, resta a carico esclusivo dell'Host una tariffa
 tecnica pari al {TECNICA}% dell'importo della transazione piu' {FISSO} EUR per transazione
 ({TECNICA_EST}% piu' {FISSO} EUR sugli annunci prezzati in valuta diversa dall'euro, poiche'
@@ -252,8 +255,11 @@ from the Host's own direct link: {DIRETTO}% in every period.
 The open region and the places left are shown on the site. The place is assigned when the Host
 publishes the first listing, according to the region given by its CIN (the Italian
 identification code), and is kept even if the Platform later opens another region. A Host who
-deletes the account and registers again keeps the days already elapsed and the place held, or
-the fact of not having one.
+registers again after deleting the account, opens another account, or publishes as first listing
+one already published by another account keeps the days already elapsed and the place, or the
+fact of not having one; this also applies if the tax code or VAT number is provided later. Each
+place belongs to one account at a time: if another account still holds it, the days remain but
+not the place.
 TECHNICAL FEE: in addition to the commission, a technical fee of {TECNICA}% of the
 transaction amount plus EUR {FISSO} per transaction ({TECNICA_EST}% plus EUR {FISSO} for
 listings priced in a currency other than the euro, as the payment provider applies a
@@ -340,9 +346,12 @@ regimen ordinario. Sobre las reservas procedentes del enlace directo del Anfitri
 en todo periodo.
 La region abierta y las plazas restantes se indican en el sitio. La plaza se asigna cuando el
 Anfitrion publica el primer alojamiento, segun la region que resulta del CIN (el codigo de
-identificacion italiano), y se conserva aunque la Plataforma abra despues otra region. Quien
-cancela la cuenta y se registra de nuevo conserva los dias ya transcurridos y la plaza que
-tenia, o el hecho de no tenerla.
+identificacion italiano), y se conserva aunque la Plataforma abra despues otra region. Quien se
+registra de nuevo tras cancelar la cuenta, abre otra cuenta o publica como primer alojamiento
+uno ya publicado por otra cuenta conserva los dias ya transcurridos y la plaza, o el hecho de no
+tenerla; se aplica tambien si el codigo fiscal o el numero de IVA se comunican despues. Cada
+plaza es de una sola cuenta a la vez: si otra cuenta la mantiene todavia, quedan los dias pero
+no la plaza.
 TARIFA TECNICA: ademas de la comision, queda a cargo exclusivo del Anfitrion una tarifa
 tecnica igual al {TECNICA}% del importe de la transaccion mas {FISSO} EUR por transaccion
 ({TECNICA_EST}% mas {FISSO} EUR en los anuncios con precio en moneda distinta del euro, ya
@@ -434,8 +443,11 @@ periode.
 La region ouverte et les places restantes sont indiquees sur le site. La place est attribuee
 lorsque l'Hote publie le premier logement, selon la region resultant du CIN (le code
 d'identification italien), et reste acquise meme si la Plateforme ouvre ensuite une autre
-region. Qui supprime son compte et s'inscrit de nouveau conserve les jours deja ecoules et la
-place qu'il avait, ou le fait de ne pas en avoir.
+region. Qui s'inscrit de nouveau apres avoir supprime son compte, ouvre un autre compte ou publie
+comme premier logement un logement deja publie par un autre compte conserve les jours deja
+ecoules et la place, ou le fait de ne pas en avoir ; cela vaut aussi si le code fiscal ou le
+numero de TVA sont communiques plus tard. Chaque place appartient a un seul compte a la fois : si
+un autre compte la detient encore, les jours restent mais pas la place.
 FRAIS TECHNIQUES : outre la commission, restent a la charge exclusive de l'Hote des frais
 techniques egaux a {TECNICA}% du montant de la transaction plus {FISSO} EUR par transaction
 ({TECNICA_EST}% plus {FISSO} EUR pour les annonces libellees dans une devise autre que
@@ -526,9 +538,12 @@ Regelbetrieb. Auf Buchungen ueber den Direktlink des Gastgebers: {DIRETTO}% in j
 Die geoeffnete Region und die verbleibenden Plaetze werden auf der Website angezeigt. Der Platz
 wird vergeben, wenn der Gastgeber die erste Unterkunft veroeffentlicht, nach der Region, die
 sich aus der CIN (dem italienischen Kennzeichen) ergibt, und bleibt erhalten, auch wenn die
-Plattform spaeter eine andere Region oeffnet. Wer das Konto loescht und sich erneut
-registriert, behaelt die bereits vergangenen Tage und den Platz, den er hatte, oder den
-Umstand, keinen zu haben.
+Plattform spaeter eine andere Region oeffnet. Wer sich nach der Loeschung des Kontos erneut
+registriert, ein weiteres Konto eroeffnet oder als erste Unterkunft eine einstellt, die bereits
+von einem anderen Konto veroeffentlicht wurde, behaelt die bereits vergangenen Tage und den
+Platz, oder den Umstand, keinen zu haben; das gilt auch, wenn Steuernummer oder USt-IdNr. erst
+spaeter mitgeteilt werden. Jeder Platz gehoert jeweils nur einem Konto: haelt ihn noch ein
+anderes Konto, bleiben die Tage, aber nicht der Platz.
 TECHNISCHES ENTGELT: neben der Provision traegt ausschliesslich der Gastgeber ein
 technisches Entgelt in Hoehe von {TECNICA}% des Transaktionsbetrags zuzueglich {FISSO} EUR
 je Transaktion ({TECNICA_EST}% zuzueglich {FISSO} EUR bei Inseraten, die nicht in Euro
@@ -619,9 +634,11 @@ depois, para todos, {FASE1}% ate um ano a contar da mesma data e {REGIME}% em re
 Sobre as reservas provenientes da ligacao direta do Anfitriao: {DIRETTO}% em qualquer periodo.
 A regiao aberta e os lugares restantes sao indicados no site. O lugar e atribuido quando o
 Anfitriao publica o primeiro alojamento, segundo a regiao que resulta do CIN (o codigo de
-identificacao italiano), e mantem-se mesmo que a Plataforma abra depois outra regiao. Quem
-apaga a conta e se regista de novo conserva os dias ja decorridos e o lugar que tinha, ou o
-facto de nao o ter.
+identificacao italiano), e mantem-se mesmo que a Plataforma abra depois outra regiao. Quem se
+regista de novo depois de apagar a conta, abre outra conta ou publica como primeiro alojamento
+um ja publicado por outra conta conserva os dias ja decorridos e o lugar, ou o facto de nao o
+ter; aplica-se tambem se o numero fiscal ou o numero de IVA forem comunicados depois. Cada lugar
+e de uma so conta de cada vez: se outra conta ainda o detiver, ficam os dias mas nao o lugar.
 TAXA TECNICA: alem da comissao, fica a cargo exclusivo do Anfitriao uma taxa tecnica
 igual a {TECNICA}% do montante da transacao mais {FISSO} EUR por transacao ({TECNICA_EST}%
 mais {FISSO} EUR nos anuncios com preco em moeda diferente do euro, dado que o prestador de
@@ -692,7 +709,7 @@ BookinVIP は宿泊施設を所有・運営・管理しません。宿泊契約�
 
 5. ホストが負担する費用
 プラットフォーム手数料（マーケットプレイス経由の予約）：ホストの最初の宿の公開から {GG} 日間は、その時点でプラットフォームが開放している州の先着 {POSTI} 名のホストは {PROMO}%、それ以外のホストは {AVVIO}%。その後は全員、同じ日から1年まで {FASE1}%、以降は {REGIME}%。ホストの直接リンク経由の予約は、期間を問わず {DIRETTO}%。
-開放中の州と残りの枠はサイトに表示されます。枠は、ホストが最初の宿を公開した時点で、CIN（イタリアの識別コード）が示す州に基づいて割り当てられ、その後プラットフォームが別の州を開放しても維持されます。アカウントを削除して再登録した場合も、すでに経過した日数と、枠の有無は引き継がれます。
+開放中の州と残りの枠はサイトに表示されます。枠は、ホストが最初の宿を公開した時点で、CIN（イタリアの識別コード）が示す州に基づいて割り当てられ、その後プラットフォームが別の州を開放しても維持されます。アカウントを削除して再登録した場合、別のアカウントを開設した場合、または他のアカウントがすでに公開した宿を最初の宿として公開した場合も、すでに経過した日数と、枠の有無は引き継がれます。納税者番号またはVAT番号が後から届け出られた場合も同様です。各枠を持てるのは同時に一つのアカウントだけです。別のアカウントがまだその枠を保持している場合、日数は引き継がれますが、枠は引き継がれません。
 技術手数料：上記手数料に加え、取引金額の {TECNICA}% に1件あたり {FISSO} ユーロを加えた技術手数料をホストが専ら負担します（ユーロ以外の通貨で価格を設定した掲載については {TECNICA_EST}% に {FISSO} ユーロ。決済代行会社が両替手数料を課すためです）。これは手数料が {PROMO}% の期間を含むすべての期間において常に発生し、入金および送金に要する費用を賄うものです。ゲストが利用するカードの種別および取引金額によっては、プラットフォームが実際に負担する費用が本手数料を下回ることも上回ることもあります。
 
 6. 入金および送金
@@ -738,7 +755,7 @@ BookinVIP 不拥有、不经营也不控制任何住宿。住宿合同直接在�
 
 5. 房东承担的费用
 平台佣金（适用于来自平台市场的预订）：自房东发布首个房源起前 {GG} 天，平台当时开放的大区中前 {POSTI} 名房东为 {PROMO}%，其他所有房东为 {AVVIO}%；其后对所有房东，自同一日期起至一年为 {FASE1}%，之后为 {REGIME}%。来自房东专属链接的预订在任何时期均为 {DIRETTO}%。
-当前开放的大区和剩余名额会在网站上公布。名额在房东发布首个房源时，根据 CIN（意大利识别码）所示的大区分配；即使平台之后开放其他大区，名额仍予保留。删除账户后重新注册的，已过去的天数以及原有名额（或没有名额的状态）均予保留。
+当前开放的大区和剩余名额会在网站上公布。名额在房东发布首个房源时，根据 CIN（意大利识别码）所示的大区分配；即使平台之后开放其他大区，名额仍予保留。删除账户后重新注册、另开账户，或将其他账户已发布过的房源作为自己的首个房源发布的，已过去的天数以及名额（或没有名额的状态）均予保留；税号或增值税号在之后才提供的，同样适用。每个名额在同一时间只属于一个账户：如其他账户仍持有该名额，则保留天数，但不保留名额。
 技术服务费：除佣金外，房东需单独承担相当于交易金额 {TECNICA}% 加每笔 {FISSO} 欧元的技术服务费（以欧元以外货币定价的房源为 {TECNICA_EST}% 加 {FISSO} 欧元，因为支付机构会收取货币转换费用），在任何时期均应支付——包括佣金为 {PROMO}% 的期间——用以支付收款与付款的成本。视房客所用银行卡的卡组织及交易金额而定，平台实际承担的成本可能低于或高于该服务费。
 
 6. 收款与转账
@@ -905,13 +922,14 @@ In diesem Fall erfolgt die Uebermittlung auf Grundlage von Angemessenheitsbeschl
 oder von der Europaeischen Kommission genehmigten Standardvertragsklauseln.
 
 7. IHRE RECHTE
-Wenn wir Ihr Konto loeschen, bewahren wir ausschliesslich zur Missbrauchsverhinderung und
-auf Grundlage unseres berechtigten Interesses einen UNUMKEHRBAREN FINGERABDRUCK (nicht die
-Daten) von E-Mail, Telefon, Steuernummer und Objektkennzeichen zusammen mit dem Datum der
-ersten Registrierung auf. Aus dem Fingerabdruck lassen sich Ihre Daten nicht
-wiederherstellen und Sie koennen damit nicht kontaktiert werden: er verhindert lediglich,
-dass die Aktion fuer neue Gastgeber durch Loeschen und Neuanmeldung mehrfach in Anspruch
-genommen wird. Widerspruch an {EMAIL}.
+Wenn Sie eine Anzeige veroeffentlichen und wenn wir Ihr Konto loeschen, bewahren wir
+ausschliesslich zur Missbrauchsverhinderung und auf Grundlage unseres berechtigten Interesses
+einen UNUMKEHRBAREN FINGERABDRUCK (nicht die Daten) von E-Mail, Telefon, Steuernummer und
+Objektkennzeichen zusammen mit dem Datum der ersten Registrierung, dem Datum der ersten
+veroeffentlichten Anzeige und gegebenenfalls dem Platz in der Aktion auf. Aus dem Fingerabdruck
+lassen sich Ihre Daten nicht wiederherstellen und Sie koennen damit nicht kontaktiert werden: er
+verhindert lediglich, dass die Aktion fuer neue Gastgeber durch Loeschen und Neuanmeldung oder
+durch weitere Konten mehrfach in Anspruch genommen wird. Widerspruch an {EMAIL}.
 Sie koennen jederzeit verlangen: Auskunft ueber Ihre Daten, Berichtigung, Loeschung,
 Einschraenkung der Verarbeitung, Datenuebertragbarkeit, sowie der auf berechtigtem
 Interesse beruhenden Verarbeitung widersprechen.
@@ -999,12 +1017,13 @@ transferencia assenta em decisoes de adequacao ou em clausulas contratuais-tipo 
 pela Comissao Europeia.
 
 7. OS SEUS DIREITOS
-Quando eliminamos a sua conta conservamos, apenas para prevenir abusos e com base no nosso
-interesse legitimo, uma IMPRESSAO IRREVERSIVEL (nao os dados) de email, telefone, numero
-fiscal e codigo de identificacao do alojamento, juntamente com a data do primeiro registo.
+Quando publica um anuncio e quando eliminamos a sua conta conservamos, apenas para prevenir
+abusos e com base no nosso interesse legitimo, uma IMPRESSAO IRREVERSIVEL (nao os dados) de
+email, telefone, numero fiscal e codigo de identificacao do alojamento, juntamente com a data do
+primeiro registo, a do primeiro anuncio publicado e o lugar na promocao, se existir.
 A impressao nao permite recuperar os seus dados nem contacta-lo: impede apenas que a
 promocao para novos Anfitrioes seja obtida mais do que uma vez cancelando e voltando a
-registar-se. Pode opor-se escrevendo para {EMAIL}.
+registar-se ou abrindo outras contas. Pode opor-se escrevendo para {EMAIL}.
 A qualquer momento pode solicitar: acesso aos seus dados, retificacao, apagamento,
 limitacao do tratamento, portabilidade, e opor-se ao tratamento baseado no interesse
 legitimo.
@@ -1079,11 +1098,12 @@ versao ITALIANA.
 または欧州委員会が承認した標準契約条項に基づいて行われます。
 
 7. お客様の権利
-アカウントを削除する際、不正利用の防止のみを目的とし、当社の正当な利益に基づき、メール
-アドレス・電話番号・納税者番号・物件識別コードの「不可逆な指紋」（データそのものではあり
-ません）を、初回登録日とともに保存します。指紋からお客様のデータを復元することも、ご連絡
-することもできません。新規ホスト向けの優遇が、退会と再登録によって繰り返し取得されるのを
-防ぐためだけに用います。異議は {EMAIL} までご連絡ください。
+掲載を公開する際およびアカウントを削除する際、不正利用の防止のみを目的とし、当社の正当な
+利益に基づき、メールアドレス・電話番号・納税者番号・物件識別コードの「不可逆な指紋」（デー
+タそのものではありません）を、初回登録日、最初の掲載の公開日および優遇枠の番号（ある場合）
+とともに保存します。指紋からお客様のデータを復元することも、ご連絡することもできません。
+新規ホスト向けの優遇が、退会と再登録または別のアカウントの開設によって繰り返し取得されるの
+を防ぐためだけに用います。異議は {EMAIL} までご連絡ください。
 いつでも次を請求できます：データへのアクセス、訂正、削除、処理の制限、データポータビリティ、
 および正当な利益に基づく処理への異議。
 同意に基づく処理については同意を撤回できます。撤回前の処理の適法性には影響しません。
@@ -1148,10 +1168,10 @@ versao ITALIANA.
 条款进行。
 
 7. 您的权利
-在删除您的账户时，我们仅出于防止滥用的目的、基于我们的正当利益，保留电子邮箱、电话、税号
-及房源识别码的「不可逆指纹」（并非数据本身），以及首次注册日期。该指纹无法还原为您的数据，
-也无法用于联系您：其唯一用途是防止通过注销并重新注册而多次获得面向新房东的优惠。如需反对，
-请写信至 {EMAIL}。
+在您发布房源时以及在删除您的账户时，我们仅出于防止滥用的目的、基于我们的正当利益，保留电子
+邮箱、电话、税号及房源识别码的「不可逆指纹」（并非数据本身），以及首次注册日期、首个房源的
+发布日期和优惠名额（如有）。该指纹无法还原为您的数据，也无法用于联系您：其唯一用途是防止通过
+注销并重新注册或另开账户而多次获得面向新房东的优惠。如需反对，请写信至 {EMAIL}。
 您可随时要求：访问您的数据、更正、删除、限制处理、数据可携，并可反对基于正当利益的处理。
 在处理基于同意时，您可撤回同意，且不影响撤回前处理的合法性。
 请联系 {EMAIL}。您还有权向监管机关投诉。
@@ -1232,12 +1252,13 @@ il trasferimento avviene sulla base di decisioni di adeguatezza o di clausole co
 standard approvate dalla Commissione Europea.
 
 7. I TUOI DIRITTI
-Quando cancelliamo il tuo account conserviamo, per la sola prevenzione degli abusi e sulla
-base del nostro legittimo interesse, un'IMPRONTA IRREVERSIBILE (non i dati) di email,
-telefono, codice fiscale/P.IVA e codice identificativo della struttura, insieme alla data
-di prima iscrizione. Dall'impronta non e' possibile risalire ai tuoi dati ne' contattarti:
+Quando pubblichi un annuncio e quando cancelliamo il tuo account conserviamo, per la sola
+prevenzione degli abusi e sulla base del nostro legittimo interesse, un'IMPRONTA IRREVERSIBILE
+(non i dati) di email, telefono, codice fiscale/P.IVA e codice identificativo della struttura,
+insieme alla data di prima iscrizione, a quella del primo annuncio pubblicato e all'eventuale
+posto nella promozione. Dall'impronta non e' possibile risalire ai tuoi dati ne' contattarti:
 serve solo a impedire che la promozione riservata ai nuovi Host venga ottenuta piu' volte
-cancellandosi e riscrivendosi. Puoi opporti scrivendo a {EMAIL}.
+cancellandosi e riscrivendosi o aprendo altri account. Puoi opporti scrivendo a {EMAIL}.
 Puoi chiedere in ogni momento: accesso ai tuoi dati, rettifica, cancellazione, limitazione
 del trattamento, portabilita', e opporti al trattamento fondato sul legittimo interesse.
 Puoi revocare il consenso quando il trattamento si fonda su di esso, senza pregiudicare la
@@ -1322,12 +1343,13 @@ transfer takes place on the basis of adequacy decisions or standard contractual 
 approved by the European Commission.
 
 7. YOUR RIGHTS
-When we delete your account we keep, solely to prevent abuse and on the basis of our
-legitimate interest, an IRREVERSIBLE FINGERPRINT (not the data) of email, phone, tax
-number and property identification code, together with the date of first registration.
+When you publish a listing and when we delete your account we keep, solely to prevent abuse and
+on the basis of our legitimate interest, an IRREVERSIBLE FINGERPRINT (not the data) of email,
+phone, tax number and property identification code, together with the date of first
+registration, that of the first published listing and the place in the promotion, if any.
 The fingerprint cannot be reversed to your data and cannot be used to contact you: it
 only prevents the new-Host promotion from being obtained more than once by deleting and
-re-registering. You may object by writing to {EMAIL}.
+re-registering or by opening other accounts. You may object by writing to {EMAIL}.
 At any time you may request: access to your data, rectification, erasure, restriction of
 processing, portability, and object to processing based on legitimate interest.
 You may withdraw consent where processing is based on it, without affecting the lawfulness
@@ -1413,12 +1435,13 @@ transferencia se basa en decisiones de adecuacion o en clausulas contractuales t
 aprobadas por la Comision Europea.
 
 7. TUS DERECHOS
-Cuando eliminamos tu cuenta conservamos, unicamente para prevenir abusos y sobre la base
-de nuestro interes legitimo, una HUELLA IRREVERSIBLE (no los datos) de email, telefono,
-numero fiscal y codigo identificativo del alojamiento, junto con la fecha de primer
-registro. La huella no permite recuperar tus datos ni contactarte: solo impide obtener
-mas de una vez la promocion para nuevos Anfitriones cancelandose y volviendo a
-registrarse. Puedes oponerte escribiendo a {EMAIL}.
+Cuando publicas un anuncio y cuando eliminamos tu cuenta conservamos, unicamente para prevenir
+abusos y sobre la base de nuestro interes legitimo, una HUELLA IRREVERSIBLE (no los datos) de
+email, telefono, numero fiscal y codigo identificativo del alojamiento, junto con la fecha de
+primer registro, la del primer anuncio publicado y la plaza en la promocion, si la hay. La
+huella no permite recuperar tus datos ni contactarte: solo impide obtener mas de una vez la
+promocion para nuevos Anfitriones cancelandose y volviendo a registrarse o abriendo otras
+cuentas. Puedes oponerte escribiendo a {EMAIL}.
 En cualquier momento puedes solicitar: acceso a tus datos, rectificacion, supresion,
 limitacion del tratamiento, portabilidad, y oponerte al tratamiento basado en el interes
 legitimo.
@@ -1506,13 +1529,14 @@ transfert repose alors sur des decisions d'adequation ou des clauses contractuel
 approuvees par la Commission europeenne.
 
 7. VOS DROITS
-Lorsque nous supprimons votre compte, nous conservons, uniquement pour prevenir les abus
-et sur la base de notre interet legitime, une EMPREINTE IRREVERSIBLE (et non les donnees)
-de l'e-mail, du telephone, du numero fiscal et du code d'identification du logement, avec
-la date de premiere inscription. L'empreinte ne permet ni de retrouver vos donnees ni de
-vous contacter : elle empeche seulement d'obtenir plusieurs fois la promotion reservee aux
-nouveaux Hotes en se desinscrivant puis en se reinscrivant. Vous pouvez vous y opposer en
-ecrivant a {EMAIL}.
+Lorsque vous publiez une annonce et lorsque nous supprimons votre compte, nous conservons,
+uniquement pour prevenir les abus et sur la base de notre interet legitime, une EMPREINTE
+IRREVERSIBLE (et non les donnees) de l'e-mail, du telephone, du numero fiscal et du code
+d'identification du logement, avec la date de premiere inscription, celle de la premiere annonce
+publiee et la place dans la promotion, le cas echeant. L'empreinte ne permet ni de retrouver vos
+donnees ni de vous contacter : elle empeche seulement d'obtenir plusieurs fois la promotion
+reservee aux nouveaux Hotes en se desinscrivant puis en se reinscrivant ou en ouvrant d'autres
+comptes. Vous pouvez vous y opposer en ecrivant a {EMAIL}.
 A tout moment vous pouvez demander : l'acces a vos donnees, leur rectification, leur
 effacement, la limitation du traitement, la portabilite, et vous opposer au traitement
 fonde sur l'interet legitime.

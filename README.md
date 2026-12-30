@@ -130,8 +130,9 @@ I 90 giorni partono da quando l'host **pubblica la sua prima casa**, non dalla r
 posti a zero sono di **una regione alla volta**: la apre il fondatore dal pannello riservato
 (`/api/bunker/regione_lancio`), la regione della casa si legge dal **CIN**, e chi arriva quando i
 posti sono finiti, o ha la casa in un'altra regione, paga la commissione d'avvio. Un posto preso
-non si perde e non torna libero, nemmeno cancellando l'account: chi si cancella e torna ritrova i
-suoi giorni e il suo posto. Chi pubblica quando nessuna regione è aperta non ha il posto, e non lo
+non si perde e non torna libero, nemmeno cancellando l'account: chi si cancella e torna, o apre un
+secondo account, ritrova i suoi giorni. Il posto è di **un account solo alla volta**: se un altro lo
+tiene ancora, restano i giorni ma non il posto. Chi pubblica quando nessuna regione è aperta non ha il posto, e non lo
 prende dopo. Quanti posti restano lo dice `GET /api/lancio`.
 
 Rampa in `fase98.stato_scaglione`, accesa dalla variabile `PROMO_LANCIO`

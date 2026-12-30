@@ -228,12 +228,19 @@ class TestRegioneDalCin(unittest.TestCase):
         from fase98_policy_commissione import _PROVINCE_ISTAT, REGIONI, regione_da_cin
         codici = [c for riga in _PROVINCE_ISTAT.values() for c in riga.split()]
         self.assertEqual(len(REGIONI), 20)
-        self.assertEqual(len(codici), 111)
-        self.assertEqual(len(set(codici)), 111, "una provincia sta in due regioni")
-        self.assertTrue(all(len(c) == 3 and c.isdigit() for c in codici))
+        # tutti i codici, senza un buco e senza un doppione
+        self.assertEqual(sorted(codici), ["%03d" % n for n in range(1, 120)])
         for regione, riga in _PROVINCE_ISTAT.items():
             for c in riga.split():
                 self.assertEqual(regione_da_cin("IT%s091C2AB1234Z" % c), regione)
+
+    def test_le_province_sarde_valgono_coi_codici_vecchi_e_coi_nuovi(self):
+        """Voce 452: dal 1/1/2026 l'ISTAT ha dato codici nuovi a tutte le province sarde. Un CIN
+        gia' rilasciato tiene il vecchio, uno nuovo porta il nuovo: la regione e' la stessa."""
+        from fase98_policy_commissione import regione_da_cin
+        for codice in ("090", "091", "092", "095", "104", "105", "106", "107", "111",
+                       "112", "113", "114", "115", "116", "117", "118", "119"):
+            self.assertEqual(regione_da_cin("IT%s001A1ABCDEFGH" % codice), "Sardegna", codice)
 
     def test_capoluoghi_noti_nella_regione_giusta(self):
         """Contro la tabella stessa: codici presi dall'elenco ISTAT, uno per regione."""

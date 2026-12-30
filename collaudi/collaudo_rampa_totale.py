@@ -89,8 +89,13 @@ def G(r, m, p, b=None, h=None):
     return r.gestisci(m, p, {}, json.dumps(b) if b is not None else None, h or {})
 
 
+CASE = itertools.count(1)
+
+
 def crea_host(r, email, slug, prezzo, posto=True):
-    """`posto`: la casa sta nella regione aperta (CIN di Varese) o fuori (CIN di Roma)."""
+    """`posto`: la casa sta nella regione aperta (CIN di Varese) o fuori (CIN di Roma). Ogni casa
+    ha il SUO CIN: quella di un altro porta con se' i giorni di quell'altro (voce 452)."""
+    cin = "IT%sB4ABC1D%03d" % ("012034" if posto else "058091", next(CASE))
     s, c = G(r, "POST", "/api/host/registrazione",
              {"email": email, "password": "password1", "accetta_termini": True,
               "accetta_clausole": True, "accetta_privacy": True, "doc_sha256": doc_sha256(),
@@ -100,7 +105,7 @@ def crea_host(r, email, slug, prezzo, posto=True):
     o = datetime.date.today()
     s, x = G(r, "POST", "/api/host/pubblica",
              {"slug": slug, "titolo": "Casa " + slug, "citta": "Roma",
-              "paese": "IT", "cin": "IT012034B4ABC1DEFG" if posto else "IT058091B4ABC1DEFG",
+              "paese": "IT", "cin": cin,
               "prezzo_notte_cents": prezzo, "capacita": 6}, tk)
     assert s == 201, x
     G(r, "POST", "/api/host/disponibilita_range",

@@ -292,13 +292,15 @@ async function entra(){
     let d=null; try{d=await r.json();}catch(_){console.warn("bunker",_);}
     if(r.status===200 && d && d.sessione){ SESS=d.sessione; EXP=Date.now()+((d.scade_tra_sec||900)*1000);
       try{sessionStorage.setItem('bv_bunker_sess',SESS);sessionStorage.setItem('bv_bunker_exp',String(EXP));}catch(_){console.warn('bunker',_);}
-      $('pw').value=''; $('loginCard').classList.add('nascosto'); $('sala').classList.remove('nascosto');
-      st.textContent=''; aggiorna(); blkStato(); rtStato(); ckStato(); rlStato(); cvStato(); aaLista(); avviaTimer();
+      $('pw').value=''; st.textContent=''; apriSala();
     } else if(r.status===429){ st.textContent=T.js_troppi; }
     else if(r.status===503){ st.textContent=T.js_nonconfig; }
     else { st.textContent=T.js_errata; }
   }catch(e){ st.textContent=T.err_rete_full; }
 }
+// Un solo modo di aprire la sala, con la password o rientrando: ogni riquadro si legge SEMPRE (voce 452).
+function apriSala(){ $('loginCard').classList.add('nascosto'); $('sala').classList.remove('nascosto');
+  aggiorna(); blkStato(); rtStato(); ckStato(); rlStato(); cvStato(); aaLista(); avviaTimer(); }
 function esci(){ const dentro=!!SESS; SESS=''; EXP=0; try{sessionStorage.removeItem('bv_bunker_sess');sessionStorage.removeItem('bv_bunker_exp');}catch(_){console.warn('bunker',_);} $('sala').classList.add('nascosto'); $('loginCard').classList.remove('nascosto'); if(dentro) ['ak','pw','aaPw'].forEach(id=>BV.svuotaChiave($(id))); }   // gia' fuori (un 403 in ritardo): non si tocca cio' che si riscrive
 function avviaTimer(){ setInterval(()=>{ if(SESS && !attivo()){ esci(); $('loginStat').textContent=T.js_scaduta; } },10000); }
 
@@ -823,9 +825,7 @@ BV.occhielli();   // 👁 mostra/nascondi su ogni input password
 // server che ci ha fatto arrivare qui), entra diretto senza richiedere di nuovo le chiavi.
 try{
   var _s=sessionStorage.getItem('bv_bunker_sess'), _e=+sessionStorage.getItem('bv_bunker_exp')||0;
-  if(_s && Date.now()<_e){ SESS=_s; EXP=_e;
-    $('loginCard').classList.add('nascosto'); $('sala').classList.remove('nascosto');
-    aggiorna(); avviaTimer(); }
+  if(_s && Date.now()<_e){ SESS=_s; EXP=_e; apriSala(); }
 }catch(_){ console.warn('bunker',_); }
 // ── i18n: apply()/onchange (in fondo, così tutte le funzioni sopra esistono già) ──
 let _applied=false;

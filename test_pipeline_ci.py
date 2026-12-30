@@ -17641,6 +17641,12 @@ class TestLEsameDelloZeroAiPrimiVentiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro
         "tecnica-regalata": ("la tariffa tecnica si paga sempre, anche con la commissione a zero",),
         "contratto-monco": TESTI,
         "pagina-monca": TESTI,
+        "posto-a-due": ("il posto di chi se n'e' andato vale per uno solo di quelli che prendono la "
+                        "sua casa",),
+        "impronte-alla-fine": ("un secondo account sulla stessa casa non ha un altro zero e non "
+                               "prende un posto",
+                               "sospendere la casa prima di cancellarsi non fa ripartire i giorni"),
+        "casa-di-un-altro": ("chi prende la casa di un ex host tiene i giorni e il posto suoi",),
     }
 
     def _esame(self):

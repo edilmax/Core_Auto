@@ -24,8 +24,10 @@ import dataclasses
 import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess  # nosec B404
 import tempfile
 import time
 import types
@@ -545,6 +547,45 @@ class TestRegioneDiLancio(BaseSala):
         self.assertEqual(visti, {h1: ("promo", "Lombardia", 1), h2: ("promo", "Lazio", 1),
                                  h3: ("avvio", "Lombardia", 0)})
         self.assertEqual(self._regione(bk)["presi"], 1)
+
+    def test_ogni_riquadro_si_legge_entrando_con_la_password_e_rientrando_da_admin(self):
+        """Voce 452: chi arrivava da `admin.html` trovava il menu delle regioni VUOTO, perche' al
+        rientro la pagina leggeva solo il primo riquadro. Si eseguono i due ingressi veri."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy", "bunker.html"),
+                  encoding="utf-8") as f:
+            pagina = f.read()
+        riquadri = sorted(set(re.findall(r"async function (\w+Stato|aaLista|aggiorna)\(", pagina)))
+        self.assertIn("rlStato", riquadri)
+        self.assertGreaterEqual(len(riquadri), 7, "i riquadri della sala non si trovano piu'")
+        entra = re.search(r"^async function entra\(\)\{.*?(?=^function esci\()", pagina, re.S | re.M)
+        rientra = re.search(r"^try\{\s*var _s=sessionStorage.*?^\}catch.*?$", pagina, re.S | re.M)
+        self.assertTrue(entra and rientra, "gli ingressi della sala non si trovano piu'")
+        finti = "\n".join("function %s(){visti.push('%s');}" % (n, n)
+                          for n in riquadri + ["avviaTimer"])
+        programma = """
+const visti = [], T = {}, console_ = console;
+const el = {value:'x', textContent:'', classList:{add(){}, remove(){}}};
+const $ = () => el;
+const sessionStorage = {getItem: k => k.endsWith('_exp') ? String(Date.now()+60000) : 'gettone',
+                        setItem(){}, removeItem(){}};
+const fetch = async () => ({status:200, json: async () => ({sessione:'s', scade_tra_sec:900})});
+let SESS='', EXP=0, USCITA=null;
+%s
+%s
+(async () => {
+  await entra(); const password = visti.splice(0).sort();
+%s
+  console_.log(JSON.stringify([password, visti.sort(), el.textContent]));
+})();
+""" % (finti, entra.group(0), rientra.group(0))
+        e = subprocess.run([node, "-"], input=programma, capture_output=True,  # nosec B603  # noqa: S603
+                           text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(0, e.returncode, e.stderr[-900:])
+        attesi = sorted(riquadri + ["avviaTimer"])
+        self.assertEqual(json.loads(e.stdout), [attesi, attesi, ""])
 
     def test_un_comando_sbagliato_non_cambia_la_regione(self):
         bk = self.bunker()

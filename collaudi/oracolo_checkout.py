@@ -249,16 +249,17 @@ def banco(d):
             raise RuntimeError("registrazione %s: %s %r" % (email, s, c))
         token[chi] = c["token"]
     per_slug = {}
-    for (nome, eta, posto, prezzo, s_sett, s_mese, pol, t_pp, t_perc, t_max,
-         valuta) in sorted(schede, key=lambda x: x[2]):
+    for n, (nome, eta, posto, prezzo, s_sett, s_mese, pol, t_pp, t_perc, t_max,
+            valuta) in enumerate(sorted(schede, key=lambda x: x[2])):
         # Chi non ha il posto pubblica per primo, a regione ancora chiusa: poi si apre il Lazio
-        # (la regione del CIN qui sotto) e i posti vanno agli altri.
+        # (la regione del CIN qui sotto) e i posti vanno agli altri. Ogni casa ha il SUO CIN: la
+        # casa di un altro porta con se' i giorni di quell'altro (voce 452).
         if posto and not sistema.registro_host.apri_regione("Lazio"):
             raise RuntimeError("la regione di lancio non si apre")
         slug = "oracolo-" + nome
         s, c = g("POST", "/api/host/pubblica",
                  {"slug": slug, "titolo": "Casa " + nome, "citta": "Roma", "paese": "IT",
-                  "cin": "IT058091C2X5V0ABCD", "prezzo_notte_cents": prezzo, "capacita": 4,
+                  "cin": "IT058091C2X5V0AB%02d" % n, "prezzo_notte_cents": prezzo, "capacita": 4,
                   "valuta": valuta, "sconto_settimana_bps": s_sett,
                   "sconto_mese_bps": s_mese, "politica_cancellazione": pol,
                   "tassa_pp_notte_cents": t_pp, "tassa_perc_bps": t_perc,

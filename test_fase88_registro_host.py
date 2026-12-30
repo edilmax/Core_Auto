@@ -1325,12 +1325,201 @@ class TestIPostiDelloZeroSonoContati(unittest.TestCase):
         b, _ = self._pubblica("b", self._cin(2), telefono="+39 333 9000002")
         self._se_ne_va(b, self._cin(2))
         self.orologio["t"] += 10 * self.GIORNO
-        c, stato = self._pubblica("c", self._cin(1), telefono="+39 333 9000002")
+        # l'email di «a» e il telefono di «b»: tutti e due dicono chi e' la persona
+        c, stato = self._pubblica("a", self._cin(4), telefono="+39 333 9000002")
         self.assertEqual((stato["inizio_ts"], stato["posto"]), (t0, 1))
-        self._se_ne_va(c, self._cin(1))
+        self._se_ne_va(c, self._cin(4))
         # ora anche il telefono di «b» porta la storia piu' vecchia
         stato = self._pubblica("d", self._cin(3), telefono="+39 333 9000002")[1]
         self.assertEqual((stato["inizio_ts"], stato["posto"]), (t0, 1))
+
+    def test_chi_torna_vale_piu_della_casa_che_pubblica(self):
+        """Voce 452: «b» torna col suo telefono e pubblica la casa che era stata di «a», piu'
+        vecchio di lui. La storia e' la sua: la casa conta solo se la persona non si riconosce."""
+        t0 = self.orologio["t"]
+        a, _ = self._pubblica("a", self._cin(1))
+        self._se_ne_va(a, self._cin(1))
+        self.orologio["t"] += 10 * self.GIORNO
+        b, _ = self._pubblica("b", self._cin(2), telefono="+39 333 9000002")
+        self._se_ne_va(b, self._cin(2))
+        self.orologio["t"] += 10 * self.GIORNO
+        stato = self._pubblica("b2", self._cin(1), telefono="+39 333 9000002")[1]
+        self.assertEqual((stato["inizio_ts"], stato["posto"]), (t0 + 10 * self.GIORNO, 2))
+        # chi non si riconosce, sulla stessa casa, prende la storia della casa
+        stato = self._pubblica("mai-visto", self._cin(1))[1]
+        self.assertEqual((stato["inizio_ts"], stato["posto"]), (t0, 1))
+
+    # ── un posto e' di un host solo (voce 452) ──────────────────────────────────────────
+    def test_la_casa_di_un_ex_host_non_cambia_la_storia_di_chi_ne_ha_gia_una(self):
+        ex, _ = self._pubblica("ex", self._cin(1), telefono="+39 333 1000001")
+        self._se_ne_va(ex, self._cin(1))
+        self.orologio["t"] += 100 * self.GIORNO
+        h, mia = self._pubblica("io", self._cin(2))
+        self.assertEqual((mia["giorni"], mia["posto"]), (0, 2))
+        self.orologio["t"] += 5 * self.GIORNO
+        dopo = self.reg.prima_casa_online(h, self._cin(1))
+        self.assertEqual((dopo["inizio_ts"], dopo["posto"]), (mia["inizio_ts"], 2))
+        self.assertEqual(self.reg.regione_aperta()["presi"], 2)
+        self.assertEqual(self._pubblica("terzo", self._cin(3))[1]["posto"], 3,
+                         "un posto gia' dato e' tornato libero")
+
+    def test_nemmeno_l_email_o_il_telefono_di_un_ex_host_cambiano_una_storia_gia_partita(self):
+        ex, _ = self._pubblica("ex", self._cin(1), telefono="+39 333 1000001")
+        self._se_ne_va(ex, self._cin(1))
+        self.orologio["t"] += 100 * self.GIORNO
+        h, mia = self._pubblica("io", self._cin(2))
+        with self.reg._conn_factory()._con as con:              # salvata, non lasciata aperta
+            cambiate = con.execute("UPDATE host SET telefono='+39 333 1000001', "
+                                   "email='ex@posti.it' WHERE host_id=?", (h,)).rowcount
+        self.assertEqual(cambiate, 1)
+        self.assertEqual(self.reg.prima_casa_online(h, self._cin(3)), mia)
+
+    def test_un_posto_ereditato_lo_tiene_un_host_solo_alla_volta(self):
+        tel, inizio = "+39 333 2000001", self.orologio["t"]
+        ex, _ = self._pubblica("ex", self._cin(1), telefono=tel)
+        self._se_ne_va(ex, self._cin(1))
+        self.orologio["t"] += 7 * self.GIORNO
+        eredi = [self._pubblica("e%d" % n, self._cin(50 + n), telefono=tel) for n in range(4)]
+        self.assertEqual([s["posto"] for _h, s in eredi], [1, 0, 0, 0])
+        self.assertEqual({s["inizio_ts"] for _h, s in eredi}, {inizio})
+        self.assertEqual(self.reg.regione_aperta()["presi"], 1)
+        # chi lo tiene, quando pubblica ancora, continua a tenerlo; se va via, passa a chi viene
+        self.assertEqual(self.reg.prima_casa_online(eredi[0][0], self._cin(60))["posto"], 1)
+        self.assertEqual(self.reg.cancella_host(eredi[0][0]), 1)
+        self.assertEqual(self._pubblica("e9", self._cin(61), telefono=tel)[1]["posto"], 1)
+
+    def test_due_posti_con_lo_stesso_numero_in_due_regioni_sono_due_posti(self):
+        ex, _ = self._pubblica("ex", self._cin(1))
+        self._se_ne_va(ex, self._cin(1))
+        self.assertTrue(self.reg.apri_regione("Lombardia"))
+        self.assertEqual(self._pubblica("milano", self._cin(2, "015"))[1]["posto"], 1)
+        stato = self._pubblica("torna", self._cin(1))[1]
+        self.assertEqual((stato["regione"], stato["posto"]), ("Lazio", 1))
+
+    def test_chi_torna_e_trova_il_posto_preso_ritrova_i_giorni_ma_non_il_posto(self):
+        tel, inizio = "+39 333 3000001", self.orologio["t"]
+        x, _ = self._pubblica("x", self._cin(1), telefono=tel)
+        self._se_ne_va(x, self._cin(1))
+        self.assertEqual(self._pubblica("gestore", self._cin(1))[1]["posto"], 1)
+        self.orologio["t"] += 3 * self.GIORNO
+        self.assertEqual(self._pubblica("x2", self._cin(2), telefono=tel)[1],
+                         {"giorni": 3, "posto": 0, "regione": "Lazio", "inizio_ts": inizio})
+        self.assertEqual(self.reg.regione_aperta()["presi"], 1)
+
+    def test_quando_il_posto_si_libera_chi_torna_lo_ritrova(self):
+        """L'email del secondo account porta i giorni senza posto, il telefono gli stessi giorni
+        col posto: vale il posto, se nessuno lo tiene piu'."""
+        tel = "+39 333 3000001"
+        x, _ = self._pubblica("x", self._cin(1), telefono=tel)
+        self._se_ne_va(x, self._cin(1))
+        gestore, _ = self._pubblica("gestore", self._cin(1))
+        x2, stato = self._pubblica("x2", self._cin(2), telefono=tel)
+        self.assertEqual(stato["posto"], 0, "premessa rotta")
+        self._se_ne_va(x2, self._cin(2))
+        self._se_ne_va(gestore, self._cin(1))
+        self.assertEqual(self._pubblica("x2", self._cin(4), telefono=tel)[1]["posto"], 1)
+
+    def test_un_secondo_account_senza_chiudere_il_primo_non_ricomincia(self):
+        cf, piva = "RSSMRA80A01H501U", "12345678903"
+        for nome, casa, telefono, fiscali in (
+                ("casa", 1, "", {}), ("telefono", 2, "+39 333 4000001", {}),
+                ("codice", 2, "", {"codice_fiscale": cf}), ("partita", 2, "", {"partita_iva": piva})):
+            with self.subTest(uguale=nome):
+                self.setUp()
+                inizio = self.orologio["t"]
+                primo = self._iscrivi("primo", telefono="+39 333 4000001")
+                self.assertTrue(self.reg.imposta_dati_fiscali(
+                    primo, {"codice_fiscale": cf, "partita_iva": piva}))
+                prima = self.reg.prima_casa_online(primo, self._cin(1))
+                self.orologio["t"] += 40 * self.GIORNO
+                secondo = self._iscrivi("secondo", telefono=telefono)
+                if fiscali:
+                    self.assertTrue(self.reg.imposta_dati_fiscali(secondo, fiscali))
+                self.assertEqual(self.reg.prima_casa_online(secondo, self._cin(casa)),
+                                 {"giorni": 40, "posto": 0, "regione": "Lazio",
+                                  "inizio_ts": inizio})
+                self.assertEqual(self.reg.regione_aperta()["presi"], 1)
+                self.assertEqual((self.reg.lancio_di(primo)["posto"], prima["posto"]), (1, 1))
+
+    def test_la_casa_lascia_la_sua_impronta_quando_va_online_non_quando_si_cancella(self):
+        """Alla cancellazione il CIN si legge solo dalle case pubblicate: una casa sospesa,
+        eliminata o col codice cambiato non lascerebbe niente."""
+        h, _ = self._pubblica("parte", self._cin(1))
+        self.reg.prima_casa_online(h, self._cin(2))
+        self._se_ne_va(h)                                       # nessun CIN alla cancellazione
+        self.orologio["t"] += 200 * self.GIORNO
+        for n, casa in enumerate((1, 2)):
+            stato = self._pubblica("torna%d" % n, self._cin(casa))[1]
+            self.assertEqual((stato["giorni"], stato["posto"]), (200, 1), "casa %d" % casa)
+            self.assertEqual(self.reg.cancella_host(
+                self.reg.anzianita_host(limit=1)[0]["host_id"]), 1)
+
+    def test_il_codice_fiscale_scritto_DOPO_riconosce_la_persona(self):
+        """Il codice fiscale e la partita IVA li rilascia lo Stato: sono l'unica cosa che puo'
+        cambiare una storia gia' partita, e solo con una piu' vecchia."""
+        for campo, valore in (("codice_fiscale", "RSSMRA80A01H501U"), ("partita_iva", "12345678903")):
+            with self.subTest(campo=campo):
+                self.setUp()
+                inizio = self.orologio["t"]
+                primo, _ = self._pubblica("primo", self._cin(1))
+                self.assertTrue(self.reg.imposta_dati_fiscali(primo, {campo: valore}))
+                self.orologio["t"] += 40 * self.GIORNO
+                secondo, stato = self._pubblica("secondo", self._cin(2))
+                self.assertEqual((stato["giorni"], stato["posto"]), (0, 2))
+                self.assertTrue(self.reg.imposta_dati_fiscali(secondo, {campo: valore}))
+                stato = self.reg.lancio_di(secondo)
+                self.assertEqual((stato["inizio_ts"], stato["posto"]), (inizio, 0))
+                self.assertEqual(self.reg.lancio_di(primo)["posto"], 1)
+                # il posto lasciato non torna libero, ne' subito ne' quando i due se ne vanno
+                self.assertEqual(self.reg.regione_aperta()["presi"], 2)
+                self.assertEqual(self._pubblica("terzo", self._cin(3))[1]["posto"], 3)
+                self._se_ne_va(primo, self._cin(1))
+                self._se_ne_va(secondo, self._cin(2))
+                self.assertEqual(self.reg.regione_aperta()["presi"], 3)
+
+    def test_chi_scrive_il_codice_fiscale_di_un_account_chiuso_ritrova_il_suo_posto(self):
+        inizio, fiscali = self.orologio["t"], {"codice_fiscale": "RSSMRA80A01H501U"}
+        primo, _ = self._pubblica("primo", self._cin(1))
+        self.assertTrue(self.reg.imposta_dati_fiscali(primo, fiscali))
+        self._se_ne_va(primo, self._cin(1))
+        self.orologio["t"] += 40 * self.GIORNO
+        nuovo, stato = self._pubblica("nuovo", self._cin(2))
+        self.assertEqual((stato["giorni"], stato["posto"]), (0, 2))
+        self.assertTrue(self.reg.imposta_dati_fiscali(nuovo, fiscali))
+        self.assertEqual(self.reg.lancio_di(nuovo), {"giorni": 40, "posto": 1, "regione": "Lazio",
+                                                     "inizio_ts": inizio})
+        self.assertEqual(self.reg.regione_aperta()["presi"], 2)
+
+    def test_un_codice_fiscale_con_una_storia_piu_nuova_non_cambia_niente(self):
+        fiscali = {"codice_fiscale": "RSSMRA80A01H501U"}
+        vecchio, mia = self._pubblica("vecchio", self._cin(1))
+        self.orologio["t"] += 10 * self.GIORNO
+        giovane, _ = self._pubblica("giovane", self._cin(2))
+        self.assertTrue(self.reg.imposta_dati_fiscali(giovane, fiscali))
+        self.assertTrue(self.reg.imposta_dati_fiscali(vecchio, fiscali))
+        dopo = self.reg.lancio_di(vecchio)
+        self.assertEqual((dopo["inizio_ts"], dopo["posto"]), (mia["inizio_ts"], 1))
+
+    def test_ripubblicare_con_la_PROPRIA_storia_non_lascia_un_secondo_posto_scritto(self):
+        # il suo codice fiscale porta alla SUA storia, dello stesso giorno: non c'e' niente da
+        # ereditare, e a ogni casa in piu' resterebbe scritta una riga di posto senza padrone
+        h, _ = self._pubblica("una", self._cin(1))
+        self.assertTrue(self.reg.imposta_dati_fiscali(h, {"codice_fiscale": "RSSMRA80A01H501U"}))
+        self.reg.prima_casa_online(h, self._cin(2))
+        con = self.reg._apri()
+        try:
+            righe = [tuple(r) for r in con.execute("SELECT host_id, posto FROM lancio_host")]
+        finally:
+            con.close()
+        self.assertEqual(righe, [(h, 1)])
+
+    def test_i_dati_fiscali_senza_una_casa_online_non_fanno_partire_i_giorni(self):
+        h = self._iscrivi("prima-i-dati")
+        self.assertTrue(self.reg.imposta_dati_fiscali(h, {"codice_fiscale": "RSSMRA80A01H501U"}))
+        self.assertIsNone(self.reg.lancio_di(h)["inizio_ts"])
+        self.orologio["t"] += 30 * self.GIORNO
+        stato = self.reg.prima_casa_online(h, self._cin(1))
+        self.assertEqual((stato["giorni"], stato["posto"]), (0, 1))
 
     def test_una_storia_piu_NUOVA_non_ne_copre_una_vecchia(self):
         t0 = self.orologio["t"]

@@ -126,6 +126,10 @@ class BasePromo(unittest.TestCase):
         con = sqlite3.connect(self.db_reg)
         try:
             con.execute("UPDATE host SET creato_ts=? WHERE host_id=?", (quando, str(host_id)))
+            # la data sta anche nelle impronte lasciate quando la casa e' andata online
+            con.execute("UPDATE host_impronte SET inizio_ts=? WHERE (inizio_ts, regione, posto)="
+                        "(SELECT inizio_ts, regione, posto FROM lancio_host WHERE host_id=?)",
+                        (quando, str(host_id)))
             con.execute("UPDATE lancio_host SET inizio_ts=? WHERE host_id=?",
                         (quando, str(host_id)))
             con.commit()
@@ -688,6 +692,47 @@ class TestPrimiVentiDellaRegioneAperta(BasePromo):
         self.assertEqual((dopo["giorni"], dopo["posto"], dopo["regione"]), (30, 1, "Lombardia"))
         self.assertEqual(sis.registro_host.regione_aperta()["presi"], 1)
         self.assertEqual(self._paga(r, "torna"), 0)
+
+    # ── voce 452: un posto e' di un host solo, e nessuno lo perde per la casa di un altro ──
+    def test_la_casa_di_un_ex_host_non_alza_la_commissione_di_chi_la_prende_in_gestione(self):
+        from fase156_erasure import cancella_attivita_host
+        sis, r = self._sistema(regione="Lombardia")
+        ex, tk = self._iscrivi(r, "ex")
+        self._pubblica(r, tk, "ex", self.LOMBARDIA % 1)
+        self._invecchia(ex, 200)
+        cancella_attivita_host(sis, ex, forza=True)
+        _io, tk2 = self._iscrivi(r, "io")
+        self._pubblica(r, tk2, "mia", self.LOMBARDIA % 2)
+        self.assertEqual(self._paga(r, "mia"), 0, "premessa rotta")
+        self._pubblica(r, tk2, "seconda", self.LOMBARDIA % 1)
+        self.assertEqual((self._paga(r, "mia"), self._paga(r, "seconda")), (0, 0),
+                         "la seconda casa, che era di un ex host, ha tolto lo zero a chi l'aveva")
+        self.assertEqual(sis.registro_host.regione_aperta()["presi"], 2)
+
+    def test_un_secondo_account_sulla_stessa_casa_non_ha_un_altro_zero(self):
+        sis, r = self._sistema(regione="Lombardia")
+        primo, tk = self._iscrivi(r, "primo")
+        self._pubblica(r, tk, "primo", self.LOMBARDIA % 1)
+        for giorni, atteso in ((0, self.AVVIO), (100, self.FASE1), (400, self.REGIME)):
+            self._invecchia(primo, giorni)
+            nome = "secondo%d" % giorni
+            _h, tk2 = self._iscrivi(r, nome)
+            self._pubblica(r, tk2, nome, self.LOMBARDIA % 1)
+            self.assertEqual(self._paga(r, nome), atteso, "primo account di %d giorni" % giorni)
+        self.assertEqual(sis.registro_host.regione_aperta()["presi"], 1)
+
+    def test_sospendere_la_casa_prima_di_cancellarsi_non_fa_ripartire_i_giorni(self):
+        from fase156_erasure import cancella_attivita_host
+        sis, r = self._sistema(regione="Lombardia")
+        hid, tk = self._iscrivi(r, "parte")
+        self._pubblica(r, tk, "parte", self.LOMBARDIA % 1)
+        self._invecchia(hid, 200)
+        s, o = self._g(r, "POST", "/api/host/stato", {"slug": "parte", "stato": "sospeso"}, tk)
+        self.assertEqual(s, 200, o)
+        cancella_attivita_host(sis, hid, forza=True)
+        _nuovo, tk2 = self._iscrivi(r, "torna")
+        self._pubblica(r, tk2, "torna", self.LOMBARDIA % 1)
+        self.assertEqual(self._paga(r, "torna"), self.FASE1)
 
     def test_chi_torna_senza_posto_non_lo_guadagna_tornando(self):
         from fase156_erasure import cancella_attivita_host
