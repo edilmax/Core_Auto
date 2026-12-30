@@ -62,6 +62,7 @@ Le 23.436 righe e i 6.488 rami coincidono con i numeri dichiarati nel commento d
 `copertura`: la misura del job e' quella vera, non una cifra ricordata a memoria.
 """
 
+import ast
 import contextlib
 import datetime
 import hashlib
@@ -20248,6 +20249,521 @@ class TestLEsameMypyNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         finally:
             esame.precondizioni, esame.autoprova, esame.esegui_mypy = vere
             esame.scheda.registra = vera
+
+
+class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 per `collaudi/esame_javascript.py`, l'attrezzo della casella «il JavaScript
+    delle pagine lo legge a ogni richiesta di unione almeno un analizzatore di sicurezza» (voce 313).
+    I modi di barare: spegnere il passo della CI, non vedere una parte del JavaScript (gli attributi,
+    le pagine scritte dai moduli Python), prendere per pulito un file che semgrep non ha letto, tenere
+    una spiegazione dopo che la riga e' cambiata, togliere JavaScript da CodeQL. Queste prove NON
+    chiedono semgrep: girano in ogni job; l'autoprova vera la fa l'esame stesso, nel job `qualita`."""
+
+    PASSO = "run: python collaudi/esame_javascript.py\n"
+    NOME = "      - name: Sicurezza del JavaScript delle pagine (BLOCCA)\n"
+
+    def _esame(self):
+        return self._carica("esame_javascript.py", "_esame_javascript_sotto_guardia")
+
+    def _ci(self):
+        with io.open(CI_YML, encoding="utf-8") as f:
+            return f.read()
+
+    def test_IL_PASSO_IN_CI_BLOCCA_E_OGNI_MODO_DI_SPEGNERLO_SI_VEDE(self):
+        esame, ci = self._esame(), self._ci()
+        ok, dettaglio = esame.passo_ci_bloccante(ci, esame.PASSO_CI)
+        self.assertTrue(ok, dettaglio)
+        self.assertIn(self.PASSO, ci)
+        self.assertIn(self.NOME, ci)
+        spenti = {
+            "|| true": ci.replace(self.PASSO, self.PASSO.strip() + " || true\n"),
+            "; true": ci.replace(self.PASSO, self.PASSO.strip() + "; true\n"),
+            "--autoprova": ci.replace(self.PASSO, self.PASSO.strip() + " --autoprova\n"),
+            "passo tolto": ci.replace(self.PASSO, "run: echo niente\n"),
+            "continue-on-error": ci.replace(self.NOME, self.NOME + "        continue-on-error: true\n"),
+            "if sul passo": ci.replace(self.NOME, self.NOME + "        if: false\n"),
+            "if sul job": ci.replace("  qualita:\n", "  qualita:\n    if: false\n", 1),
+            "fuori dal gate": ci.replace("      - caselle\n      - qualita\n", "      - caselle\n"),
+        }
+        for come, testo in spenti.items():
+            self.assertNotEqual(testo, ci, "l'iniezione %r non ha cambiato niente" % come)
+            self.assertFalse(esame.passo_ci_bloccante(testo, esame.PASSO_CI)[0],
+                             "col passo spento (%s) l'esame lo dichiara ancora bloccante" % come)
+
+    def test_OGNI_JOB_CHE_RIFA_L_ESAME_HA_SEMGREP_ALLA_STESSA_VERSIONE(self):
+        """La lezione di mypy (PR #341): `caselle` rifa' con `--riesegui` gli esami scritti nella
+        PR, e senza l'attrezzo si ferma con uscita 2."""
+        import re
+        jobs = yaml.safe_load(self._ci())["jobs"]
+        versioni = {}
+        for job in ("qualita", "caselle"):
+            versioni[job] = [m for s in jobs[job]["steps"]
+                             for m in re.findall(r"\bsemgrep==([0-9][0-9.]*)", str(s.get("run", "")))]
+        self.assertEqual(len(versioni["qualita"]), 1, versioni)
+        self.assertEqual(versioni["caselle"], versioni["qualita"])
+
+    # --- che cosa legge: un SECONDO lettore, fatto in un altro modo (html.parser e tokenize) -------
+    SA_DI_JAVASCRIPT = (r"(?i)\bfunction\b\s*\w*\(|=>|\bdocument\.\w|\bwindow\.\w|\binnerHTML\b|"
+                        r"\baddEventListener\b|\bfetch\(|\blocation\.\w|\b(?:var|let|const) \w+\s*=|"
+                        r"\bJSON\.\w|\.then\(|\bon[a-z]{3,}\s*=\s*[\"']?\w|javascript:")
+
+    @staticmethod
+    def _stretto(testo):
+        return "".join(testo.replace("%%", "%").split())
+
+    @staticmethod
+    def _script_e_attributi(pagina):
+        """(gli script, il codice degli attributi) di una pagina, letti dal lettore HTML di Python."""
+        from html.parser import HTMLParser
+        script, attributi = [], []
+
+        class Lettore(HTMLParser):
+            dentro = False
+
+            def handle_starttag(self, tag, attrs):
+                self.dentro = tag == "script" and dict(attrs).get("type") != "application/ld+json"
+                attributi.extend(v for k, v in attrs if k.startswith("on"))
+                attributi.extend(v.split(":", 1)[1] for _k, v in attrs
+                                 if (v or "").strip().lower().startswith("javascript:"))
+
+            def handle_endtag(self, _tag):
+                self.dentro = False
+
+            def handle_data(self, dati):
+                if self.dentro and dati.strip():
+                    script.append(dati)
+        lettore = Lettore()
+        lettore.feed(pagina)
+        lettore.close()
+        return script, attributi
+
+    def _javascript_nel_modulo(self, nome):
+        """[(riga, pezzo)]: ogni stringa del modulo che sa di JavaScript, spezzata dove un valore ci entra."""
+        import re
+        import tokenize
+        fuori, prima = [], tokenize.INDENT
+        with open(os.path.join(QUI, nome), "rb") as f:
+            for g in tokenize.tokenize(f.readline):
+                if g.type == tokenize.STRING and prima not in (
+                        tokenize.INDENT, tokenize.NEWLINE, tokenize.ENCODING, tokenize.DEDENT):
+                    calcolata = "f" in g.string[:g.string.index(g.string[-1])].lower()
+                    testo = ast.literal_eval(re.sub(r"^\w+", "", g.string) if calcolata else g.string)
+                    testo = testo.decode("utf-8", "replace") if isinstance(testo, bytes) else testo
+                    tagli = r"(?i)</?script[^>]*>|%[sdr]|%\(\w+\)s|__\w+__" + (r"|\{[^{}]*\}" if calcolata else "")
+                    for pezzo in re.split(tagli, testo):
+                        manico = re.search(r"(?i)\son[a-z]{3,}\s*=\s*([\"'])(.*?)(?:\1|\Z)", pezzo, re.S)
+                        pezzo = manico.group(2) if manico else pezzo
+                        if re.search(self.SA_DI_JAVASCRIPT, pezzo) or manico:
+                            fuori.append((g.start[0], pezzo))
+                if g.type not in (tokenize.NL, tokenize.COMMENT):
+                    prima = g.type
+        return fuori
+
+    def test_TUTTO_IL_JAVASCRIPT_DEL_PRODOTTO_VIENE_LETTO(self):
+        """⛔ Si confronta CHE COSA e' stato letto, non quanti pezzi: il 30/12/2026 due conti uguali
+        nascondevano le pagine di accesso e il check-in, che non leggeva nessuno."""
+        import re
+        letti = {}
+        for origine, testo, _quanti in self._esame().raccogli(QUI):
+            letti[origine] = letti.get(origine, "") + self._stretto(testo)
+        mancano, visti = [], {}
+        for cartella, _sotto, nomi in os.walk(os.path.join(QUI, "deploy")):
+            for nome in nomi:
+                if not nome.lower().endswith((".js", ".html")):
+                    continue
+                origine = os.path.relpath(os.path.join(cartella, nome), QUI).replace(os.sep, "/")
+                with io.open(os.path.join(cartella, nome), encoding="utf-8") as f:
+                    pagina = f.read()
+                script, attributi = ([pagina], []) if nome.endswith(".js") else self._script_e_attributi(pagina)
+                attributi += [v for s in script for v in re.findall(
+                    r"\son(?:click|change|input|error)=\\?\"((?:conScudo\(this,\(\)=>)?\w+\()", s)]
+                visti[origine] = len(script) + len(attributi)
+                mancano += [(origine, p[:90]) for p in script if self._stretto(p) not in letti.get(origine, "")]
+                mancano += [(origine, p[:90]) for p in attributi
+                            if "{" + self._stretto(p) not in letti.get(origine, "")]
+        for nome in sorted(os.listdir(QUI)):
+            if (nome.startswith("fase") and nome.endswith(".py")) or nome == "main_casavip.py":
+                for riga, pezzo in self._javascript_nel_modulo(nome):
+                    visti[nome] = visti.get(nome, 0) + 1
+                    nucleo = self._stretto(pezzo)
+                    if any(nucleo[k:k + 60] not in letti.get(nome, "") for k in range(0, len(nucleo), 60)):
+                        mancano.append(("%s:%d" % (nome, riga), pezzo[:90]))
+        self.assertGreater(visti.get("deploy/admin.html", 0), 20, visti)
+        self.assertGreater(visti.get("fase83_server.py", 0), 50, visti)
+        self.assertEqual(mancano, [], "\n".join("%s  %s" % m for m in mancano))
+
+    def test_LA_PRODUZIONE_NON_PORTA_MODULI_CHE_L_ESAME_NON_APRE(self):
+        """L'esame apre `fase*.py` e `main_casavip.py`: se la produzione importa altro, si allarga l'esame."""
+        visti, coda = set(), ["main_casavip"]
+        while coda:
+            nome = coda.pop()
+            if nome in visti or not os.path.isfile(os.path.join(QUI, nome + ".py")):
+                continue
+            visti.add(nome)
+            with io.open(os.path.join(QUI, nome + ".py"), encoding="utf-8") as f:
+                for n in ast.walk(ast.parse(f.read())):
+                    coda += [a.name.split(".")[0] for a in n.names] if isinstance(n, ast.Import) else []
+                    coda += [n.module.split(".")[0]] if isinstance(n, ast.ImportFrom) and n.module else []
+        self.assertGreater(len(visti), 50)
+        self.assertEqual([v for v in visti if not v.startswith("fase") and v != "main_casavip"], [])
+
+    # --- i nascondigli: ognuno viene LETTO oppure FERMA l'esame, mai muto --------------------------
+    def _estratto(self, esame, file):
+        """Il JavaScript trovato in un prodotto finto fatto di quei file; None se l'esame si ferma."""
+        with tempfile.TemporaryDirectory() as radice:
+            os.makedirs(os.path.join(radice, "deploy"))
+            for nome, testo in file.items():
+                with io.open(os.path.join(radice, *nome.split("/")), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(testo)
+            try:
+                return "\n".join(t for _o, t, _q in esame.raccogli(radice))
+            except esame.NonHaGuardatoTutto:
+                return None
+
+    LETTI = {
+        "script normale": ("a.html", "<script>CATTIVO(1)</script>"),
+        "script in maiuscolo": ("a.html", "<SCRIPT TYPE=module>CATTIVO(1)</SCRIPT >"),
+        "script chiuso con roba dietro": ("a.html", "<script>CATTIVO(1)</script a=\"b\">"),
+        "attributo senza virgolette": ("a.html", "<img src=x onerror=CATTIVO(1)>"),
+        "barra al posto dello spazio": ("a.html", "<svg/onload=\"CATTIVO(1)\"></svg>"),
+        "attributo attaccato al precedente": ("a.html", "<img src=\"x\"onerror=\"CATTIVO(1)\">"),
+        "javascript: nel cambio di pagina automatico": (
+            "a.html", "<meta http-equiv=\"refresh\" content=\"0;url=javascript:CATTIVO(1)\">"),
+        "attributo con le entita'": ("a.html", "<b onclick=\"CATTIVO&#40;1)\">a</b>"),
+        "javascript: senza virgolette": ("a.html", "<a href=javascript:CATTIVO(1)>a</a>"),
+        "javascript: con le entita'": ("a.html", "<a href=\"java&#115;cript:CATTIVO(1)\">a</a>"),
+        "javascript: con un a capo dentro": ("a.html", "<a href=\"java\nscript:CATTIVO(1)\">a</a>"),
+        "javascript: col codice in percento": ("a.html", "<a href=\"javascript:CATTIVO%281)\">a</a>"),
+        "javascript: in un attributo qualsiasi": ("a.html", "<svg><a xlink:href=\"javascript:CATTIVO(1)\">a</a></svg>"),
+        "commento vuoto": ("a.html", "<!--><script>CATTIVO(1)</script><!-- fine -->"),
+        "commento chiuso con --!>": ("a.html", "<!-- a --!><script>CATTIVO(1)</script><!-- b -->"),
+        "un commento dentro un riquadro di testo": (
+            "a.html", "<textarea><!--</textarea><script>CATTIVO(1)</script><!-- -->"),
+        "ld+json in un altro attributo": ("a.html", "<script data-nota=\"ld+json\">CATTIVO(1)</script>"),
+        "file .HTML": ("a.HTML", "<script>CATTIVO(1)</script>"),
+        "file .xhtml": ("a.xhtml", "<script>CATTIVO(1)</script>"),
+        "file .svg": ("a.svg", "<svg><script>CATTIVO(1)</script></svg>"),
+        "file .JS": ("a.JS", "CATTIVO(1)"),
+        "file .cjs": ("a.cjs", "CATTIVO(1)"),
+        "onclick scritto dal JavaScript, apici girati": (
+            "a.js", "q.innerHTML='<b onclick=\"g(\\''+esc(a.b||'')+'\\',CATTIVO(1))\">a</b>';"),
+        "onclick scritto dal JavaScript, apice rovescio": (
+            "a.js", "q.innerHTML=`<b onclick=\"g('${esc(a||{b:'}'})}',CATTIVO(1))\">a</b>`;"),
+        "onclick scritto dal JavaScript dopo un a capo scritto": (
+            "a.js", "q.innerHTML='<b class=x\\nonclick=\"CATTIVO(1)\">a</b>';"),
+        "onclick scritto dal JavaScript dopo un valore": (
+            "a.js", "q.innerHTML=`<b ${c}onclick=\"CATTIVO(1)\">a</b>`;"),
+        "file .xht": ("a.xht", "<b onclick=\"CATTIVO(1)\">a</b>"),
+        "file .shtml": ("a.shtml", "<b onclick=\"CATTIVO(1)\">a</b>"),
+        "modulo: onclick attaccato a un valore": "def f(c):\n    return f'<b{c}onclick=\"CATTIVO(1)\">a</b>'\n",
+        "modulo: onclick attaccato a un valore, col percento": (
+            "def f(c):\n    return '<b %(x)sonclick=\"CATTIVO(1)\">a</b>' % {'x': g(c)}\n"),
+        "modulo: ramo else": "def f(x):\n    return '<p>a</p>' if x else '<script>CATTIVO(1)</script>'\n",
+        "modulo: ramo or": "def f(x):\n    return '<p>' + (x or '<script>CATTIVO(1)</script>')\n",
+        "modulo: ramo else dentro uno script": (
+            "def f(x):\n    return '<script>' + ('a()' if x else 'CATTIVO(1)') + '</script>'\n"),
+        "modulo: replace": "def f(p):\n    return '<p>__X__</p>'.replace('__X__', '<script>CATTIVO(1)</script>')\n",
+        "modulo: replace dentro lo script": (
+            "def f(p):\n    return '<script>__X__</script>'.replace('__X__', 'CATTIVO(1)')\n"),
+        "modulo: percento": "def f():\n    return '<script>%s;%d</script>' % ('CATTIVO(1)', 7)\n",
+        "modulo: percento coi nomi": "def f():\n    return '<script>%(a)s</script>' % {'a': 'CATTIVO(1)'}\n",
+        "modulo: format": "def f():\n    return '<script>{x}</script>'.format(x='CATTIVO(1)')\n",
+        "modulo: f-string": "def f(x):\n    return f\"<p>{'<script>CATTIVO(1)</script>' if x else ''}</p>\"\n",
+        "modulo: join": "def f():\n    return ''.join(['<script>', 'CATTIVO(1)', '</script>'])\n",
+        "modulo: variabile dentro la funzione": (
+            "def f():\n    js = 'CATTIVO(1)'\n    return '<script>' + js + '</script>'\n"),
+        "modulo: variabile scritta in due rami": (
+            "def f(x):\n    if x:\n        js = 'CATTIVO(1)'\n    else:\n        js = 'a()'\n"
+            "    return '<script>' + js + '</script>'\n"),
+        "modulo: variabile cresciuta": (
+            "def f(x):\n    js = 'a();'\n    js += 'CATTIVO(1)'\n    return '<script>' + js + '</script>'\n"),
+        "modulo: codice spezzato in una variabile cresciuta": (
+            "def f():\n    js = 'CATTIVO('\n    js += '1)'\n    return '<script>' + js + '</script>'\n"),
+        "modulo: variabile della funzione di fuori": (
+            "def f():\n    js = 'CATTIVO(1)'\n    def g():\n        return '<script>' + js + '</script>'\n    return g\n"),
+        "modulo: due variabili insieme": (
+            "def f():\n    a, js = 1, 'CATTIVO(1)'\n    return '<script>' + js + '</script>'\n"),
+        "modulo: costante con l'annotazione": (
+            "JS: str = 'CATTIVO(1)'\nP = '<script>' + JS + '</script>'\n"),
+        "modulo: onclick senza virgolette": "P = '<b onclick=CATTIVO(1)>a</b>'\n",
+        "modulo: onclick con le virgolette nel percento": (
+            "def f():\n    return '<b onclick=%s>a</b>' % '\"CATTIVO(1)\"'\n"),
+        "modulo: byte": "P = b'<script>CATTIVO(1)</script>'\n",
+        "modulo: dentro una chiamata": "def f(h):\n    h.scrivi('<script>CATTIVO(1)</script>'.encode())\n",
+    }
+    FERMANO = {
+        "script aperto e mai chiuso": ("a.html", "<script>CATTIVO(1)"),
+        "script chiuso e mai aperto": ("a.html", "CATTIVO(1)</script>"),
+        "virgolette storte nello script": ("a.html", "<script a=\">\">CATTIVO(1)</script>"),
+        "commento dentro lo script": ("a.html", "<script><!-- <script></script>CATTIVO(1)</script>"),
+        "attributo mai chiuso": ("a.html", "<b onclick=\"CATTIVO(1)>a</b>"),
+        "srcdoc": ("a.html", "<iframe srcdoc=\"&lt;script&gt;CATTIVO(1)&lt;/script&gt;\"></iframe>"),
+        "javascript: in mezzo a un valore": ("a.html", "<a href=\"x javascript:CATTIVO(1)\">a</a>"),
+        "attributo dopo un falso attributo": ("a.html", "<p> onfoo=\"</p><b onclick=\"CATTIVO(1)\">a</b>"),
+        "pagina dentro un indirizzo": ("a.html", "<iframe src=\"data:text/html,CATTIVO(1)\"></iframe>"),
+        "script di un altro sito": ("a.html", "<script src=\"https://altro.example/CATTIVO(1).js\"></script>"),
+        "script di un altro sito, due barre": ("a.html", "<script src=//altro.example/CATTIVO(1).js></script>"),
+        "script dentro l'indirizzo": ("a.html", "<script src=\"data:text/javascript,CATTIVO(1)\"></script>"),
+        "script nostro che non c'e'": ("a.html", "<script src=\"/CATTIVO(1).js\"></script>"),
+        "gli indirizzi portati altrove": ("a.html", "<base href=\"https://altro.example/CATTIVO(1)/\">"),
+        "script infilato da nginx": ("a.conf", "location / { return 200 '<script>CATTIVO(1)</script>'; }"),
+        "codice cambiato da nginx": ("a.conf", "sub_filter '// inizio' 'CATTIVO(1); // inizio';"),
+        "attributo scritto dal JavaScript senza virgolette": (
+            "a.js", "q.innerHTML='<img src=x onerror=CATTIVO(1)>';"),
+        "indirizzo javascript: scritto dal JavaScript": ("a.js", "q.href='javascript:CATTIVO(1)';"),
+        "modulo: script aperto e chiuso in due momenti": (
+            "def f(h):\n    h.scrivi('<script>')\n    h.scrivi('CATTIVO(1)')\n    h.scrivi('</script>')\n"),
+        "modulo: attributo spezzato in una variabile cresciuta": (
+            "def f():\n    p = '<b on'\n    p += 'click=\"CATTIVO(1)\">a</b>'\n    return p\n"),
+        "modulo: indirizzo spezzato in un elenco": (
+            "def f():\n    p = ['<a href=\"java']\n    p.append('script:CATTIVO(1)\">a</a>')\n    return ''.join(p)\n"),
+        "modulo: attributo spezzato dopo un tag calcolato": (
+            "def f(t):\n    p = ['<%s on' % t]\n    p.append('click=\"CATTIVO(1)\">a</b>')\n    return ''.join(p)\n"),
+        "modulo: nome spezzato dopo un tag calcolato": (
+            "def f(t):\n    p = ['<%s onc' % t]\n    p.append('lick=\"CATTIVO(1)\">a</b>')\n    return ''.join(p)\n"),
+        "modulo: codice passato a una funzione": (
+            "def f(js):\n    return '<script>' + js + '</script>'\nP = f('CATTIVO(1)')\n"),
+        "modulo: codice tenuto in un oggetto": (
+            "class A:\n    JS = 'CATTIVO(1)'\n    def f(self):\n        return '<script>' + self.JS + '</script>'\n"),
+        "modulo: codice in un elenco": (
+            "D = {'a': 'CATTIVO(1)'}\ndef f(k):\n    return '<script>%s</script>' % D[k]\n"),
+        "modulo: valore calcolato in un onclick": (
+            "def f(x):\n    return '<b onclick=\"g(' + x + ')\">a</b>' + 'CATTIVO(1)'\n"),
+        "modulo: segnaposto cambiato in un ciclo": (
+            "def f(d):\n    p = '<script>__X__</script>'\n    for k, v in d.items():\n"
+            "        p = p.replace(k, v)\n    return p\nP = f({'__X__': 'CATTIVO(1)'})\n"),
+        "modulo: JavaScript servito come file": (
+            "def f():\n    return 200, 'CATTIVO(1);', {'Content-Type': 'text/javascript'}\n"),
+        # la terza porta del 30/12/2026: forme che il prodotto non usa. Non si inseguono: fermano.
+        "senza virgolette, dopo una barra": ("a.js", "q.innerHTML='<svg/onload=CATTIVO(1)>';"),
+        "senza virgolette, attaccato a quello prima": ("a.js", "q.innerHTML='<img src=\"x\"onerror=CATTIVO(1)>';"),
+        "senza virgolette, dopo un maggiore": ("a.js", "q.innerHTML='<img alt=\"a>b\" src=x onerror=CATTIVO(1)>';"),
+        "senza virgolette, dopo un a capo scritto": ("a.js", "q.innerHTML='<img src=x\\nonerror=CATTIVO(1)>';"),
+        "mezzo nome calcolato": ("a.js", "q.innerHTML=`<b on${c}=\"CATTIVO(1)\">a</b>`;"),
+        "nome calcolato in mezzo": ("a.js", "q.innerHTML=`<b on${c}ick=\"CATTIVO(1)\">a</b>`;"),
+        "nome calcolato con le graffe": ("a.js", "q.innerHTML=`<b ${c}=\"CATTIVO(1)\">a</b>`;"),
+        "nome calcolato col piu'": ("a.js", "q.innerHTML='<b '+c+'=\"CATTIVO(1)\">a</b>';"),
+        "tag spezzato fra due stringhe": ("a.js", "let p='<b on'; p+='click=\"CATTIVO(1)\">a</b>'; q.innerHTML=p;"),
+        "seconda meta' di un tag spezzato": ("a.js", "p+='click=\"CATTIVO(1)\">a</b>'; q.innerHTML=p;"),
+        "prima meta' di un tag spezzato": ("a.js", "q.innerHTML='<b class=\"x\" on'+f(\"CATTIVO(1)\");"),
+        "setAttribute con l'evento": ("a.js", "b.setAttribute('onclick', 'CATTIVO(1)');"),
+        "setAttribute col nome calcolato": ("a.js", "b.setAttribute(n, 'CATTIVO(1)');"),
+        "document.write": ("a.js", "document.write(CATTIVO(1));"),
+        "script scritto in una stringa": ("a.js", "q.append(f('<script>CATTIVO(1)<\\/script>'));"),
+        "srcdoc scritto dal JavaScript": ("a.js", "q.srcdoc=CATTIVO(1);"),
+        "pagina in un indirizzo, dal JavaScript": ("a.js", "q.src='data:text/html,CATTIVO(1)';"),
+        "script creato e preso da un altro sito": (
+            "a.js", "const s=document.createElement('script'); s.src='https://altro.example/CATTIVO(1).js';"),
+        "script creato col codice dentro": (
+            "a.js", "const s=document.createElement(\"SCRIPT\"); s.textContent='CATTIVO(1)';"),
+        "elemento col nome calcolato": ("a.js", "const s=document.createElement(n); s.text='CATTIVO(1)';"),
+        "javascript: spezzato": ("a.js", "a.href='java'+'script:CATTIVO(1)';"),
+        "javascript: dopo un a capo scritto": ("a.js", "a.href='\\njavascript:CATTIVO(1)';"),
+        "javascript: in un tag, senza virgolette": ("a.js", "q.innerHTML='<a href=javascript:CATTIVO(1)>a</a>';"),
+        "javascript: in un tag, con le entita'": (
+            "a.js", "q.innerHTML='<a href=\"&#106;avascript:CATTIVO(1)\">a</a>';"),
+        "timer con una stringa": ("a.js", "setTimeout('CATTIVO(1)', 0);"),
+        "funzione fatta da una stringa": ("a.js", "new Function('CATTIVO(1)')();"),
+        "import da un altro sito": ("a.js", "import('https://altro.example/CATTIVO(1).js');"),
+        "importScripts da un altro sito": ("a.js", "importScripts('//altro.example/CATTIVO(1).js');"),
+        "Worker": ("a.js", "new Worker('data:text/plain,CATTIVO(1)');"),
+        "import da un altro sito in una pagina": (
+            "a.html", "<script type=\"module\">import {a} from 'https://altro.example/CATTIVO(1).js';</script>"),
+        "importmap": ("a.html", "<script type=\"importmap\">{\"imports\": {\"a\": \"/CATTIVO(1).js\"}}</script>"),
+        "evento infilato da nginx": ("a.conf", "location / { return 200 '<img src=x onerror=CATTIVO(1)>'; }"),
+        "pagina scritta da uno script di deploy": ("a.sh", "echo '<b onclick=\"CATTIVO(1)\">a</b>' > a.html\n"),
+        "modulo: attributo senza virgolette dentro uno script": (
+            "P = '''<script>q.innerHTML = '<svg/onload=CATTIVO(1)>';</script>'''\n"),
+        "modulo: mezzo nome calcolato": "def f(c):\n    return f'<b on{c}=\"CATTIVO(1)\">a</b>'\n",
+        "modulo: nome calcolato": "def f(c):\n    return f'<b {c}=\"CATTIVO(1)\">a</b>'\n",
+        "modulo: nome preso da una tabella": (
+            "D = {'a': 'onclick'}\ndef f():\n    return '<b ' + D['a'] + '=\"CATTIVO(1)\">a</b>'\n"),
+        "modulo: nome messo da format": "def f(c):\n    return '<b {}=\"CATTIVO(1)\">a</b>'.format(g(c))\n",
+        "modulo: nome messo da replace": (
+            "def f(c):\n    return '<b QUI=\"CATTIVO(1)\">a</b>'.replace('QUI', g(c))\n"),
+        "modulo: nome da un ciclo": (
+            "def f():\n    return ''.join('<b on%s=\"CATTIVO(1)\">a</b>' % x for x in ('click', 'focus'))\n"),
+        "modulo: seconda meta' di un tag spezzato": (
+            "def f(r):\n    r.append('b on')\n    r.append('click=\"CATTIVO(1)\"')\n    return ''.join(r)\n"),
+    }
+
+    # Parole e forme che somigliano a un evento o a un link pericoloso, e non lo sono: non devono fermare niente.
+    INNOCENTI = {
+        "deploy/app.js": (
+            "var online = 'si, adesso'; mostra(online);\nlet ongoing = \"in corso di lavorazione\";\n"
+            "const t = 'costo onere=\"a carico\" dell host';\nconst onClose = () => chiudi();\n"
+            "if ( onload == null || !voci.some( onclick => onclick.fatto)) chiudi();\n"
+            "// se il tag <b on=... non si chiude; un link «javascript:» non si mette mai\n"
+            "if (a <b && c> d) { b.setAttribute('aria-label', t); document.createElement('div'); }\n"
+            "q.innerHTML = `<b class=\"${a>b?'x':'y'}\" onclick=\"f(${i})\">a</b>`;\n"
+            "a.href = 'data:application/pdf;base64,' + d; setTimeout(() => f('x'), 10);\n"
+            "const js=document.createElement('script');\n"
+            "    js.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';\n"),
+        "deploy/a.html": "<p>Lo sconto (onesto = 10 euro) resta.</p><script src=\"/app.js?v=3\" defer></script>",
+        "deploy/a.conf": "# onclick=\"spento\"\nlog_format a '$time ip=\"$remote_addr\"';\n",
+        "fase00_prova.py": (
+            "def f(m, n):\n    x = 'BookinVIP <%s>' % m\n    y = f'tempi_bucket{{le=\"{n}\"}}'\n"
+            "    z = 'gli indirizzi javascript: sono vietati'\n    return x, y, z\n"),
+    }
+
+    def test_LE_PAROLE_CHE_SOMIGLIANO_A_UN_EVENTO_NON_FERMANO_L_ESAME(self):
+        esame = self._esame()
+        for nome, testo in self.INNOCENTI.items():
+            with self.subTest(file=nome):
+                self.assertIsNotNone(self._estratto(esame, {"deploy/app.js": "", nome: testo}), nome)
+
+    def test_OGNI_NASCONDIGLIO_VIENE_LETTO_O_FERMA_L_ESAME(self):
+        esame, storti = self._esame(), []
+        for attesi, tabella in (("LETTO", self.LETTI), ("FERMO", self.FERMANO)):
+            for nome, caso in tabella.items():
+                file = ({"deploy/" + caso[0]: caso[1]} if isinstance(caso, tuple) else {"fase00_prova.py": caso})
+                self.assertIn("CATTIVO", "".join(file.values()))
+                testo = self._estratto(esame, file)
+                if testo and "innerHTML" in caso[1]:     # lo script intero contiene gia' la parola: non conta
+                    testo = testo.replace(caso[1], "")
+                visto = "FERMO" if testo is None else "LETTO" if "CATTIVO(1)" in testo else "MUTO"
+                if visto != attesi:
+                    storti.append("%s: atteso %s, visto %s" % (nome, attesi, visto))
+        self.assertEqual(storti, [], "\n".join(storti))
+
+    def test_UN_PRODOTTO_SANO_NON_FERMA_L_ESAME(self):
+        testo = self._estratto(self._esame(), {
+            "deploy/app.js": "var once = 1;\n",
+            "deploy/a.html": "<!-- nota --><script src=\"/app.js?v=1\"></script>\n<p>Attiva JavaScript, one=1</p>"
+                             "<script type=\"application/ld+json\">{\"a\": 1}</script><a href=\"/b?one=1\">b</a>",
+            "deploy/a.conf": "# niente <script> qui: sub_filter resta spento\nlisten 80;\n",
+            "deploy/a.svg": "<svg><path d=\"M0 0\"/></svg>",
+            "fase00_prova.py": "P = '<p>%s</p>' % 3\nQ = 5 % 2\nD = {'a': b'x'}\n"})
+        self.assertIsNotNone(testo)
+        self.assertEqual(testo.strip(), "var once = 1;")
+
+    def test_LE_RIGHE_RESTANO_QUELLE_DELLA_PAGINA(self):
+        pagina = ("<!-- a -->\n<script src=\"/app.js\"></script>\n"
+                  "<script type=\"application/ld+json\">{}</script>\n<b title=\"a > b\"\n"
+                  "   onclick=\"uno(&quot;x&quot;) // coda\">a</b><script>\ndue();\n// ultima</script>\n"
+                  "<a href=\" javascript:tre()\">a</a>\n<script>quattro();</script>\n")
+        testo = self._estratto(self._esame(), {"deploy/a.html": pagina.replace("\n", "\r\n"), "deploy/app.js": ""})
+        righe = testo.split("\n")
+        for pezzo, riga in (('uno("x")', 5), ("due()", 6), ("tre()", 8), ("quattro()", 9)):
+            self.assertIn(pezzo, righe[riga - 1], testo)
+
+    def test_LE_PAGINE_SCRITTE_DAI_MODULI_SI_TROVANO_COMUNQUE_SIANO_COMPOSTE(self):
+        esame = self._esame()
+        esame.BUCHI_DICHIARATI = {("fase00_prova.py", v): "valore della prova" for v in ("a", "str(a)")}
+        testo = self._estratto(esame, {"fase00_prova.py": (
+            '"""<script>spiegazione()</script>"""\nimport x\nCODA = "<script>uno(%s)</script>"\n'
+            'def f(a):\n    """<b onclick="spiegazione()">"""\n'
+            '    s = f"<script>due({a})</script>"\n'
+            '    s += "<p>" + a + "<script>tre(" + str(a) + ")</script>"\n'
+            '    s += ("<script>quattro(__A__)</script>".replace("__A__", a))\n'
+            '    s += "<script>q.innerHTML=\'<i onclick=\\"sei()\\">a</i>\'</script>"\n'
+            '    return CODA % a + "<b onclick=\'cinque()\'>" + s\n')})
+        for pezzo in ("uno(0)", "due(0)", "tre(0)", "quattro(0)", "cinque()"):
+            self.assertIn(pezzo, testo)
+        self.assertEqual(testo.count("sei()"), 2, "dentro lo script che lo scrive, e da solo:\n" + testo)
+        self.assertNotIn("spiegazione", testo)
+
+    def test_UN_VALORE_CALCOLATO_ENTRA_IN_UNO_SCRIPT_SOLO_SE_DICHIARATO(self):
+        esame = self._esame()
+        file = {"fase00_prova.py": "def f(x):\n    return '<script>a(' + pulito(x) + ')</script>'\n"}
+        esame.BUCHI_DICHIARATI = {}
+        self.assertIsNone(self._estratto(esame, file))
+        esame.BUCHI_DICHIARATI = {("fase00_prova.py", "pulito(x)"): "perche'"}
+        self.assertIn("a(0)", self._estratto(esame, file))
+        for motivo in (" ", None):
+            esame.BUCHI_DICHIARATI = {("fase00_prova.py", "pulito(x)"): motivo}
+            self.assertIsNone(self._estratto(esame, file))
+        for chiave, motivo in self._esame().BUCHI_DICHIARATI.items():
+            self.assertTrue(os.path.isfile(os.path.join(QUI, chiave[0])), chiave)
+            self.assertGreater(len(motivo), 40, "motivo vuoto per %s" % (chiave,))
+
+    def test_UNA_PAGINA_NON_PUO_ZITTIRE_SEMGREP(self):
+        """Senza `--disable-nosem` basta scrivere `// nosemgrep` accanto al codice per non farlo vedere."""
+        from unittest import mock
+        esame, comandi = self._esame(), []
+        with mock.patch.object(esame.shutil, "which", return_value="semgrep"), \
+                mock.patch.object(esame, "_esegui", side_effect=lambda c: comandi.append(c) or (2, "", "finto")):
+            with self.assertRaises(esame.AttrezzoAssente):
+                esame.rilievi([("deploy/a.html", "a();", 1)])
+        self.assertEqual(len(comandi), 1)
+        self.assertIn("--disable-nosem", comandi[0])
+        self.assertIn("nosemgrep", "".join(esame._GUASTI.values()), "l'autoprova non lo prova piu' dal vero")
+
+    def test_OGNI_SPIEGAZIONE_VALE_PER_UN_RILIEVO_E_DICE_PERCHE(self):
+        esame = self._esame()
+        voce = ("deploy/a.html", 7, "regola", "abc", "messaggio")
+        copia = ("deploy/a.html", 9, "regola", "abc", "messaggio")
+        chiave = ("deploy/a.html", "regola", "abc")
+        self.assertEqual(esame.da_leggere([voce], {}), ([voce], []))
+        self.assertEqual(esame.da_leggere([voce], {chiave: " "}), ([voce], []))
+        self.assertEqual(esame.da_leggere([voce], {chiave: "motivo"}), ([], []))
+        self.assertEqual(esame.da_leggere([], {chiave: "motivo"}), ([], [chiave]))
+        self.assertEqual(esame.da_leggere([voce, copia], {chiave: "motivo"}), ([voce, copia], []),
+                         "la riga spiegata, ricopiata altrove, passa senza che nessuno la rilegga")
+        for chiave, motivo in esame.SPIEGATI.items():
+            self.assertTrue(os.path.isfile(os.path.join(QUI, chiave[0])), chiave)
+            self.assertGreater(len(motivo), 40, "spiegazione vuota per %s" % (chiave,))
+
+    def _con(self, esame, rilievi, autoprova=(True, True, True)):
+        """(uscita, scritture) dell'esame con semgrep finto: `rilievi` e' una lista o un errore."""
+        scritture = []
+        vera = esame.scheda.registra
+        esame.scheda.registra = lambda *a, **k: scritture.append(k)
+
+        def finti(_pezzi):
+            if isinstance(rilievi, Exception):
+                raise rilievi
+            return rilievi
+        esame.rilievi = finti
+        raccolto = esame.raccogli()                      # il prodotto si legge una volta sola per esame
+        esame.raccogli = lambda *_a, **_k: raccolto
+        esame.autoprova = lambda: autoprova
+        try:
+            return esame.main(["--scrivi"]), scritture
+        finally:
+            esame.scheda.registra = vera
+
+    def test_UN_RILIEVO_DA_LEGGERE_RENDE_FALSA_LA_CASELLA(self):
+        esame = self._esame()
+        esame.SPIEGATI = {}
+        uscita, scritture = self._con(esame, [])
+        self.assertEqual((uscita, [k["esito"] for k in scritture]), (0, [True]))
+        uscita, scritture = self._con(esame, [("deploy/a.html", 7, "regola", "abc", "messaggio")])
+        self.assertEqual((uscita, [k["esito"] for k in scritture]), (1, [False]))
+
+    def test_CHI_NON_HA_GUARDATO_NON_SCRIVE(self):
+        esame = self._esame()
+        for errore in (esame.AttrezzoAssente("semgrep"), esame.NonHaGuardatoTutto("un file")):
+            self.assertEqual(self._con(esame, errore), (2, []))
+        for autoprova in ((False, True, True), (True, False, True), (True, True, False)):
+            self.assertEqual(self._con(esame, [], autoprova), (2, []))
+
+    def test_CODEQL_LEGGE_ANCHE_IL_JAVASCRIPT(self):
+        """CodeQL segue un dato da un file all'altro, semgrep no: si tengono tutti e due."""
+        with io.open(os.path.join(QUI, ".github", "workflows", "codeql.yml"), encoding="utf-8") as f:
+            job = yaml.safe_load(f.read())["jobs"]["analisi"]
+        self.assertEqual(sorted(job["strategy"]["matrix"]["language"]),
+                         ["javascript-typescript", "python"])
+        self.assertIs(job["strategy"]["fail-fast"], False)
+        for pezzo in [job] + job["steps"]:
+            self.assertNotIn("if", pezzo)
+            self.assertNotIn("continue-on-error", pezzo)
+        usi = [str(s.get("uses", s.get("run", ""))) for s in job["steps"]]
+        init = [i for i, u in enumerate(usi) if "codeql-action/init@" in u]
+        estrae = [i for i, u in enumerate(usi)
+                  if u.strip() == "python3 collaudi/esame_javascript.py --estrai-moduli js_dei_moduli"]
+        analizza = [i for i, u in enumerate(usi) if "codeql-action/analyze@" in u]
+        self.assertEqual((len(init), len(estrae), len(analizza)), (1, 1, 1), usi)
+        self.assertLess(estrae[0], init[0], "il JavaScript dei moduli va scritto PRIMA che CodeQL legga")
+        opzioni = job["steps"][init[0]]["with"]
+        self.assertEqual(opzioni["languages"], "${{ matrix.language }}")
+        self.assertEqual(opzioni["queries"], "security-extended")
+        self.assertEqual(job["steps"][analizza[0]]["with"]["category"],
+                         "/language:${{ matrix.language }}")
+        with io.open(os.path.join(QUI, ".github", "codeql", "codeql-config.yml"), encoding="utf-8") as f:
+            esclusi = yaml.safe_load(f.read())["paths-ignore"]
+        self.assertEqual([e for e in esclusi if "deploy" in e or "js" in e or e.startswith("*")
+                          and "test_" not in e], [])
 
 
 class TestLEsameTlaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):

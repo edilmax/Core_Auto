@@ -189,8 +189,8 @@ class TestPagineEsitoPagamento(unittest.TestCase):
     def test_una_lingua_sconosciuta_non_ricade_sull_italiano(self):
         for nome in ("grazie.html", "annullato.html"):
             testo = self._pagina(nome)
-            self.assertIn("return T[n] ? n : 'en';", testo,
-                          "%s farebbe ripiego su una lingua non universale" % nome)
+            self.assertIn("return nostra((navigator.language||'en').slice(0,2).toLowerCase()) || 'en';",
+                          testo, "%s farebbe ripiego su una lingua non universale" % nome)
 
     def test_nessun_testo_visibile_resta_dentro_l_html(self):
         for nome in ("grazie.html", "annullato.html"):

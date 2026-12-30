@@ -293,6 +293,7 @@ La suite prova il codice **con se stesso**. In `collaudi/` stanno gli strumenti 
 | `collaudo_finale_totale.py` · `collaudo_rampa_totale.py` | i soldi, con oracoli indipendenti che ricalcolano tutto da zero |
 | `audit_coerenza_tariffe.py` | ogni percentuale scritta in **ogni file** confrontata col motore (con baseline: rosso su ogni cifra nuova) |
 | `audit_millimetrico.py` | i 5 documenti ufficiali contro il motore, riga per riga |
+| `esame_javascript.py` | il codice che gira nel browser (file `.js`, pagine, pagine scritte dai moduli) letto da semgrep a ogni richiesta di unione: un rilievo non curato e non spiegato **blocca** |
 | `verifica_produzione.py` | il **sito vero** interrogato dall'esterno, in sola lettura |
 | `campagna_totale.py` | ripete ogni collaudo **5 volte** e pretende che sia **stabile**, non solo verde |
 | `sonda_qtsp.py` | interroga i prestatori europei e verifica quali dichiarano davvero marche qualificate |

@@ -46,11 +46,12 @@ const T = {
   zh:{h:'支付已取消',p1:'<b>未产生任何扣款</b>。',p2:'房间仍然可预订：您可以随时完成预订。',btn:'返回首页',tit:'支付已取消'}
 };
 function lingua(){
-  const u = new URLSearchParams(location.search).get('lang');
-  if (u && T[u]) return u;
-  try { const s = localStorage.getItem('lang'); if (s && T[s]) return s; } catch(e){}
-  const n = (navigator.language||'en').slice(0,2).toLowerCase();
-  return T[n] ? n : 'en';
+  /* dall'elenco nostro, mai la parola arrivata da fuori: T[...] trova anche 'constructor' (voce 313) */
+  const nostra = v => Object.keys(T).find(k => k === v);
+  const u = nostra(new URLSearchParams(location.search).get('lang'));
+  if (u) return u;
+  try { const s = nostra(localStorage.getItem('lang')); if (s) return s; } catch(e){}
+  return nostra((navigator.language||'en').slice(0,2).toLowerCase()) || 'en';
 }
 (function(){
   const lg = lingua(), t = T[lg];
