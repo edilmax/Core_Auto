@@ -48,11 +48,12 @@ const T = {
   zh:{h:'感谢您！已收到付款',p1:'您的预订已<b>确认</b>。',p2:'我们将很快通过电子邮件发送凭证和入住详情。',btn:'返回首页',tit:'感谢您 — 预订已确认',vch:'打开您的预订',vch_nota:'请保存此链接：如果没有收到邮件，您可以在这里取消预订、在线办理入住并联系房东。'}
 };
 function lingua(){
-  const u = new URLSearchParams(location.search).get('lang');
-  if (u && T[u]) return u;
-  try { const s = localStorage.getItem('lang'); if (s && T[s]) return s; } catch(e){}
-  const n = (navigator.language||'en').slice(0,2).toLowerCase();
-  return T[n] ? n : 'en';
+  /* dall'elenco nostro, mai la parola arrivata da fuori: T[...] trova anche 'constructor' (voce 313) */
+  const nostra = v => Object.keys(T).find(k => k === v);
+  const u = nostra(new URLSearchParams(location.search).get('lang'));
+  if (u) return u;
+  try { const s = nostra(localStorage.getItem('lang')); if (s) return s; } catch(e){}
+  return nostra((navigator.language||'en').slice(0,2).toLowerCase()) || 'en';
 }
 (function(){
   const lg = lingua(), t = T[lg];

@@ -454,7 +454,9 @@ function applicaTraduzioni(){
   renderChips();
 }
 
-async function caricaI18N(lang){
+async function caricaI18N(chiesta){
+  // dall'elenco nostro: una lingua che non c'e' lascia quella di prima (voce 313)
+  const lang = SUPP.find(s => s === chiesta) || LANG;
   LANG = lang; document.documentElement.lang = lang;
   document.getElementById('footContatti').href = '/contatti?lang='+lang;
   try{ localStorage.setItem('lang', lang); }catch(e){console.warn('bookinvip-ospite',e)}
@@ -553,7 +555,7 @@ async function cerca(){
       document.getElementById('vista').style.display='none'; tornaLista();
       ris.innerHTML = `<div class="vuoto" style="text-align:center;padding:1.5rem">
         <div style="font-size:2rem">📍</div>
-        <h3 style="color:var(--brand);margin:.5rem 0">${t('nessun_raggio_pre')} ${document.getElementById('raggio').value} km</h3>
+        <h3 style="color:var(--brand);margin:.5rem 0">${t('nessun_raggio_pre')} ${esc(document.getElementById('raggio').value)} km</h3>
         <p style="color:var(--testo-tenue);max-width:44ch;margin:.3rem auto">${t('allarga_raggio')}</p></div>`;
     } else { document.getElementById('vista').style.display='none'; tornaLista();
       ris.innerHTML = emptyStateHtml(params.citta); bindWaitlist(params.citta); }

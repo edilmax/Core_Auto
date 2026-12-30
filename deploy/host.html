@@ -1370,7 +1370,7 @@ document.getElementById('btnTrasp').onclick = async ()=>{
     const noi = d.scenario_nostro.host_netto_cents, loro = d.scenario_ota.host_netto_cents;
     const extra = d.guadagno_extra_host_cents;
     m.className='msg ok';
-    m.innerHTML = `${T('vs_con')} ${ota} ${T('vs_incassi')} <b>€ ${(loro/100).toFixed(2)}</b> ${T('vs_connoi')} <b>€ ${(noi/100).toFixed(2)}</b> ${T('vs_guadagni')} <b>+€ ${(extra/100).toFixed(2)}</b> ${T('vs_anotte')}`;
+    m.innerHTML = `${T('vs_con')} ${escH(ota)} ${T('vs_incassi')} <b>€ ${(loro/100).toFixed(2)}</b> ${T('vs_connoi')} <b>€ ${(noi/100).toFixed(2)}</b> ${T('vs_guadagni')} <b>+€ ${(extra/100).toFixed(2)}</b> ${T('vs_anotte')}`;
   }catch(e){ m.className='msg err'; m.textContent=T('errore')+' '+e.message; }
 };
 document.getElementById('btnHostCanc').onclick = async ()=>{

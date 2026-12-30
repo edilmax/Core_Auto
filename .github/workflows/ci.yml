@@ -508,6 +508,15 @@ jobs:
           mkdir "$RUNNER_TEMP/solo_crosshair"
           ln -s "$RUNNER_TEMP/crosshair311/bin/crosshair" "$RUNNER_TEMP/solo_crosshair/crosshair"
           echo "$RUNNER_TEMP/solo_crosshair" >> "$GITHUB_PATH"
+      # Semgrep, alla versione del job qualita, per la stessa ragione: `--riesegui` rifa' anche
+      # collaudi/esame_javascript.py. A parte anche lui: vuole versioni sue delle librerie.
+      - name: Semgrep, accanto al resto
+        run: |
+          python -m venv "$RUNNER_TEMP/semgrep311"
+          "$RUNNER_TEMP/semgrep311/bin/pip" install semgrep==1.136.0
+          mkdir "$RUNNER_TEMP/solo_semgrep"
+          ln -s "$RUNNER_TEMP/semgrep311/bin/semgrep" "$RUNNER_TEMP/solo_semgrep/semgrep"
+          echo "$RUNNER_TEMP/solo_semgrep" >> "$GITHUB_PATH"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.9'
@@ -704,6 +713,14 @@ jobs:
       # VISTO ROSSO: con la divisione fra ospiti rotta apposta in fase65 (16/12) il giro e' rosso.
       - name: CrossHair sulle condizioni degli importi (BLOCCA)
         run: python collaudi/esame_crosshair.py
+      # --- GATE VERO 1e: IL JAVASCRIPT DELLE PAGINE (dal 2026-12-30, voce 313) ---------------
+      # Il codice che gira nel browser di ospiti, host e fondatore non lo leggeva nessuno: il
+      # cricchetto qui sotto usa semgrep con le sole regole Python. L'esame tira fuori il
+      # JavaScript da pagine, attributi e pagine scritte dai moduli Python, e lo passa a semgrep.
+      # Un rilievo si cura o si spiega in SPIEGATI: uno nuovo ferma l'unione.
+      # VISTO ROSSO: a ogni giro si prova su quattro pagine finte col guasto dentro.
+      - name: Sicurezza del JavaScript delle pagine (BLOCCA)
+        run: python collaudi/esame_javascript.py
       # ⛔ `pip-audit` SENZA `-r` guarda l'ambiente in cui gira: qui dentro c'e'
       #    ruff, bandit, mypy e semgrep, cioe' gli ATTREZZI, non il prodotto.
       #    Misurato il 2026-08-26: 136 falle in 31 pacchetti dell'ambiente contro

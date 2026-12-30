@@ -221,21 +221,21 @@
  "224ae0884a0b": {
   "blocco": 1,
   "comando": "python collaudi/esame_orologi.py --scrivi",
-  "commit": "acba954",
+  "commit": "e6d6d3b",
   "condizione": "hold, payout e penale scadono davvero in un giro contro Stripe di PROVA con l'orologio NOSTRO spostato, e i tre esiti si rileggono da Stripe (rimborso dell'hold, bonifico all'host, penale addebitata)",
   "denominatore": 34,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "2ae0066e0cdd",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "e80edb3bd41e",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -247,7 +247,7 @@
    "fase191_blocco_globale": "0e25d2e0ab6f",
    "fase199_invarianti": "ebe94f451a83",
    "fase202_invarianti_archivi": "cf71694f9a0e",
-   "fase204_eventi_stripe": "377dd0a941aa",
+   "fase204_eventi_stripe": "fa19d2d2f73c",
    "fase35_pagamenti": "abd2cab5c989",
    "fase65_split_payment": "382d073ed205",
    "fase85_pagamenti_stripe": "e37a44a7a959",
@@ -255,7 +255,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-29T15:56:28"
+  "quando": "2026-12-30T15:06:58"
  },
  "227c35ec4353": {
   "blocco": 1,
@@ -644,21 +644,21 @@
  "60dbdb18df4f": {
   "blocco": 1,
   "comando": "python collaudi/esame_rete.py --scrivi",
-  "commit": "88112a7",
+  "commit": "e6d6d3b",
   "condizione": "con la rete verso Stripe rallentata, tagliata o interrotta a meta' risposta (Toxiproxy fra il server e lo Stripe di prova), nessuna prenotazione si conferma senza pagamento e nessun pagamento riuscito si perde: tornata la rete, i conti tornano al centesimo",
   "denominatore": 68,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "2ae0066e0cdd",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "e80edb3bd41e",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -670,7 +670,7 @@
    "fase191_blocco_globale": "0e25d2e0ab6f",
    "fase199_invarianti": "ebe94f451a83",
    "fase202_invarianti_archivi": "cf71694f9a0e",
-   "fase204_eventi_stripe": "377dd0a941aa",
+   "fase204_eventi_stripe": "fa19d2d2f73c",
    "fase35_pagamenti": "abd2cab5c989",
    "fase65_split_payment": "382d073ed205",
    "fase85_pagamenti_stripe": "e37a44a7a959",
@@ -678,7 +678,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-29T16:12:55"
+  "quando": "2026-12-30T15:06:25"
  },
  "63e1e98393ea": {
   "blocco": 10,
@@ -826,6 +826,28 @@
   },
   "motivo": "",
   "quando": "2026-12-30T05:31:24"
+ },
+ "7acff0d335b3": {
+  "blocco": 3,
+  "comando": "python collaudi/esame_javascript.py --scrivi",
+  "commit": "c9e6360",
+  "condizione": "il JavaScript delle pagine lo legge a ogni richiesta di unione almeno un analizzatore di sicurezza di primo rango, e ogni rilievo e' curato o spiegato: nessuno resta da leggere",
+  "denominatore": 36,
+  "esito": true,
+  "impronta": "1eaa1fa6675b",
+  "impronte_moduli": {
+   "fase105_identity_gate": "a3ab7f1e6819",
+   "fase127_checkin_digitale": "c8afe04f623b",
+   "fase143_kyc_host": "6219556b0088",
+   "fase179_rate_limit": "d676ae5e7797",
+   "fase180_bunker": "e1a14a879074",
+   "fase192_admin_accounts": "d1742c28bf42",
+   "fase64_smartpass": "62f32d2a9183",
+   "fase73_firma_agile": "16cd09e0ed5d",
+   "fase80_sentinel": "ebc8a451110f"
+  },
+  "motivo": "",
+  "quando": "2026-12-30T15:32:35"
  },
  "7d0c5b891c14": {
   "blocco": 5,
@@ -1525,21 +1547,21 @@
  "d70ecb7a31cc": {
   "blocco": 1,
   "comando": "python collaudi/esame_rimborsi.py --scrivi",
-  "commit": "acba954",
+  "commit": "e6d6d3b",
   "condizione": "i soldi tornano DAVVERO all'ospite da OGNI strada che porta a un rimborso, non solo da quella che qualcuno si e' ricordato di provare (il 2026-08-16 le strade erano due e ne funzionava una). ⛔ L'AUTOMATICO NON e' la riga d'arrivo di questo blocco: e' una decisione del fondatore, e si accende dopo -- prima si guadagna la fiducia, poi si toglie il dito",
   "denominatore": 41,
   "esito": true,
-  "impronta": "b3bd7767784b",
+  "impronta": "2ae0066e0cdd",
   "impronte_moduli": {
    "fase101_stripe_connect": "d7811b7cb4fd",
    "fase102_motore_autonomo": "5f821fcc906f",
    "fase104_gateway_asia": "f0f1fed87367",
-   "fase131_payout_dashboard": "446f75efb8dd",
+   "fase131_payout_dashboard": "014c7417da42",
    "fase133_split_quote_uguali": "900818f6ee45",
    "fase149_deposito_cauzionale": "55747546c350",
    "fase15_idempotency": "bfcd5e8ca68b",
    "fase160_escrow_garanzia": "3cb88efb4de4",
-   "fase162_pagamenti_pendenti": "061ad6dd1d16",
+   "fase162_pagamenti_pendenti": "e80edb3bd41e",
    "fase167_credito_single_use": "141634ca383c",
    "fase177_financial_controller": "4be038bdf248",
    "fase17_money": "4f56d5c69a04",
@@ -1551,7 +1573,7 @@
    "fase191_blocco_globale": "0e25d2e0ab6f",
    "fase199_invarianti": "ebe94f451a83",
    "fase202_invarianti_archivi": "cf71694f9a0e",
-   "fase204_eventi_stripe": "377dd0a941aa",
+   "fase204_eventi_stripe": "fa19d2d2f73c",
    "fase35_pagamenti": "abd2cab5c989",
    "fase65_split_payment": "382d073ed205",
    "fase85_pagamenti_stripe": "e37a44a7a959",
@@ -1559,7 +1581,7 @@
    "fase99_multicurrency": "3bb03f7179ab"
   },
   "motivo": "",
-  "quando": "2026-12-29T15:50:47"
+  "quando": "2026-12-30T16:02:59"
  },
  "ded6dcdcf4c7": {
   "blocco": 1,

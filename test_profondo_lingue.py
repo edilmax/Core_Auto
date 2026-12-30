@@ -543,7 +543,7 @@ class TestPagineServerRendered(unittest.TestCase):
                 self.assertRegex(sorgente, r"\b%s\s*:\s*\{" % lg,
                                  "deploy/%s.html non ha il blocco '%s'" % (nome, lg))
             # il ripiego finale della funzione lingua() e' l'inglese, non l'italiano
-            self.assertRegex(sorgente, r"return\s+T\[n\]\s*\?\s*n\s*:\s*'en'",
+            self.assertRegex(sorgente, r"return\s+nostra\(\(navigator\.language[^;\n]*\)\s*\|\|\s*'en'\s*;",
                              "deploy/%s.html non ripiega sull'inglese" % nome)
 
 

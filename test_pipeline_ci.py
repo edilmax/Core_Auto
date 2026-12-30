@@ -20250,6 +20250,195 @@ class TestLEsameMypyNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             esame.scheda.registra = vera
 
 
+class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 per `collaudi/esame_javascript.py`, l'attrezzo della casella «il JavaScript
+    delle pagine lo legge a ogni richiesta di unione almeno un analizzatore di sicurezza» (voce 313).
+    I modi di barare: spegnere il passo della CI, non vedere una parte del JavaScript (gli attributi,
+    le pagine scritte dai moduli Python), prendere per pulito un file che semgrep non ha letto, tenere
+    una spiegazione dopo che la riga e' cambiata, togliere JavaScript da CodeQL. Queste prove NON
+    chiedono semgrep: girano in ogni job; l'autoprova vera la fa l'esame stesso, nel job `qualita`."""
+
+    PASSO = "run: python collaudi/esame_javascript.py\n"
+    NOME = "      - name: Sicurezza del JavaScript delle pagine (BLOCCA)\n"
+
+    def _esame(self):
+        return self._carica("esame_javascript.py", "_esame_javascript_sotto_guardia")
+
+    def _ci(self):
+        with io.open(CI_YML, encoding="utf-8") as f:
+            return f.read()
+
+    def test_IL_PASSO_IN_CI_BLOCCA_E_OGNI_MODO_DI_SPEGNERLO_SI_VEDE(self):
+        esame, ci = self._esame(), self._ci()
+        ok, dettaglio = esame.passo_ci_bloccante(ci, esame.PASSO_CI)
+        self.assertTrue(ok, dettaglio)
+        self.assertIn(self.PASSO, ci)
+        self.assertIn(self.NOME, ci)
+        spenti = {
+            "|| true": ci.replace(self.PASSO, self.PASSO.strip() + " || true\n"),
+            "; true": ci.replace(self.PASSO, self.PASSO.strip() + "; true\n"),
+            "--autoprova": ci.replace(self.PASSO, self.PASSO.strip() + " --autoprova\n"),
+            "passo tolto": ci.replace(self.PASSO, "run: echo niente\n"),
+            "continue-on-error": ci.replace(self.NOME, self.NOME + "        continue-on-error: true\n"),
+            "if sul passo": ci.replace(self.NOME, self.NOME + "        if: false\n"),
+            "if sul job": ci.replace("  qualita:\n", "  qualita:\n    if: false\n", 1),
+            "fuori dal gate": ci.replace("      - caselle\n      - qualita\n", "      - caselle\n"),
+        }
+        for come, testo in spenti.items():
+            self.assertNotEqual(testo, ci, "l'iniezione %r non ha cambiato niente" % come)
+            self.assertFalse(esame.passo_ci_bloccante(testo, esame.PASSO_CI)[0],
+                             "col passo spento (%s) l'esame lo dichiara ancora bloccante" % come)
+
+    def test_OGNI_JOB_CHE_RIFA_L_ESAME_HA_SEMGREP_ALLA_STESSA_VERSIONE(self):
+        """La lezione di mypy (PR #341): `caselle` rifa' con `--riesegui` gli esami scritti nella
+        PR, e senza l'attrezzo si ferma con uscita 2."""
+        import re
+        jobs = yaml.safe_load(self._ci())["jobs"]
+        versioni = {}
+        for job in ("qualita", "caselle"):
+            versioni[job] = [m for s in jobs[job]["steps"]
+                             for m in re.findall(r"\bsemgrep==([0-9][0-9.]*)", str(s.get("run", "")))]
+        self.assertEqual(len(versioni["qualita"]), 1, versioni)
+        self.assertEqual(versioni["caselle"], versioni["qualita"])
+
+    def test_TUTTO_IL_JAVASCRIPT_DEL_PRODOTTO_VIENE_LETTO(self):
+        """Il conto si rifa' qui in un altro modo: le pagine a tag, i moduli a gettoni del
+        linguaggio. Un pezzo in meno e' un pezzo che nessuno legge."""
+        import re
+        import tokenize
+        contati = {}
+        for origine, _testo, quanti in self._esame().raccogli(QUI):
+            contati[origine] = contati.get(origine, 0) + quanti
+        attesi = {}
+        for cartella, _sotto, nomi in os.walk(os.path.join(QUI, "deploy")):
+            for nome in nomi:
+                origine = os.path.relpath(os.path.join(cartella, nome), QUI).replace(os.sep, "/")
+                if nome.endswith(".js"):
+                    attesi[origine] = 1
+                elif nome.endswith(".html"):
+                    with io.open(os.path.join(cartella, nome), encoding="utf-8") as f:
+                        pagina = f.read()
+                    dentro = re.findall(r"(?is)<script\b([^>]*)>.*?</script>", pagina)
+                    fuori = re.sub(r"(?is)<script\b.*?</script>", "", pagina)
+                    quanti = (sum(1 for o in dentro if "src=" not in o and "ld+json" not in o)
+                              + len(re.findall(r"(?i)\son[a-z]+=[\"']", fuori)))
+                    if quanti:
+                        attesi[origine] = quanti
+        for nome in os.listdir(QUI):
+            if (nome.startswith("fase") and nome.endswith(".py")) or nome == "main_casavip.py":
+                quanti, prima = 0, tokenize.INDENT
+                with open(os.path.join(QUI, nome), "rb") as f:
+                    for g in tokenize.tokenize(f.readline):
+                        if (g.type == tokenize.STRING
+                                and prima not in (tokenize.INDENT, tokenize.NEWLINE, tokenize.ENCODING)):
+                            quanti += len(re.findall(r"(?i)<script\b(?![^>]*ld\+json)", g.string))
+                        if g.type not in (tokenize.NL, tokenize.COMMENT):
+                            prima = g.type
+                if quanti:
+                    attesi[nome] = quanti
+        self.assertGreater(len(attesi), 10, "il secondo conto non ha trovato le pagine")
+        self.assertIn("fase83_server.py", attesi)
+        self.assertEqual(contati, attesi)
+
+    def test_LE_RIGHE_RESTANO_QUELLE_DELLA_PAGINA(self):
+        pagina = ("<!-- <script>commento()</script> -->\n<script src=\"/app.js\"></script>\n"
+                  "<script type=\"application/ld+json\">{}</script>\n<b title=\"a > b\"\n"
+                  "   onclick=\"uno(&quot;x&quot;) // coda\">a</b><script>\ndue();\n// ultima</script>\n"
+                  "<a href=\" javascript:tre()\">a</a>\n<script>quattro();\n")
+        testo, quanti = self._esame().javascript_di_pagina(pagina.replace("\n", "\r\n"))
+        self.assertEqual(quanti, 4)
+        righe = testo.split("\n")
+        for pezzo, riga in (('uno("x")', 5), ("due()", 6), ("tre()", 8), ("quattro()", 9)):
+            self.assertIn(pezzo, righe[riga - 1], testo)
+        self.assertNotIn("commento", testo)
+
+    def test_LE_PAGINE_SCRITTE_DAI_MODULI_SI_TROVANO_COMUNQUE_SIANO_COMPOSTE(self):
+        sorgente = (
+            '"""<script>spiegazione()</script>"""\nimport x\nCODA = "<script>uno(%s)</script>"\n'
+            'def f(a):\n    """<b onclick="spiegazione()">"""\n'
+            '    s = f"<script>due({a})</script>"\n'
+            '    s += "<p>" + a + "<script>tre(" + str(a) + ")</script>"\n'
+            '    s += ("<script>quattro(__A__)</script>".replace("__A__", a))\n'
+            '    return CODA % a + "<b onclick=\'cinque()\'>" + s\n')
+        esame = self._esame()
+        testo = "\n".join(esame.javascript_di_pagina(p)[0]
+                          for _r, p in esame.pagine_del_modulo(sorgente))
+        for pezzo in ("uno(0)", "due(0)", "tre(0)", "quattro(__A__)", "cinque()"):
+            self.assertIn(pezzo, testo)
+        self.assertNotIn("spiegazione", testo)
+
+    def test_OGNI_SPIEGAZIONE_VALE_PER_QUELLA_RIGA_E_DICE_PERCHE(self):
+        esame = self._esame()
+        voce = ("deploy/a.html", 7, "regola", "abc", "messaggio")
+        chiave = ("deploy/a.html", "regola", "abc")
+        self.assertEqual(esame.da_leggere([voce], {}), ([voce], []))
+        self.assertEqual(esame.da_leggere([voce], {chiave: " "}), ([voce], []))
+        self.assertEqual(esame.da_leggere([voce], {chiave: "motivo"}), ([], []))
+        self.assertEqual(esame.da_leggere([], {chiave: "motivo"}), ([], [chiave]))
+        for chiave, motivo in esame.SPIEGATI.items():
+            self.assertTrue(os.path.isfile(os.path.join(QUI, chiave[0])), chiave)
+            self.assertGreater(len(motivo), 40, "spiegazione vuota per %s" % (chiave,))
+
+    def _con(self, esame, rilievi, autoprova=(True, True, True)):
+        """(uscita, scritture) dell'esame con semgrep finto: `rilievi` e' una lista o un errore."""
+        scritture = []
+        vera = esame.scheda.registra
+        esame.scheda.registra = lambda *a, **k: scritture.append(k)
+
+        def finti(_pezzi):
+            if isinstance(rilievi, Exception):
+                raise rilievi
+            return rilievi
+        esame.rilievi = finti
+        esame.autoprova = lambda: autoprova
+        try:
+            return esame.main(["--scrivi"]), scritture
+        finally:
+            esame.scheda.registra = vera
+
+    def test_UN_RILIEVO_DA_LEGGERE_RENDE_FALSA_LA_CASELLA(self):
+        esame = self._esame()
+        esame.SPIEGATI = {}
+        uscita, scritture = self._con(esame, [])
+        self.assertEqual((uscita, [k["esito"] for k in scritture]), (0, [True]))
+        uscita, scritture = self._con(esame, [("deploy/a.html", 7, "regola", "abc", "messaggio")])
+        self.assertEqual((uscita, [k["esito"] for k in scritture]), (1, [False]))
+
+    def test_CHI_NON_HA_GUARDATO_NON_SCRIVE(self):
+        esame = self._esame()
+        for errore in (esame.AttrezzoAssente("semgrep"), esame.NonHaGuardatoTutto("un file")):
+            self.assertEqual(self._con(esame, errore), (2, []))
+        for autoprova in ((False, True, True), (True, False, True), (True, True, False)):
+            self.assertEqual(self._con(esame, [], autoprova), (2, []))
+
+    def test_CODEQL_LEGGE_ANCHE_IL_JAVASCRIPT(self):
+        """CodeQL segue un dato da un file all'altro, semgrep no: si tengono tutti e due."""
+        with io.open(os.path.join(QUI, ".github", "workflows", "codeql.yml"), encoding="utf-8") as f:
+            job = yaml.safe_load(f.read())["jobs"]["analisi"]
+        self.assertEqual(sorted(job["strategy"]["matrix"]["language"]),
+                         ["javascript-typescript", "python"])
+        self.assertIs(job["strategy"]["fail-fast"], False)
+        for pezzo in [job] + job["steps"]:
+            self.assertNotIn("if", pezzo)
+            self.assertNotIn("continue-on-error", pezzo)
+        usi = [str(s.get("uses", s.get("run", ""))) for s in job["steps"]]
+        init = [i for i, u in enumerate(usi) if "codeql-action/init@" in u]
+        estrae = [i for i, u in enumerate(usi)
+                  if u.strip() == "python3 collaudi/esame_javascript.py --estrai-moduli js_dei_moduli"]
+        analizza = [i for i, u in enumerate(usi) if "codeql-action/analyze@" in u]
+        self.assertEqual((len(init), len(estrae), len(analizza)), (1, 1, 1), usi)
+        self.assertLess(estrae[0], init[0], "il JavaScript dei moduli va scritto PRIMA che CodeQL legga")
+        opzioni = job["steps"][init[0]]["with"]
+        self.assertEqual(opzioni["languages"], "${{ matrix.language }}")
+        self.assertEqual(opzioni["queries"], "security-extended")
+        self.assertEqual(job["steps"][analizza[0]]["with"]["category"],
+                         "/language:${{ matrix.language }}")
+        with io.open(os.path.join(QUI, ".github", "codeql", "codeql-config.yml"), encoding="utf-8") as f:
+            esclusi = yaml.safe_load(f.read())["paths-ignore"]
+        self.assertEqual([e for e in esclusi if "deploy" in e or "js" in e or e.startswith("*")
+                          and "test_" not in e], [])
+
+
 class TestLEsameTlaNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 per `collaudi/esame_tla.py`, l'attrezzo della casella «il modello TLA+
     degli stati del denaro gira in CI col model checker TLC a ogni unione» del blocco dei

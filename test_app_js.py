@@ -645,5 +645,136 @@ const fetchTempo = async (u, o) => { mandati.push(JSON.parse(o.body)); const [s,
                 self.assertTrue(stato.startswith('❌'), stato)
 
 
+class TestQuelloCheArrivaDaFuoriNonEntraNellaPagina(unittest.TestCase):
+    """Voce 313. La lingua arriva dall'indirizzo, dalla memoria del browser o da un menu; il nome
+    dell'altro portale da un menu. Le funzioni VERE delle pagine si eseguono (node) con valori
+    che nessun menu ha: nella pagina deve finire solo qualcosa di nostro."""
+
+    # le prime tre le ha OGNI oggetto JavaScript di suo: `T[u]` le trova anche se non sono lingue
+    CATTIVE = ('constructor', 'toString', '__proto__', '"><img src=x onerror=alert(1)>', '')
+    # pagina -> (funzione che sceglie, dizionario da cui sceglie)
+    CHI_SCEGLIE = {'grazie.html': ('lingua', 'T'), 'annullato.html': ('lingua', 'T'),
+                   'privacy.html': ('scegliLingua', 'CORNICE'),
+                   'termini.html': ('scegliLingua', 'CORNICE')}
+
+    def _node(self, copione):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        with tempfile.TemporaryDirectory() as cartella:
+            percorso = os.path.join(cartella, 'prova.js')
+            with io.open(percorso, 'w', encoding='utf-8') as f:
+                f.write(copione)
+            esito = subprocess.run([node, percorso], capture_output=True, text=True,  # nosec B603  # noqa: S603
+                                   encoding='utf-8', timeout=60)
+        self.assertEqual(0, esito.returncode, esito.stderr[-600:])
+        return json.loads(esito.stdout)
+
+    @staticmethod
+    def _funzione(html, nome):
+        """Il testo di una funzione della pagina: dalla sua riga alla prima graffa a inizio riga."""
+        inizio = html.index(nome)
+        return html[inizio:html.index('\n}', inizio) + 2]
+
+    def _scelte(self, pagina, cattive):
+        """Che lingua sceglie la pagina: (dall'indirizzo, dalla memoria, dal browser) per ogni valore."""
+        nome, diz = self.CHI_SCEGLIE[pagina]
+        html = _leggi(pagina)
+        inizio = html.index('const %s = {' % diz)
+        return self._node("""
+%s
+%s
+let indirizzo = '', memoria = null, browser = 'en';
+const location = {get search(){ return '?lang=' + encodeURIComponent(indirizzo); }};
+const localStorage = {getItem: () => memoria};
+Object.defineProperty(globalThis, 'navigator',
+                      {configurable: true, value: {get language(){ return browser; }}});
+const prova = (u, m, b) => { indirizzo = u; memoria = m; browser = b; return %s(); };
+console.log(JSON.stringify([Object.keys(%s), %s.map(c => [prova(c, null, 'de-DE'),
+                                                         prova('', c, 'de-DE'), prova('', null, c)])]));
+""" % (html[inizio:html.index('\n};', inizio) + 3], self._funzione(html, 'function %s()' % nome),
+       nome, diz, json.dumps(cattive)))
+
+    def test_una_lingua_che_non_e_nostra_non_viene_scelta(self):
+        for pagina in self.CHI_SCEGLIE:
+            lingue, scelte = self._scelte(pagina, self.CATTIVE)
+            self.assertEqual(8, len(lingue), pagina)
+            for cattiva, trovate in zip(self.CATTIVE, scelte):
+                with self.subTest(pagina=pagina, valore=cattiva):
+                    self.assertEqual(['de', 'de', 'en'], trovate)
+
+    def test_ogni_lingua_nostra_viene_scelta_da_dovunque_arrivi(self):
+        for pagina in self.CHI_SCEGLIE:
+            lingue, _ = self._scelte(pagina, [])
+            for lingua, trovate in zip(lingue, self._scelte(pagina, lingue)[1]):
+                with self.subTest(pagina=pagina, lingua=lingua):
+                    self.assertEqual([lingua] * 3, trovate)
+
+    def _home(self, chiesta):
+        """`caricaI18N` della home: (LANG, lingua del documento, link ai contatti, memoria, chiamata)."""
+        html = _leggi('index.html')
+        supp = re.search(r'^const SUPP = .*$', html, re.M).group(0)
+        return self._node("""
+%s
+let LANG = 'fr', I18N = null; const chiamate = [], salvate = [], piede = {href: ''};
+const document = {documentElement: {lang: ''}, getElementById: () => piede};
+const localStorage = {setItem: (k, v) => salvate.push(v)};
+const api = async u => { chiamate.push(u); return {}; }, applicaTraduzioni = () => {};
+%s
+caricaI18N(%s).then(() => console.log(JSON.stringify(
+  [LANG, document.documentElement.lang, piede.href, salvate, chiamate])));
+""" % (supp, self._funzione(html, 'async function caricaI18N('), json.dumps(chiesta)))
+
+    def test_la_home_scrive_solo_una_lingua_nostra(self):
+        for chiesta, attesa in [(c, 'fr') for c in self.CATTIVE] + [('ja', 'ja'), ('it', 'it')]:
+            with self.subTest(chiesta):
+                self.assertEqual([attesa, attesa, '/contatti?lang=' + attesa, [attesa],
+                                  ['/api/i18n?lang=' + attesa]], self._home(chiesta))
+
+    def _confronto(self, ota):
+        """Il pulsante del confronto prezzi nel pannello dell'host: che cosa scrive nella pagina."""
+        html = _leggi('host.html')
+        inizio = html.index("document.getElementById('btnTrasp').onclick")
+        return self._node("""
+const window = globalThis;
+%s
+const escH = window.BV.esc, authHeaders = () => ({}), T = k => k, fraseErrore = String;
+const cose = {tr_prezzo: {value: '100'}, tr_ota: {value: %s}, msgTrasp: {}, btnTrasp: {}};
+const getJson = async () => ({scenario_nostro: {host_netto_cents: 9000},
+  scenario_ota: {host_netto_cents: 8000}, guadagno_extra_host_cents: 1000});
+{ const document = {getElementById: id => cose[id]};
+%s
+}
+cose.btnTrasp.onclick().then(() => console.log(JSON.stringify(cose.msgTrasp.innerHTML)));
+""" % (_leggi('app.js'), json.dumps(ota), html[inizio:html.index('\n};', inizio) + 3]))
+
+    def test_il_nome_dell_altro_portale_si_scrive_come_testo(self):
+        self.assertIn(' booking ', self._confronto('booking'))
+        scritto = self._confronto('<img src=x onerror=alert(1)>')
+        self.assertNotIn('<img', scritto)
+        self.assertIn('&lt;img', scritto)
+        self.assertIn('80.00', scritto)
+
+    def _nessuno_vicino(self, raggio):
+        """La frase della ricerca qui vicino che non trova case: che cosa scrive nella pagina."""
+        html = _leggi('index.html')
+        inizio = html.rindex('ris.innerHTML = `', 0, html.index("t('nessun_raggio_pre')"))
+        return self._node("""
+const window = globalThis;
+%s
+const esc = window.BV.esc, t = k => k, ris = {};
+{ const document = {getElementById: () => ({value: %s})};
+%s
+}
+console.log(JSON.stringify(ris.innerHTML));
+""" % (_leggi('app.js'), json.dumps(raggio), html[inizio:html.index('</div>`;', inizio) + 8]))
+
+    def test_i_chilometri_della_ricerca_si_scrivono_come_testo(self):
+        self.assertIn(' 25 km', self._nessuno_vicino('25'))
+        scritto = self._nessuno_vicino('<img src=x onerror=alert(1)>')
+        self.assertNotIn('<img', scritto)
+        self.assertIn('&lt;img', scritto)
+
+
 if __name__ == '__main__':
     unittest.main()

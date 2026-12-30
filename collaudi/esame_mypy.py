@@ -97,8 +97,9 @@ def testo_casella():
     return trovate[0]
 
 
-def passo_ci_bloccante(testo_ci):
-    """(ok, dettaglio): il job JOB_CI esegue PASSO_CI ESATTAMENTE, e niente ne spegne l'esito.
+def passo_ci_bloccante(testo_ci, passo_ci=PASSO_CI):
+    """(ok, dettaglio): il job JOB_CI esegue `passo_ci` ESATTAMENTE, e niente ne spegne l'esito.
+    (La usa anche `esame_javascript.py`, col suo comando.)
 
     ⛔ Si legge il YAML com'e' (PyYAML, `safe_load`), non per sottostringhe. Il primo controllo
     del 22/11 cercava il testo del comando e `|| true`: il cacciatore di errori silenziosi ha
@@ -124,13 +125,13 @@ def passo_ci_bloccante(testo_ci):
         if chiave in job:
             return False, "il job %r ha %r: %r" % (JOB_CI, chiave, job[chiave])
     passi = [s for s in (job.get("steps") or [])
-             if isinstance(s, dict) and PASSO_CI in str(s.get("run", ""))]
+             if isinstance(s, dict) and passo_ci in str(s.get("run", ""))]
     if len(passi) != 1:
-        return False, "il job %r esegue %r %d volte, non una" % (JOB_CI, PASSO_CI, len(passi))
+        return False, "il job %r esegue %r %d volte, non una" % (JOB_CI, passo_ci, len(passi))
     passo = passi[0]
     comando = str(passo.get("run", "")).strip()
-    if comando != PASSO_CI:
-        return False, "il comando del passo dev'essere esattamente %r, e' %r" % (PASSO_CI, comando)
+    if comando != passo_ci:
+        return False, "il comando del passo dev'essere esattamente %r, e' %r" % (passo_ci, comando)
     for chiave in ("if", "continue-on-error", "shell", "working-directory"):
         if chiave in passo:
             return False, "il passo ha %r: %r" % (chiave, passo[chiave])
@@ -140,7 +141,7 @@ def passo_ci_bloccante(testo_ci):
         needs = [needs]
     if not isinstance(needs, list) or JOB_CI not in needs:
         return False, "il job %r non e' fra quelli che il gate aspetta" % JOB_CI
-    return True, "%s esegue %r, bloccante, aspettato dal gate" % (JOB_CI, PASSO_CI)
+    return True, "%s esegue %r, bloccante, aspettato dal gate" % (JOB_CI, passo_ci)
 
 
 def esegui_mypy(file):

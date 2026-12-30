@@ -26,10 +26,11 @@ name: CodeQL
 #  per altro insegnerebbe solo ad aggirarlo. Il suo esito si legge, non blocca.
 #
 #  ⛔ COSA QUESTO CONTROLLO NON ESAMINA (D18 punto 3):
-#   · **JavaScript** (`app.js`, ~pagine pubbliche) resta FUORI per ora: aggiungerlo
-#     e' una riga (`languages: python, javascript-typescript`), ma apre un elenco
-#     di rilievi da triare uno per uno, e un elenco che nessuno legge e' un
-#     allarme spento. Si accende come compartimento a se' (D13).
+#   · il JavaScript c'e' dal 30/12/2026 (voce 313): le pagine di `deploy/` e quello scritto
+#     dentro i moduli Python, tirato fuori in `js_dei_moduli/` coi numeri di riga del modulo.
+#     In quello ogni valore calcolato e' uno 0: si legge il codice fisso, non che cosa ci
+#     mette dentro il server. Il controllo sul JavaScript che BLOCCA l'unione e' un altro:
+#     `collaudi/esame_javascript.py`, nel job `qualita` di `ci.yml`.
 #   · usa `security-extended`, NON `security-and-quality`: la seconda aggiunge
 #     query di STILE e manutenibilita' che su ~48.000 righe producono rumore.
 #     Qui si cerca la SICUREZZA, e un falso allarme costa quanto un allarme
@@ -66,18 +67,25 @@ concurrency:
 
 jobs:
   analisi:
-    name: CodeQL (python)
+    name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ python, javascript-typescript ]
 
     steps:
       - name: Prendi il codice
         uses: actions/checkout@v7
 
+      - name: Tira fuori il JavaScript scritto nei moduli Python
+        run: python3 collaudi/esame_javascript.py --estrai-moduli js_dei_moduli
+
       - name: Prepara CodeQL
         uses: github/codeql-action/init@v4
         with:
-          languages: python
+          languages: ${{ matrix.language }}
           queries: security-extended
           # ⛔ COSA SI ANALIZZA sta scritto in un file leggibile del repository, non
           # in un interruttore nascosto: `.github/codeql/codeql-config.yml` toglie
@@ -89,10 +97,10 @@ jobs:
           # finisca dentro un file di produzione, e che questa riga sparisca.
           config-file: ./.github/codeql/codeql-config.yml
 
-      # ⛔ NIENTE `autobuild`: Python non si compila. Quel passo qui non farebbe
+      # ⛔ NIENTE `autobuild`: Python e JavaScript non si compilano. Quel passo qui non farebbe
       # nulla, e un passo che non fa nulla e' un passo che un giorno qualcuno
       # legge come "il progetto viene costruito", che e' falso.
       - name: Analizza
         uses: github/codeql-action/analyze@v4
         with:
-          category: "/language:python"
+          category: "/language:${{ matrix.language }}"
