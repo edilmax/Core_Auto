@@ -17861,6 +17861,102 @@ class TestLEsameDeiRegaliNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
 
 
+class TestLEsameDeiBonificiDellHostNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
+    """⛔ D18 PUNTO 4 PER `collaudi/esame_bonifici_host.py` (Blocco 7, voce 307: l'host legge ogni
+    bonifico col suo dettaglio, e gli stessi numeri li dice Stripe). L'esame si ESEGUE, sano e con
+    ogni guasto dentro: ogni guasto deve far nominare il SUO anello, e nessun anello puo' restare
+    senza un guasto."""
+
+    ELENCO = ("di ogni bonifico l'host legge la casa, le date, la cifra e il codice che l'ospite ha "
+              "sul voucher")
+    ALTRO_HOST = "un altro host non lo vede, nemmeno col suo numero"
+    ATTESA = ("finche' il bonifico non parte l'host legge che cosa si aspetta: il conto Stripe, che lo "
+              "finisca, che Stripe lo controlli")
+    LO_FERMIAMO_NOI = ("se i suoi conti non tornano il bonifico non parte, e l'host legge che lo stiamo "
+                       "controllando noi finche' una persona ha guardato")
+    PARTITO = ("partito: numero, cifra e ora sono quelli del libro di Stripe, di ogni bonifico i suoi")
+    ARRIVO = ("in viaggio, pagato oggi, arrivato: il punto e il giorno sono quelli di Stripe, e "
+              "«arrivato» si dice solo quando la banca non puo' piu' rifiutarlo")
+    RIFIUTO = ("se la banca lo rifiuta l'host lo legge e noi pure, a ogni giro; se forse e' gia' "
+               "ripartito non lo si manda a cambiare IBAN")
+    SILENZIO = ("se Stripe non risponde l'host legge «non lo so», senza numeri nostri al posto dei "
+                "suoi")
+    DIVERSA = ("se Stripe dice un'altra cifra l'host le vede tutte e due, e noi lo leggiamo una volta "
+               "sola")
+    STORNATO = ("un bonifico stornato, o partito verso un conto che l'host ha poi cambiato, si dice "
+                "com'e'")
+    FRASI = "a ogni tappa la pagina dice, in tutte le lingue, a che punto e' quel bonifico"
+    CIFRE = ("aperto un bonifico, la pagina scrive la cifra nostra, quella di Stripe, il suo numero e "
+             "i giorni di partenza e d'arrivo")
+    PAGINA_ROTTA = ("con un archivio che non si legge la pagina mostra un guasto, non «nessun "
+                    "incasso»")
+    ANELLI_ROTTI = {
+        "numeri-nostri": (SILENZIO,),
+        "ora-nostra": (PARTITO, CIFRE),
+        "quello-di-un-altro": (ALTRO_HOST,),
+        "scambiato": (PARTITO, ARRIVO, STORNATO, FRASI, CIFRE),
+        "silenzio-arrivato": (SILENZIO, STORNATO, FRASI),
+        "prima-dei-dieci-giorni": (ARRIVO, FRASI),
+        "totale-zoppo": (ELENCO, "le cifre dell'elenco, sommate, sono quelle del riquadro dei suoi "
+                                 "soldi"),
+        "ricerca-cieca": ("col codice che ha in mano l'ospite, l'host trova quel bonifico e solo "
+                          "quello",),
+        "codice-inventato": (ELENCO,),
+        "errore-come-vuoto": ("un registro che non si legge e' un guasto, non «nessun bonifico»",
+                              PAGINA_ROTTA),
+        "conto-muto": (ATTESA, FRASI),
+        "fermo-muto": (LO_FERMIAMO_NOI, FRASI),
+        "rifatto-muto": (RIFIUTO, FRASI),
+        "diverso-muto": (DIVERSA, CIFRE),
+        "giro-cieco": (ARRIVO, RIFIUTO),
+        "pagina-senza-stripe": (CIFRE,),
+        "pagina-arrivato": (FRASI,),
+        "pagina-errore-vuoto": (PAGINA_ROTTA,),
+    }
+
+    def _esame(self):
+        return self._carica("esame_bonifici_host.py", "_esame_bonifici_host_sotto_guardia")
+
+    def test_SANO_E_VERDE_E_OGNI_GUASTO_NOMINA_IL_SUO_ANELLO(self):
+        e = self._esame()
+        self.assertEqual(set(e.GUASTI), set(self.ANELLI_ROTTI),
+                         "un guasto senza la sua prova non dimostra niente")
+        uscite = self._esame_sano_e_guasto("esame_bonifici_host.py", self.ANELLI_ROTTI)
+        testo, codice = uscite.pop("")
+        self.assertEqual(codice, 0, testo[-3000:])
+        self.assertRegex(testo, r"VERDE — anelli (\d+) su \1\b")
+        self.assertEqual(set(re.findall(r"(?m)^  OK {5}(.+?)\s*$", testo)),
+                         {nome for nomi in self.ANELLI_ROTTI.values() for nome in nomi},
+                         "un anello che nessun guasto fa diventare rosso non dimostra niente")
+        for guasto, (testo, codice) in uscite.items():
+            with self.subTest(guasto=guasto):
+                self.assertEqual(codice, 1, testo[-3000:])
+                self.assertNotIn("PREMESSA MANCANTE", testo)
+                verdetto = testo.rsplit("VERDETTO:", 1)[-1]
+                for nome in self.ANELLI_ROTTI[guasto]:
+                    self.assertIn(nome, verdetto)
+
+    def test_SENZA_PREMESSA_NON_SI_SCRIVE_E_UN_GUASTO_NEMMENO(self):
+        from unittest import mock
+        e = self._esame()
+        muto = io.StringIO()
+        with mock.patch.object(e, "misura", side_effect=e.PremessaMancante("nessuno paga")), \
+                mock.patch.object(e.scheda, "registra") as registra, \
+                contextlib.redirect_stdout(muto):
+            self.assertEqual(e.principale(["--scrivi"]), 1)
+            self.assertEqual(e.principale(["--scrivi", "--guasto", "ora-nostra"]), 1)
+        registra.assert_not_called()
+        self.assertIn("PREMESSA MANCANTE: nessuno paga", muto.getvalue())
+
+    def test_LA_CASELLA_E_UNA_SOLA_E_I_LIMITI_SONO_DICHIARATI(self):
+        e = self._esame()
+        self.assertIn(e.MARCA, " ".join(e.condizione().split()))
+        for nome, frasi in (("nessuna", ["altro"]), ("due", ["a " + e.MARCA, "b " + e.MARCA])):
+            with self.assertRaises(LookupError, msg="doveva fermarsi: %s" % nome):
+                e.condizione([{"ordine": e.BLOCCO, "finito_quando": frasi}])
+        self.assertGreaterEqual(len(e.NON_GUARDA), 3, "D18 punto 3")
+
+
 class TestLEsameDelPannelloSoldiNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
     """⛔ D18 PUNTO 4 PER `collaudi/esame_pannello_soldi.py`, l'attrezzo della casella «il pannello
     dice sempre la verita' sui suoi soldi (nessun saldo stimato)» (Blocco 7, chat A 2026-09-07).
@@ -20545,6 +20641,8 @@ class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             "a.js", "q.innerHTML='<b class=x\\nonclick=\"CATTIVO(1)\">a</b>';"),
         "onclick scritto dal JavaScript dopo un valore": (
             "a.js", "q.innerHTML=`<b ${c}onclick=\"CATTIVO(1)\">a</b>`;"),
+        "onclick in una stringa sua, con l'apice rovescio": (
+            "a.js", "q.innerHTML='<b '+`onclick=\"CATTIVO(1)\"`+'>a</b>';"),
         "file .xht": ("a.xht", "<b onclick=\"CATTIVO(1)\">a</b>"),
         "file .shtml": ("a.shtml", "<b onclick=\"CATTIVO(1)\">a</b>"),
         "modulo: onclick attaccato a un valore": "def f(c):\n    return f'<b{c}onclick=\"CATTIVO(1)\">a</b>'\n",
@@ -20648,6 +20746,8 @@ class TestLEsameDelJavaScriptNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
             "a.js", "const s=document.createElement('script'); s.src='https://altro.example/CATTIVO(1).js';"),
         "script creato col codice dentro": (
             "a.js", "const s=document.createElement(\"SCRIPT\"); s.textContent='CATTIVO(1)';"),
+        "script creato col nome dello spazio davanti": (
+            "a.js", "const s=document.createElementNS('http://www.w3.org/1999/xhtml','script'); s.text='CATTIVO(1)';"),
         "elemento col nome calcolato": ("a.js", "const s=document.createElement(n); s.text='CATTIVO(1)';"),
         "javascript: spezzato": ("a.js", "a.href='java'+'script:CATTIVO(1)';"),
         "javascript: dopo un a capo scritto": ("a.js", "a.href='\\njavascript:CATTIVO(1)';"),
@@ -22378,8 +22478,8 @@ class TestLEsameDeiCampiDiStripeNonPuoBARARE(_GuardieSugliAttrezziDelLavoro):
         rossi, _nc = esame.giudica_codice({mod: "def f(x):\n    return x.get('status') == 'paid'\n"}, voci,
                                           nostre={mod + ":f": ("vecchia",)})
         self.assertTrue(any("vecchia" in r for r in rossi), "R5: NOSTRE con una chiave che non si legge piu'")
-        # R1-bis: la sola eccezione (chiave letta con una variabile) e' scritta e non si allarga in silenzio
-        self.assertEqual(set(esame.LETTE_CON_VARIABILE), {("fase101_stripe_connect:stato_versamento", "source")})
+        # R1-bis: le eccezioni (chiave letta con una variabile) sono finite e non tornano in silenzio
+        self.assertEqual(set(esame.LETTE_CON_VARIABILE), set())
 
     def test_IMPORT_DI_STRIPE_URL_SU_PIU_RIGHE_E_MODULI_ILLEGGIBILI(self):
         esame = self._esame()

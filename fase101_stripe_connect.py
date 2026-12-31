@@ -458,7 +458,7 @@ class ProviderConnect:
         raise ValueError("oltre %d pagine" % self.PAGINE_MASSIME)
 
     def stato_versamento(self, account_id: str, riferimento: str,
-                         ora: Optional[float] = None) -> Dict[str, str]:
+                         ora: Optional[float] = None) -> Dict[str, Any]:
         """B1 (9/12/2026, «autorizzato»): IL BONIFICO ALL'HOST E' ARRIVATO IN BANCA? Solo GET.
         Il bonifico (transfer) arriva sul conto Stripe dell'host come pagamento
         (`destination_payment`: «the ID of the payment that the destination account received for
@@ -474,8 +474,16 @@ class ProviderConnect:
           'stornato'   il bonifico e' tornato indietro, anche in parte;
           ''           NON SO (Stripe non risponde, nessun bonifico su Stripe, un versamento che
                        non si puo' aprire): chi chiama non cambia niente; con piu' bonifici per
-                       lo stesso riferimento 'bonifico' li elenca («tr_a, tr_b»). Mai solleva."""
-        vuoto = {"stato": "", "motivo": "", "bonifico": "", "payout": ""}
+                       lo stesso riferimento 'bonifico' li elenca («tr_a, tr_b»). Mai solleva.
+        Voce 307, per il pannello dell'host: 'importo_cents', 'valuta' e 'partito_ts' del bonifico,
+        'arrivo_ts' del versamento che lo contiene. `arrival_date` e' «Date that you can expect the
+        payout to arrive in the bank» (docs.stripe.com/api/payouts/object): una data PREVISTA, un
+        giorno e non un'ora. Quello che Stripe non dice resta 0 o vuoto. 'forse_ripartito': un
+        'fallito' con un altro versamento che non si puo' aprire (rifatto a mano, o appena partito),
+        dove questi soldi possono essere ripartiti. Il giro orario lo grida lo stesso."""
+        vuoto: Dict[str, Any] = {"stato": "", "motivo": "", "bonifico": "", "payout": "",
+                                 "importo_cents": 0, "valuta": "", "partito_ts": 0, "arrivo_ts": 0,
+                                 "forse_ripartito": False}
         # gli argomenti li controlla `bonifico_di` (motivo 'argomenti_non_validi', nessuna
         # chiamata): un secondo controllo uguale qui era invisibile alla mutazione (16/12)
         letto = self.bonifico_di(account_id, riferimento)
@@ -487,7 +495,8 @@ class ProviderConnect:
         b = letto.get("bonifico")
         if b is None:
             return dict(vuoto, motivo="nessun_bonifico_su_stripe")
-        esito = dict(vuoto, bonifico=b["id"])
+        esito = dict(vuoto, bonifico=b["id"], valuta=b["valuta"].upper(),
+                     importo_cents=b["importo_cents"] if _intero_pos(b["importo_cents"]) else 0)
         try:
             t = self._fetch_get(self.TRANSFERS + "/" + urllib.parse.quote(b["id"]),
                                 {"Authorization": "Bearer " + self._key})
@@ -500,46 +509,43 @@ class ProviderConnect:
             if not (isinstance(py, str) and py.startswith("py_") and _intero_pos(creato)):
                 return dict(esito, motivo="bonifico senza pagamento sul conto dell'host: "
                             + _in_breve(t))
-            letti, chiusi, falliti_ciechi = [], [], []
-            for p in self._lista(self.PAYOUTS, {"created[gte]": str(creato)}, account_id):
-                if p.get("reconciliation_status") == "completed":
-                    letti.append((p, self._lista(self.MOVIMENTI, {"payout": str(p["id"])},
-                                                 account_id)))
-                elif p.get("status") in ("failed", "canceled"):
-                    falliti_ciechi.append(p)          # fallito, movimenti non elencati
-                else:
-                    chiusi.append(str(p["id"]))      # i suoi movimenti non si leggono (ancora)
+            esito["partito_ts"] = creato
+            fallito, ritorni = None, []
+            chiusi: List[Dict[str, Any]] = []
+            falliti_ciechi: List[Dict[str, Any]] = []
+            adesso = int(time.time() if ora is None else ora)
+            # Stripe elenca dal piu' recente, e il bonifico sta in uno dei primi dopo la partenza:
+            # si legge dal piu' vecchio e ci si ferma li', se no le domande crescono coi giorni.
+            # Se quel versamento fallisce, i soldi tornano nel saldo con un movimento loro
+            # (`failure_balance_transaction`) e ripartono in uno dei versamenti dopo.
+            for p in reversed(self._lista(self.PAYOUTS, {"created[gte]": str(creato)}, account_id)):
+                tornato = p.get("status") in ("failed", "canceled")
+                if p.get("reconciliation_status") != "completed":
+                    # i suoi movimenti non si leggono (ancora)
+                    (falliti_ciechi if tornato else chiusi).append(p)
+                    continue
+                if not any(m.get("source") == py or m["id"] in ritorni for m in self._lista(
+                        self.MOVIMENTI, {"payout": str(p["id"])}, account_id)):
+                    continue
+                if tornato:
+                    fallito, r = p, p.get("failure_balance_transaction")
+                    ritorni.append(r.get("id") if isinstance(r, dict) else r)
+                    chiusi.clear()          # quelli di prima non possono averlo riportato in banca
+                    continue
+                arrivo = p["arrival_date"] if _intero_pos(p.get("arrival_date")) else 0
+                if p.get("status") == "paid" and arrivo and (
+                        adesso - arrivo >= self.GIORNI_ESITO_PAYOUT * 86400):
+                    return dict(esito, stato="arrivato", payout=str(p["id"]), arrivo_ts=arrivo,
+                                motivo="versamento in banca 'paid'")
+                return dict(esito, stato="in_viaggio", payout=str(p["id"]), arrivo_ts=arrivo,
+                            motivo="versamento %s" % p.get("status"))
         except Exception as exc:
             return dict(esito, motivo=_motivo_errore(exc))
-        adesso = int(time.time() if ora is None else ora)
-        # Si cerca il py; se e' solo in versamenti falliti, i soldi tornati nel saldo hanno un
-        # movimento loro (`failure_balance_transaction`) e si cerca quello, e cosi' via.
-        campo, cerca, falliti = "source", {py}, []
-        for _ in range(self.PAGINE_MASSIME):
-            dentro = [p for p, movimenti in letti
-                      if any(m.get(campo) in cerca for m in movimenti)]
-            for p in dentro:
-                if p.get("status") == "paid" and _intero_pos(p.get("arrival_date")) and (
-                        adesso - int(p["arrival_date"]) >= self.GIORNI_ESITO_PAYOUT * 86400):
-                    return dict(esito, stato="arrivato", payout=str(p["id"]),
-                                motivo="versamento in banca 'paid'")
-            for p in dentro:
-                if p.get("status") not in ("failed", "canceled"):
-                    return dict(esito, stato="in_viaggio", payout=str(p["id"]),
-                                motivo="versamento %s" % p.get("status"))
-            if not dentro:
-                break
-            falliti = dentro
-            ritorni = {(r.get("id") if isinstance(r, dict) else r)
-                       for r in (p.get("failure_balance_transaction") for p in dentro)}
-            if not all(isinstance(r, str) and r.startswith("txn_") for r in ritorni):
-                break
-            campo, cerca = "id", {str(r) for r in ritorni}
-        if falliti:
-            p = falliti[0]
-            return dict(esito, stato="fallito", payout=str(p["id"]),
-                        motivo="versamento %s, codice %s" % (p.get("status"),
-                                                              p.get("failure_code") or "-"))
+        esito["forse_ripartito"] = bool(chiusi and (fallito or falliti_ciechi))
+        if fallito:
+            return dict(esito, stato="fallito", payout=str(fallito["id"]),
+                        motivo="versamento %s, codice %s" % (fallito.get("status"),
+                                                              fallito.get("failure_code") or "-"))
         if falliti_ciechi:
             return dict(esito, stato="fallito", payout=str(falliti_ciechi[0]["id"]),
                         motivo="versamento %s senza elenco dei movimenti, codice %s: forse "
@@ -547,7 +553,7 @@ class ProviderConnect:
                                                       falliti_ciechi[0].get("failure_code") or "-"))
         if chiusi:
             return dict(esito, motivo="versamenti senza elenco dei movimenti: "
-                        + ", ".join(chiusi))
+                        + ", ".join(str(p["id"]) for p in chiusi))
         return dict(esito, stato="in_viaggio", motivo="nel saldo dell'host, in nessun versamento")
 
     def _fetch_reale(self, url: str, body: bytes,

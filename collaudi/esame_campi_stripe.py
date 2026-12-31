@@ -23,7 +23,7 @@ produzione legge: (oggetto, percorso del campo, modulo:funzione, valori confront
   2. i valori con cui il codice confronta il campo (es. «paid», «lost») sono fra quelli che Stripe
      dichiara per quel campo;
   3. LA FUNZIONE LO LEGGE DAVVERO: ogni pezzo del percorso e' letto in quella funzione con
-     ["pezzo"] o .get("pezzo") (una sola eccezione scritta, `LETTE_CON_VARIABILE`), e ogni valore
+     ["pezzo"] o .get("pezzo") (eccezioni scritte: `LETTE_CON_VARIABILE`, vuota), e ogni valore
      confrontato compare come testo (se il codice cambia, la voce diventa rossa invece di mentire).
      Le funzioni si chiamano col nome della classe quando il nome da solo non basta
      («StripeProvider.verifica_webhook»): un nome doppio e' rosso;
@@ -84,9 +84,9 @@ EVENTO_STRIPE = re.compile(r"^(checkout\.session|charge|payout|transfer|payment_
                            r"identity\.verification_session|refund|invoice|customer|setup_intent|"
                            r"payment_method|balance|capability|person|external_account|topup|"
                            r"application_fee|mandate|review|radar\.early_fraud_warning)\.[a-z_.]+$")
-# L'unica eccezione al controllo 3 «letto davvero»: un campo letto con una chiave in una variabile
-# (`m.get(campo)` con `campo = "source"`), per cui basta che il nome compaia come testo.
-LETTE_CON_VARIABILE = (("fase101_stripe_connect:stato_versamento", "source"),)
+# Le eccezioni al controllo 3 «letto davvero»: ("modulo:funzione", campo) per un campo letto con una
+# chiave in una variabile (`m.get(campo)`), per cui basta che il nome compaia come testo. Oggi nessuna.
+LETTE_CON_VARIABILE = ()
 
 # (oggetto della descrizione di Stripe | "GET /v1/...", percorso, "modulo:funzione", valori)
 # Nel percorso: «*» = una chiave qualsiasi di una mappa (metadata), «[]» = un elemento di lista.
@@ -256,7 +256,8 @@ NOSTRE = {
                                                    "stornato", "valuta"),
     "fase101_stripe_connect:crea_link": ("commissione_cents", "host_account", "prezzo_guest_cents",
                                          "riferimento", "valuta"),
-    "fase101_stripe_connect:stato_versamento": ("bonifici", "bonifico", "motivo", "ok", "stornato"),
+    "fase101_stripe_connect:stato_versamento": ("bonifici", "bonifico", "importo_cents", "motivo", "ok",
+                                                "stornato", "valuta"),
     "fase101_stripe_connect:trasferisci": ("currency", "sconosciuto"),       # `params`: lo scriviamo noi
     "fase181_audit_console:_semaforo_coerenza": ("corpo_json", "riferimento", "stato"),
     "fase181_audit_console:_semaforo_stripe": ("corpo_json", "motivo", "ok", "payment_status",

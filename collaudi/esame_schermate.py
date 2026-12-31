@@ -66,7 +66,8 @@ NON_GUARDA = (
     "quindi un riquadro di quelli che coprisse una zona qui non si vede",
     "una sola lingua (italiano), uno schermo (1280x900, desktop), un browser (Chromium)",
     "un pulsante cambiato si prova nel preventivo dell'ospite e nella scheda dell'admin: gli "
-    "incassi dell'host non hanno pulsanti",
+    "incassi dell'host non hanno pulsanti; «Vedi ogni bonifico» nella foto e' chiuso, quello che "
+    "c'e' dentro lo guarda `esame_bonifici_host.py`",
     "il banco e' quello del PIN (gateway finto, webhook firmato): niente Stripe di prova. Le cifre "
     "sono quelle del banco (commissione fissa al 10%, tariffa tecnica accesa con la sua quota "
     "fissa), non quelle di un host vero nei primi 90 giorni",
@@ -76,8 +77,9 @@ NON_GUARDA = (
     "le pagine, non per i calcoli (quelli li guardano le altre caselle)",
     "nel banco non c'e' la TASSA DI SOGGIORNO: un totale che la perde o la conta due volte qui non "
     "si vede (visto il 18/12/2026 ricontrollando la casella con un guasto vero)",
-    "le pagine dell'host e dell'admin non scrivono le cifre con `BV.money` di `deploy/app.js`: un "
-    "guasto in quella funzione cambia solo le zone dell'ospite (visto il 18/12/2026)",
+    "la scheda dell'admin non scrive le cifre con `BV.money` di `deploy/app.js`: un guasto in "
+    "quella funzione cambia le zone dell'ospite e dell'host, non la sua (visto il 18/12/2026, "
+    "l'host dal 31/12/2026)",
 )
 
 

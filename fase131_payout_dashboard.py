@@ -357,6 +357,40 @@ class PayoutDashboard:
         finally:
             con.close()
 
+    def pagina_host(self, host_id: str, *, cerca: str = "", rif: Optional[str] = None,
+                    limit: int = 10, offset: int = 0) -> Dict[str, Any]:
+        """Voce 307: i bonifici di UN host, una pagina alla volta, dal piu' recente (a parita' di
+        secondo decide il riferimento: una riga non puo' stare in due pagine). `cerca` e' l'inizio
+        del codice prenotazione come lo legge l'host («BVIP-A5D6-60DF», minuscolo, a meta'), o del
+        numero della nota per una penale restituita («stornoND-ND-…», l'host legge «ND-…»); `rif`
+        e' il riferimento intero di UN bonifico. -> {'totale': quanti in tutte le pagine, 'righe'}.
+        Read-only. Un registro che non si legge SOLLEVA: vuoto vorrebbe dire «nessun bonifico»."""
+        codice = "".join(c for c in cerca if c.isalnum()).upper()
+        if cerca.strip() and not codice:
+            return {"totale": 0, "righe": []}        # solo segni: non e' un codice, non e' «tutti»
+        # «B», «BV»... «BVIP-»: sta ancora scrivendo quello che hanno tutti i codici
+        codice = "" if "BVIP".startswith(codice) else codice.removeprefix("BVIP")
+        dove = [host_id, rif, rif, len(codice), codice]
+        con = self._apri()
+        try:
+            totale = con.execute(
+                "SELECT COUNT(*) FROM payout WHERE host_id=? AND (? IS NULL OR prenotazione_id=?) "
+                "AND SUBSTR(REPLACE(REPLACE(UPPER(prenotazione_id),'STORNOND-',''),'-',''),1,?)=?",
+                dove).fetchone()[0]
+            righe = con.execute(
+                "SELECT prenotazione_id, minori, valuta, stato, ts, a_mano FROM payout "
+                "WHERE host_id=? AND (? IS NULL OR prenotazione_id=?) "
+                "AND SUBSTR(REPLACE(REPLACE(UPPER(prenotazione_id),'STORNOND-',''),'-',''),1,?)=? "
+                "ORDER BY ts DESC, prenotazione_id DESC LIMIT ? OFFSET ?", dove + [limit, offset])
+            return {"totale": int(totale), "righe": [
+                {"prenotazione_id": r[0], "minori": int(r[1]), "valuta": r[2], "stato": r[3],
+                 "ts": int(r[4]), "a_mano": bool(r[5])} for r in righe]}
+        except Exception:
+            logger.warning("pagina dei bonifici dell'host fallita (sollevata)", exc_info=True)
+            raise
+        finally:
+            con.close()
+
     def tutti(self, *, stato: Optional[str] = None, limit: int = 2000
               ) -> List[Dict[str, Any]]:
         """TUTTE le righe payout (non di un singolo host). Read-only. Serve al Guardiano

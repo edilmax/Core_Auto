@@ -64,6 +64,11 @@ class TestIsolamentoMultiHost(unittest.TestCase):
                           {"alloggio_id": slug, "giorno": giorno, "unita_totali": 1,
                            "prezzo_netto_cents": 10000}, H)
             self.assertEqual(s, 200, "setup date host %d fallito: %d" % (n, s))
+        # e un bonifico suo (il nome della casa sta nel riferimento: se trapela, si vede)
+        self.assertTrue(self.sys.payout.registra_maturato("rif-" + slug, hid, 10000 + n, "EUR"))
+        s, out = self.g("GET", "/api/host/bonifico", None, H, {"rif": "rif-" + slug})
+        self.assertEqual((s, out["bonifico"]["importo_cents"]), (200, 10000 + n),
+                         "premessa: il SUO bonifico l'host %d lo legge" % n)
         return {"n": n, "hid": hid, "token": token, "H": H, "slug": slug, "email": email}
 
     def _attacca(self, ladro, vittima):
@@ -83,6 +88,9 @@ class TestIsolamentoMultiHost(unittest.TestCase):
             if s == 200 and isinstance(out, dict) and (
                     "Villa di %d" % vittima["n"] in json.dumps(out, ensure_ascii=False)):
                 v.append("%s: ladro legge annuncio di vittima (200 coi dati)" % path)
+        s, _ = self.g("GET", "/api/host/bonifico", None, Hl, {"rif": "rif-" + vs, "host_id": vh})
+        if s != 404:
+            v.append("bonifico: ladro chiede il bonifico di vittima (status %d)" % s)
 
         # 1b) calendario altrui
         s, out = self.g("GET", "/api/host/calendario", None, Hl,
@@ -93,7 +101,7 @@ class TestIsolamentoMultiHost(unittest.TestCase):
 
         # 2) trucco host_id ALTRUI in query (col proprio token): il token deve vincere
         for path in ("/api/host/alloggi", "/api/host/prenotazioni", "/api/host/payout",
-                     "/api/host/metriche_avanzate"):
+                     "/api/host/bonifici", "/api/host/metriche_avanzate"):
             s, out = self.g("GET", path, None, Hl, {"host_id": vh})
             blob = json.dumps(out, ensure_ascii=False) if isinstance(out, (dict, list)) else ""
             if vs in blob or ("Villa di %d" % vittima["n"]) in blob:

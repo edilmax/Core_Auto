@@ -105,7 +105,8 @@ NON_GUARDA = (
     "ancora pensato no. Serve contro gli sbagli di chi scrive le pagine, e chi scrive le pagine siamo noi",
     "cinque strade che oggi il prodotto non usa: un `.js` mandato da un modulo Python, un'immagine svg scritta in "
     "base64, uno script a entita' dentro un `.svg`, «javascript:» preso da una tabella o da una funzione, un evento "
-    "che i browser aggiungeranno e che non sta nell'elenco dei nomi",
+    "che non sta nell'elenco dei nomi (e' quello di Chromium: Firefox e Safari ne hanno gia' di loro, come "
+    "`ongesturestart`, e i browser ne aggiungeranno)",
     "la pagina di un altro sito aperta dentro la nostra (`object`, `iframe`) e lo script altrui solo precaricato: "
     "quel codice non gira nella nostra pagina. Oggi non ce n'e'",
     "una spiegazione e' legata al file, alla regola e al testo della sua riga, non al posto ne' a cio' che la riga "

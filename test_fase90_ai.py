@@ -69,8 +69,10 @@ class TestGeneratoreAI(unittest.TestCase):
                 base = r["prompt"].split("Testo base: ", 1)[1]
                 return {"ok": True, "risultato": "Ciao dall'AI di BookinVIP 🚀 " + base}
         m = crea_motore_marketing(pool_testo=_Riscrive())
-        posts = m._gen.campagna_completa(["it"])
-        self.assertTrue(posts and all("Ciao dall'AI di BookinVIP" in p.testo for p in posts))
+        riscritti = {p.tema: "Ciao dall'AI di BookinVIP" in p.testo
+                     for p in m._gen.campagna_completa(["it"])}
+        # l'invito resta com'e': riscritto potrebbe perdere le sue condizioni (voce 459 b)
+        self.assertEqual(riscritti, {"host": True, "guest": True, "referral": False})
 
 
 if __name__ == "__main__":

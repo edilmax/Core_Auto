@@ -676,5 +676,109 @@ class TestV1_UnaLetturaGuastaOTroncataNonSembraNessunBonifico(unittest.TestCase)
         errore.assert_not_called()
 
 
+class TestLaPaginaDeiBonificiDellHost(unittest.TestCase):
+    """Voce 307 (23/12, il fondatore): «I tuoi incassi» dava solo i totali per valuta, e l'host non
+    vedeva quale bonifico, di quale prenotazione. `pagina_host` da' le righe una pagina alla volta,
+    dalla piu' recente, col conto di quante sono; la ricerca va per codice della prenotazione."""
+
+    def _pieno(self):
+        ora = [1000]
+        p = crea_payout_dashboard(":memory:", orologio=lambda: ora[0])
+        p.inizializza_schema()
+        for i, rif in enumerate(("aaaa1111ff", "aaaa2222ff", "bbbb3333ff")):
+            ora[0] = 1000 + i * 10
+            self.assertTrue(p.registra_maturato(rif, "h1", 100 * (i + 1), "EUR"))
+        ora[0] = 5000
+        self.assertTrue(p.registra_maturato("cccc4444ff", "h2", 999, "EUR"))
+        return p
+
+    def _rif(self, pagina):
+        return [r["prenotazione_id"] for r in pagina["righe"]]
+
+    def test_le_righe_dalla_piu_recente_col_totale_e_solo_le_sue(self):
+        pag = self._pieno().pagina_host("h1")
+        self.assertEqual(self._rif(pag), ["bbbb3333ff", "aaaa2222ff", "aaaa1111ff"])
+        self.assertEqual(pag["totale"], 3)
+        self.assertEqual(pag["righe"][0],
+                         {"prenotazione_id": "bbbb3333ff", "minori": 300, "valuta": "EUR",
+                          "stato": "maturato", "ts": 1020, "a_mano": False})
+
+    def test_una_pagina_alla_volta_e_nessuna_riga_persa_o_doppia(self):
+        p = self._pieno()
+        prima, seconda = p.pagina_host("h1", limit=2), p.pagina_host("h1", limit=2, offset=2)
+        self.assertEqual(self._rif(prima) + self._rif(seconda),
+                         ["bbbb3333ff", "aaaa2222ff", "aaaa1111ff"])
+        self.assertEqual((prima["totale"], seconda["totale"]), (3, 3),
+                         "il totale e' di tutte le pagine, non di quella aperta")
+
+    def test_nello_stesso_secondo_l_ordine_non_balla(self):
+        """Tre bonifici nati nello stesso secondo: senza un secondo ordine la stessa riga puo'
+        uscire in due pagine e un'altra in nessuna."""
+        p = crea_payout_dashboard(":memory:", orologio=lambda: 7)
+        p.inizializza_schema()
+        for rif in ("r2", "r3", "r1"):
+            p.registra_maturato(rif, "h1", 1, "EUR")
+        self.assertEqual([self._rif(p.pagina_host("h1", limit=1, offset=i))[0]
+                          for i in range(3)], ["r3", "r2", "r1"])
+
+    def test_la_ricerca_prende_il_codice_come_lo_legge_l_host(self):
+        p = self._pieno()
+        for scritto, attesi in (("BVIP-AAAA-1111", ["aaaa1111ff"]), ("aaaa1111", ["aaaa1111ff"]),
+                                (" bvip aaaa ", ["aaaa2222ff", "aaaa1111ff"]),
+                                ("AAAA2222FF", ["aaaa2222ff"]), ("zzzz", []),
+                                ("bbb", ["bbbb3333ff"]), ("BVIPB", ["bbbb3333ff"]),
+                                # chi comincia a scrivere il codice non ha ancora detto quale
+                                *((inizio, ["bbbb3333ff", "aaaa2222ff", "aaaa1111ff"])
+                                  for inizio in ("", " ", "b", "BV", "bvi", "bvip", "BVIP-"))):
+            with self.subTest(scritto):
+                pag = p.pagina_host("h1", cerca=scritto)
+                self.assertEqual(self._rif(pag), attesi)
+                self.assertEqual(pag["totale"], len(attesi))
+
+    def test_la_penale_restituita_si_cerca_col_numero_che_l_host_legge(self):
+        """Porta 3 del 31/12: la riga mostrava «ND-2027-000001» e quel numero, scritto nella
+        ricerca, rispondeva «Nessun bonifico con questo codice»."""
+        p = self._pieno()
+        self.assertTrue(p.registra_maturato("stornoND-ND-2027-000001", "h1", 60, "EUR"))
+        for scritto in ("ND-2027-000001", "nd 2027", "N"):
+            with self.subTest(scritto):
+                self.assertEqual(self._rif(p.pagina_host("h1", cerca=scritto)),
+                                 ["stornoND-ND-2027-000001"])
+        self.assertEqual(p.pagina_host("h1", cerca="ND-2027-000002"), {"totale": 0, "righe": []})
+        self.assertEqual(p.pagina_host("h2", cerca="ND-2027"), {"totale": 0, "righe": []})
+
+    def test_i_segni_speciali_della_ricerca_non_prendono_tutto(self):
+        """«%» e «_» in SQL vogliono dire «qualsiasi cosa»: qui sono segni che un codice non ha, e
+        una ricerca fatta solo di quelli non trova niente, invece di trovare tutto."""
+        p = self._pieno()
+        for scritto in ("%", "_", "-", "a%1", "%%%%", "' OR 1=1 --", "vip", "bvipbvip"):
+            with self.subTest(scritto):
+                self.assertEqual(p.pagina_host("h1", cerca=scritto), {"totale": 0, "righe": []})
+
+    def test_il_bonifico_di_un_altro_host_non_si_trova_nemmeno_col_codice_intero(self):
+        self.assertEqual(self._pieno().pagina_host("h1", cerca="cccc4444ff"),
+                         {"totale": 0, "righe": []})
+
+    def test_preso_in_carico_a_mano_si_vede(self):
+        p = self._pieno()
+        self.assertTrue(p.aggiorna_stato("aaaa1111ff", "in_transito", a_mano=True))
+        riga = p.pagina_host("h1", cerca="aaaa1111")["righe"][0]
+        self.assertEqual((riga["stato"], riga["a_mano"], riga["ts"]), ("in_transito", True, 5000))
+
+    def test_un_archivio_che_non_si_legge_solleva_e_non_dice_nessun_bonifico(self):
+        class _Rotta:
+            def execute(self, *a):
+                raise sqlite3.OperationalError("database disk image is malformed")
+
+            def close(self):
+                pass
+        p = self._pieno()
+        p._apri = lambda: _Rotta()
+        with self.assertLogs("core_auto.payout_dashboard", "WARNING") as reg:
+            with self.assertRaises(sqlite3.OperationalError):
+                p.pagina_host("h1")
+        self.assertIs(reg.records[-1].exc_info[0], sqlite3.OperationalError)   # col suo perche'
+
+
 if __name__ == "__main__":
     unittest.main()

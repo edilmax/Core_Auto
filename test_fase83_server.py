@@ -12518,6 +12518,475 @@ class TestB1_IlGiroOrarioSegueIlBonificoFinoInBanca(_BancoDeiBonifici):
         self.assertTrue(len(exc) == 1 and isinstance(exc[0], ast.Constant) and exc[0].value is True)
 
 
+class TestVoce307_LHostLeggeOgniSuoBonifico(_BancoDeiBonifici):
+    """Voce 307 (il fondatore, 23/12): «I tuoi incassi» dava solo i totali. L'host apre l'elenco dei
+    suoi bonifici (quale prenotazione, quanto, a che punto e') e, toccandone uno, i numeri che dice
+    STRIPE: importo, partenza, arrivo previsto. Tre cose non devono succedere mai: vedere il
+    bonifico di un altro, leggere un numero nostro spacciato per quello di Stripe, leggere «nessun
+    bonifico» quando l'archivio non si legge."""
+
+    HK = {"X-Host-Key": "hk"}
+
+    def _elenco(self, **q):
+        return self.g("GET", "/api/host/bonifici", None, self.HK, dict({"host_id": self.hid}, **q))
+
+    def _uno(self, rif, headers=None, **q):
+        return self.g("GET", "/api/host/bonifico", None, headers or self.HK,
+                      dict({"host_id": self.hid, "rif": rif}, **q))
+
+    def _partito(self, a_mano=False, conto="acct_TEST"):
+        if conto:
+            self.sis.registro_host.imposta_stripe_account(self.hid, conto)
+        rif = self._prenota_paga()
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "in_transito", a_mano=a_mano),
+                        "premessa: il bonifico doveva essere pronto a partire")
+        return rif, int(self.sis.payout.info(rif)["minori"])
+
+    def _dice_stripe(self, rif, **esito):
+        self.r._dettagli_stripe.clear()     # la risposta di prima e' scaduta: passato il minuto
+        self.sis.connect = _ConnectCheLeggeIVersamenti({rif: esito})
+        return self.sis.connect
+
+    def test_l_elenco_dice_quale_prenotazione_quanto_e_a_che_punto(self):
+        from fase59_concierge import codice_prenotazione
+        rif = self._prenota_paga()
+        dentro = self.sis.payout.info(rif)
+        s, c = self._elenco()
+        self.assertEqual(s, 200, c)
+        ts = c["bonifici"][0].pop("ts")
+        self.assertLess(abs(time.time() - ts), 120, "l'ora dell'ultimo passaggio non e' questa")
+        self.assertEqual(c, {"totale": 1, "page": 1, "pagine": 1, "limit": 10, "bonifici": [
+            {"riferimento": rif, "codice": codice_prenotazione(rif), "alloggio": "C",
+             "check_in": "2027-08-10", "check_out": "2027-08-12",
+             "importo_cents": dentro["minori"], "valuta": "EUR", "stato": "maturato",
+             "a_mano": False, "penale_resa": False, "aspetta": "conto"}]})
+
+    def test_a_pagine_dalla_piu_recente_e_con_la_ricerca(self):
+        for i in range(12):
+            self.sis.payout.registra_maturato("%04daaaabbbb" % i, self.hid, 100 + i, "EUR")
+        s, c = self._elenco(limit="5", page="3")
+        self.assertEqual((s, c["totale"], c["page"], c["pagine"], c["limit"]), (200, 12, 3, 3, 5))
+        self.assertEqual([b["riferimento"] for b in c["bonifici"]],
+                         ["0001aaaabbbb", "0000aaaabbbb"])
+        # senza la prenotazione in archivio (vecchie, tolte) la riga resta: i soldi ci sono
+        self.assertEqual([c["bonifici"][0][k] for k in ("alloggio", "check_in", "check_out")],
+                         ["", "", ""])
+        s, c = self._elenco(cerca="BVIP-0007")
+        self.assertEqual([b["importo_cents"] for b in c["bonifici"]], [107])
+        self.assertEqual((c["totale"], c["pagine"]), (1, 1))
+
+    def test_nessun_bonifico_e_una_pagina_vuota(self):
+        self.assertEqual(self._elenco(), (200, {"bonifici": [], "totale": 0, "page": 1,
+                                                "pagine": 1, "limit": 10}))
+
+    def test_i_parametri_storti_danno_la_prima_pagina(self):
+        self.sis.payout.registra_maturato("aaaa1111", self.hid, 5, "EUR")
+        for page, limit, atteso in (("x", "y", (1, 10)), ("0", "0", (1, 1)), ("-3", "999", (1, 50)),
+                                    ("", None, (1, 10))):
+            with self.subTest((page, limit)):
+                s, c = self._elenco(page=page, limit=limit, cerca=None)
+                self.assertEqual((s, (c["page"], c["limit"]), c["totale"]), (200, atteso, 1))
+
+    def test_partito_i_numeri_li_dice_stripe(self):
+        rif, minori = self._partito()
+        connect = self._dice_stripe(rif, stato="in_viaggio", importo_cents=minori, valuta="EUR",
+                                    partito_ts=1000, arrivo_ts=2000)
+        s, c = self._uno(rif)
+        self.assertEqual(s, 200, c)
+        self.assertEqual(connect.chiamate, [("acct_TEST", rif)])
+        self.assertEqual((c["bonifico"]["riferimento"], c["bonifico"]["stato"],
+                          c["bonifico"]["importo_cents"]), (rif, "in_transito", minori))
+        self.assertEqual(c["stripe"], {"stato": "in_viaggio", "nel_saldo": False,
+                                       "numero": "tr_1", "importo_cents": minori, "valuta": "EUR",
+                                       "partito_ts": 1000, "arrivo_ts": 2000})
+        self.assertIs(c["combacia"], True)
+
+    def test_ancora_nel_saldo_stripe_e_un_altra_cosa_da_partito(self):
+        """Gli 0,11 EUR del 9/11: sul conto Stripe dell'host, in nessun versamento. L'host deve
+        capire perche' in banca non c'e' niente."""
+        rif, minori = self._partito()
+        self._dice_stripe(rif, stato="in_viaggio", payout="", importo_cents=minori, valuta="EUR",
+                          partito_ts=1000, arrivo_ts=0)
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["stripe"]["nel_saldo"], c["stripe"]["arrivo_ts"]), (200, True, 0))
+        for stato in ("fallito", "stornato"):
+            self._dice_stripe(rif, stato=stato, payout="", importo_cents=minori, valuta="EUR",
+                              partito_ts=1000, arrivo_ts=0)
+            c = self._uno(rif)[1]
+            self.assertEqual((c["stripe"]["stato"], c["stripe"]["nel_saldo"]), (stato, False))
+
+    def test_se_i_numeri_non_sono_gli_stessi_lo_dice_a_lui_e_a_noi(self):
+        rif, minori = self._partito()
+        for importo, valuta in ((minori - 1, "EUR"), (minori, "USD")):
+            with self.subTest((importo, valuta)):
+                self._dice_stripe(rif, stato="in_viaggio", importo_cents=importo, valuta=valuta,
+                                  partito_ts=1000, arrivo_ts=2000)
+                with mock.patch.object(fase83_server.logger, "error") as err:
+                    s, c = self._uno(rif)
+                    self.r._dettagli_stripe.clear()
+                    self.assertEqual(self._uno(rif), (s, c))     # riaperto dopo il minuto: a noi
+                self.assertEqual((s, c["combacia"]), (200, False))      # basta averlo letto una volta
+                self.assertEqual((c["bonifico"]["importo_cents"], c["stripe"]["importo_cents"],
+                                  c["stripe"]["valuta"]), (minori, importo, valuta),
+                                 "i due numeri si vedono tutti e due, nessuno copre l'altro")
+                righe = [a.args[0] % a.args[1:] for a in err.call_args_list]
+                self.assertEqual(len(righe), 1, righe)
+                for parola in ("bonifico_diverso_su_stripe", "%d EUR" % minori,
+                               "%d %s" % (importo, valuta), "tr_1"):
+                    self.assertIn(parola, righe[0])
+
+    def test_stripe_che_non_risponde_e_non_lo_so_senza_numeri(self):
+        rif, minori = self._partito()
+        muto = {"stato": "", "nel_saldo": False, "numero": "", "importo_cents": 0, "valuta": "",
+                "partito_ts": 0, "arrivo_ts": 0}
+        for nome, esito in (("vuoto", {"stato": "", "bonifico": "", "payout": ""}),
+                            ("esplode", TimeoutError("rete"))):
+            with self.subTest(nome):
+                self.sis.connect = _ConnectCheLeggeIVersamenti({rif: esito})
+                with mock.patch.object(fase83_server.logger, "error") as err:
+                    s, c = self._uno(rif)
+                self.assertEqual(s, 200, c)
+                self.assertEqual((c["stripe"], c["combacia"]), (muto, None))
+                self.assertEqual(c["bonifico"]["importo_cents"], minori)
+                err.assert_not_called()      # Stripe muto non e' «i conti non tornano»
+
+    def test_partito_verso_un_conto_di_prima_non_e_riprova_piu_tardi(self):
+        """L'host ha staccato o cambiato il conto Stripe: su quello di adesso il bonifico non c'e',
+        e non ci sara' nemmeno domani. Stripe che non risponde resta «non lo so»."""
+        rif, _ = self._partito(conto="")
+        connect = self._dice_stripe(rif, stato="arrivato")
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["stripe"]["stato"], c["combacia"]), (200, "altro_conto", None))
+        self.assertEqual(connect.chiamate, [], "senza conto non c'e' niente da chiedere")
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_NUOVO")
+        self._dice_stripe(rif, stato="", motivo="nessun_bonifico_su_stripe", bonifico="", payout="")
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["stripe"]["stato"], c["stripe"]["numero"], c["combacia"]),
+                         (200, "altro_conto", "", None))
+
+    def test_senza_stripe_e_non_lo_so(self):
+        rif, _ = self._partito()
+        self.sis.connect = None
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["stripe"]["stato"], c["combacia"]), (200, "", None))
+
+    def test_non_ancora_partito_o_pagato_a_mano_stripe_non_si_chiede(self):
+        rif = self._prenota_paga()
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_TEST")
+        connect = self._dice_stripe(rif, stato="arrivato")
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["bonifico"]["stato"], c["stripe"], c["combacia"]),
+                         (200, "maturato", None, None))
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "in_transito", a_mano=True))
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["bonifico"]["a_mano"], c["stripe"], c["combacia"]),
+                         (200, True, None, None))
+        self.assertEqual(connect.chiamate, [])
+
+    def _aspetta(self):
+        s, c = self._elenco()
+        self.assertEqual(s, 200, c)
+        return {b["riferimento"]: b["aspetta"] for b in c["bonifici"]}
+
+    def test_un_bonifico_fermo_dice_perche_aspetta(self):
+        """«Parte da solo» a chi non ha il conto, la partita IVA o i dati fiscali era falso: l'host
+        aspettava dei soldi che senza di lui non partono. L'ordine e' quello in cui il bonifico si
+        ferma davvero, e il dettaglio dice la stessa cosa dell'elenco."""
+        rif, reg = self._prenota_paga(), self.sis.registro_host
+        mancano = mock.patch.object(self.r, "_dac7_payout_bloccato", return_value=(True, ["cf"]))
+        privati = mock.patch.object(self.sis, "config", dataclasses.replace(
+            self.sis.config, privati_solo_struttura=True))
+        with mancano:
+            self.assertTrue(reg.imposta_verifica(self.hid, "revocato", note="prova"))
+            with privati:
+                self.assertEqual(self._aspetta(), {rif: "partita_iva"})
+            self.assertEqual(self._aspetta(), {rif: "conto"})
+            reg.imposta_stripe_account(self.hid, "acct_TEST")
+            self.assertEqual(self._aspetta(), {rif: "verifica"})
+            self.assertTrue(reg.imposta_verifica(self.hid, "verificato"))
+            self.assertEqual(self._aspetta(), {rif: "dati_fiscali"})
+            self.assertEqual(self._uno(rif)[1]["bonifico"]["aspetta"], "dati_fiscali")
+        self.assertEqual(self._aspetta(), {rif: ""}, "non manca niente: parte da solo")
+
+    def test_un_bonifico_fermato_dal_freno_non_dice_che_parte_da_solo(self):
+        """Voce 457 e 307 insieme: coi conti che non tornano il bonifico lo fermiamo noi, e l'host
+        leggeva «parte da solo» (o che mancava qualcosa a lui). Un fermo di un'altra prenotazione
+        non lo riguarda; uno di tutti si', e cosi' un giro che non e' riuscito a scrivere i fermi."""
+        rif, pd = self._prenota_paga(), self.sis.payout
+        pd.segna_fermi([("un-altra", "I1", "conto storto")], False)
+        self.assertEqual(self._aspetta(), {rif: "conto"}, "premessa: gli manca solo il conto")
+        for chi in (rif, "*"):
+            with self.subTest(chi):
+                pd.segna_fermi([(chi, "I1", "conto storto")], False)
+                self.assertEqual(self._aspetta(), {rif: "controllo"})
+                self.assertEqual(self._uno(rif)[1]["bonifico"]["aspetta"], "controllo")
+                for f in pd.fermi_aperti():
+                    if f["chi"] == chi:
+                        self.assertTrue(pd.fermo_guardato(f["id"]))
+                self.assertEqual(self._aspetta(), {rif: "conto"}, "guardato: manca solo il conto")
+        with mock.patch.object(self.r, "_freno_rotto", True):
+            self.assertEqual(self._aspetta(), {rif: "controllo"})
+        with mock.patch.object(pd, "fermo_di", side_effect=RuntimeError("archivio rotto")):
+            self.assertEqual(self._elenco()[0], 503)     # non si sa: mai «parte da solo»
+
+    def test_un_conto_stripe_non_finito_non_parte_da_solo(self):
+        """Porta 3 del 31/12: col conto aperto e mai completato l'host leggeva «parte da solo», e
+        Stripe rifiuta il bonifico finche' non lo finisce. Lo dice il dettaglio, con lo stato che
+        il pannello scrive gia' accanto a «Collega Stripe»; l'elenco a Stripe non chiede."""
+        rif = self._prenota_paga()
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_TEST")
+        for conto, atteso, domande in (
+                ({"pronto": False, "dettagli_inviati": False}, "conto", 1),
+                ({"pronto": False, "dettagli_inviati": True}, "stripe_controlla", 1),
+                ({"pronto": True, "dettagli_inviati": True}, "", 1),
+                ({"pronto": False}, "non_lo_so", 2)):      # muto non si ricorda: si richiede
+            with self.subTest(conto):
+                self.r.__dict__.pop("_stato_stripe_ricordato", None)
+                self.sis.connect = mock.Mock(spec=["stato_account"])
+                self.sis.connect.stato_account.return_value = conto
+                self.assertEqual(self._aspetta(), {rif: ""})
+                self.sis.connect.stato_account.assert_not_called()
+                self.assertEqual([self._uno(rif)[1]["bonifico"]["aspetta"] for _ in "12"],
+                                 [atteso] * 2)
+                self.assertEqual(self.sis.connect.stato_account.call_args_list,
+                                 [mock.call("acct_TEST")] * domande)
+        # quello che manca da noi si dice senza chiedere a Stripe, e se niente aspetta non si chiede
+        with mock.patch.object(self.r, "_dac7_payout_bloccato", return_value=(True, ["cf"])):
+            self.assertEqual(self._uno(rif)[1]["bonifico"]["aspetta"], "dati_fiscali")
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "trattenuto"))
+        self.assertEqual(self._uno(rif)[1]["bonifico"]["aspetta"], "")
+        self.assertEqual(self.sis.connect.stato_account.call_count, 2)
+
+    def test_un_versamento_fallito_forse_gia_rifatto_non_e_controlla_l_iban(self):
+        rif, minori = self._partito()
+        for forse, atteso in ((True, "forse_ripartito"), (False, "fallito")):
+            with self.subTest(forse):
+                self._dice_stripe(rif, stato="fallito", payout="po_F", forse_ripartito=forse,
+                                  importo_cents=minori, valuta="EUR", partito_ts=1000, arrivo_ts=0)
+                s, c = self._uno(rif)
+                self.assertEqual((s, c["stripe"]["stato"], c["combacia"]), (200, atteso, True))
+
+    def test_con_la_partita_iva_confermata_non_aspetta_quella(self):
+        rif, reg = self._prenota_paga(), self.sis.registro_host
+        reg.imposta_stripe_account(self.hid, "acct_TEST")
+        self.assertTrue(reg.imposta_dati_fiscali(self.hid, {
+            "tipo_soggetto": "societa", "partita_iva": "IT01234567897"}))
+        with mock.patch.object(self.sis, "config", dataclasses.replace(
+                self.sis.config, privati_solo_struttura=True)):
+            self.assertEqual(self._aspetta(), {rif: "partita_iva"}, "scritta ma non confermata")
+            self.assertTrue(reg.registra_verifica_piva(self.hid, "IT01234567897", "valida"))
+            self.assertEqual(self._aspetta(), {rif: ""})
+
+    def test_la_penale_di_una_cancellazione_non_aspetta_la_partita_iva(self):
+        """La penale non e' un canone: `_opera_ritenuta` la lascia passare."""
+        rif = self._prenota_paga()
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_TEST")
+        with mock.patch.object(self.sis, "config", dataclasses.replace(
+                self.sis.config, privati_solo_struttura=True)):
+            self.assertEqual(self._aspetta(), {rif: "partita_iva"}, "premessa")
+            vera = self.sis.pagamenti_pendenti.info
+            with mock.patch.object(self.sis.pagamenti_pendenti, "info",
+                                   lambda r: dict(vera(r), stato="rimborsato")):
+                self.assertEqual(self._aspetta(), {rif: ""})
+
+    def test_solo_chi_e_pronto_aspetta_e_i_controlli_si_fanno_una_volta(self):
+        """I dati fiscali si controllano sul giornale intero: una volta per pagina, e solo se c'e'
+        un bonifico che aspetta."""
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_TEST")
+        pd = self.sis.payout
+        for n, stato in enumerate(("in_transito", "pagato", "trattenuto")):
+            self.assertTrue(pd.registra_maturato("%04daaaabbbb" % n, self.hid, 100, "EUR"))
+            self.assertTrue(pd.aggiorna_stato("%04daaaabbbb" % n, "in_transito")
+                            if stato == "pagato" else True)
+            self.assertTrue(pd.aggiorna_stato("%04daaaabbbb" % n, stato))
+        self.assertTrue(pd.registra_in_attesa("0003aaaabbbb", self.hid, 100, "EUR"))
+        with mock.patch.object(self.r, "_dac7_payout_bloccato", return_value=(True, ["cf"])) as fisco:
+            self.assertEqual(set(self._aspetta().values()), {""})
+            self.assertEqual(fisco.call_count, 0)
+            for n in (4, 5, 6):
+                self.assertTrue(pd.registra_maturato("%04daaaabbbb" % n, self.hid, 100, "EUR"))
+            self.assertEqual(sorted(self._aspetta().values()),
+                             [""] * 4 + ["dati_fiscali"] * 3)
+            self.assertEqual(fisco.call_count, 1)
+
+    def test_la_penale_che_torna_si_riconosce(self):
+        """La penale restituita non e' di una prenotazione: usciva «BVIP-STOR-NOND», senza casa ne'
+        date, e «parte da solo» mentre la paga una persona."""
+        pd = self.sis.payout
+        self.assertTrue(pd.registra_maturato("stornoND-ND-2027-000001", self.hid, 900, "EUR"))
+        self.assertTrue(pd.registra_maturato("aaaa1111bbbb", self.hid, 800, "EUR"))
+        s, c = self._elenco()
+        self.assertEqual([(b["codice"], b["penale_resa"], b["aspetta"])
+                          for b in sorted(c["bonifici"], key=lambda b: b["importo_cents"])],
+                         [("BVIP-AAAA-1111", False, "conto"), ("ND-2027-000001", True, "a_mano")])
+        self.assertTrue(pd.aggiorna_stato("stornoND-ND-2027-000001", "in_transito", a_mano=True))
+        self.assertEqual(self._aspetta()["stornoND-ND-2027-000001"], "", "e' gia' partita")
+
+    def test_arrivato_in_banca_si_chiede_ancora(self):
+        rif, minori = self._partito()
+        self.assertTrue(self.sis.payout.aggiorna_stato(rif, "pagato"))
+        self._dice_stripe(rif, stato="arrivato", importo_cents=minori, valuta="EUR",
+                          partito_ts=1000, arrivo_ts=2000)
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["bonifico"]["stato"], c["stripe"]["stato"], c["combacia"]),
+                         (200, "pagato", "arrivato", True))
+
+    def test_aprire_e_chiudere_la_riga_non_rifa_la_domanda_a_stripe(self):
+        """Ogni dettaglio costa a Stripe piu' domande, prese dallo stesso limite che serve ai
+        pagamenti: la risposta si tiene un minuto. Si tiene solo una risposta VERA."""
+        rif, minori = self._partito()
+        connect = self._dice_stripe(rif, stato="in_viaggio", importo_cents=minori, valuta="EUR",
+                                    partito_ts=1000, arrivo_ts=2000)
+        prima = self._uno(rif)
+        self.assertEqual(prima[1]["stripe"]["stato"], "in_viaggio", "premessa")
+        for _ in range(3):
+            self.assertEqual(self._uno(rif), prima)
+        self.assertEqual(connect.chiamate, [("acct_TEST", rif)])
+        _, ricordati = self.r._dettagli_stripe["acct_TEST"]
+        for passati, chiamate in ((59, 1), (2, 2)):      # l'orologio va avanti di tanti secondi
+            scade, esito = ricordati[rif]
+            ricordati[rif] = (scade - passati, esito)
+            ricordati["vecchio"] = (scade - 61, esito)
+            self.assertEqual(self._uno(rif), prima)
+            self.assertEqual((len(connect.chiamate), list(ricordati)), (chiamate, [rif]),
+                             "%d secondi dopo" % passati)
+        scadenza = ricordati[rif][0]                     # orologio fermo sull'istante esatto
+        with mock.patch("time.monotonic", lambda: scadenza):
+            self.assertEqual(self._uno(rif), prima)
+        self.assertEqual(len(connect.chiamate), 3, "ALLO SCADERE ESATTO SI RICHIEDE A STRIPE")
+        # conto cambiato: la risposta del conto di prima non vale
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_NUOVO")
+        self._uno(rif)
+        self.assertEqual(connect.chiamate[-1], ("acct_NUOVO", rif))
+        # Stripe muto non si ricorda: al tocco dopo si richiede
+        connect = self.sis.connect = _ConnectCheLeggeIVersamenti({rif: {"stato": ""}})
+        ricordati.clear()
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_TEST")
+        for _ in range(2):
+            self.assertEqual(self._uno(rif)[1]["stripe"]["stato"], "")
+        self.assertEqual(len(connect.chiamate), 2)
+
+    def test_tanti_tocchi_insieme_sono_una_domanda_sola(self):
+        rif, minori = self._partito()
+        connect = self._dice_stripe(rif, stato="in_viaggio", importo_cents=minori, valuta="EUR",
+                                    partito_ts=1000, arrivo_ts=2000)
+        quanti, letti = 20, []
+        via = threading.Barrier(quanti)
+        vera = connect.stato_versamento
+
+        def lenta(acct, r, ora=None):
+            time.sleep(0.2)             # il tempo di Stripe: gli altri arrivano mentre risponde
+            return vera(acct, r, ora)
+
+        def tocca():
+            via.wait(10)
+            letti.append(self._uno(rif)[1]["stripe"]["stato"])
+        with mock.patch.object(connect, "stato_versamento", lenta):
+            fili = [threading.Thread(target=tocca) for _ in range(quanti)]
+            for f in fili:
+                f.start()
+            for f in fili:
+                f.join(30)
+        self.assertEqual(letti, ["in_viaggio"] * quanti)
+        self.assertEqual(connect.chiamate, [("acct_TEST", rif)])
+
+    def test_chi_non_trova_posto_legge_non_lo_so_e_gli_altri_host_no(self):
+        """Stripe lento su UN conto: chi aspetta troppo legge «non lo so» invece di tenere occupato
+        il server, e il dettaglio di un altro conto risponde lo stesso."""
+        rif, minori = self._partito()
+        connect = self._dice_stripe(rif, stato="in_viaggio", importo_cents=minori, valuta="EUR",
+                                    partito_ts=1000, arrivo_ts=2000)
+        self._uno(rif)
+        serratura, ricordati = self.r._dettagli_stripe["acct_TEST"]
+        ricordati.clear()
+        with serratura, mock.patch.object(fase83_server, "_ATTESA_DETTAGLIO_S", 0.05):
+            s, c = self._uno(rif)
+            self.assertEqual((s, c["stripe"]["stato"], c["combacia"]), (200, "", None))
+            self.assertEqual(len(connect.chiamate), 1, "ha chiesto senza aspettare il suo turno")
+            self.sis.registro_host.imposta_stripe_account(self.hid, "acct_NUOVO")
+            self.assertEqual(self._uno(rif)[1]["stripe"]["stato"], "in_viaggio")
+        # la serratura si lascia anche quando Stripe esplode
+        self.sis.connect = _ConnectCheLeggeIVersamenti({rif: TimeoutError("rete")})
+        self.r._dettagli_stripe.clear()
+        self._uno(rif)
+        self.assertFalse(self.r._dettagli_stripe["acct_NUOVO"][0].locked())
+
+    def test_col_connect_vero_dalla_rete_di_stripe_fino_all_host(self):
+        """Niente di finto in mezzo: la rete di Stripe risponde come quella vera (le stesse forme
+        di `test_fase101`), `fase101` la legge, la rotta la da' all'host."""
+        from fase101_stripe_connect import ProviderConnect
+        from test_fase101_stripe_connect import _StripeDeiVersamenti
+        rif, minori = self._partito(conto=_StripeDeiVersamenti.ACCT)
+        adesso = int(time.time())
+        rete = _StripeDeiVersamenti(
+            {"id": "tr_vero", "object": "transfer", "amount": minori, "currency": "eur",
+             "destination": _StripeDeiVersamenti.ACCT, "metadata": {"riferimento": rif},
+             "reversed": False, "amount_reversed": 0, "destination_payment": "py_vero",
+             "created": adesso - 86400},
+            [{"id": "po_vero", "object": "payout", "amount": minori, "currency": "eur",
+              "status": "in_transit", "automatic": True, "reconciliation_status": "completed",
+              "arrival_date": adesso + 86400, "created": adesso - 3600}],
+            {"po_vero": [{"id": "txn_1", "object": "balance_transaction", "source": "py_vero"}]})
+        self.sis.connect = ProviderConnect("sk_test_x", fetch=rete, fetch_get=lambda u, h: rete(u, None, h))
+        s, c = self._uno(rif)
+        self.assertEqual(s, 200, c)
+        self.assertEqual(c["stripe"], {"stato": "in_viaggio", "nel_saldo": False,
+                                       "numero": "tr_vero", "importo_cents": minori,
+                                       "valuta": "EUR", "partito_ts": adesso - 86400,
+                                       "arrivo_ts": adesso + 86400})
+        self.assertIs(c["combacia"], True)
+        # l'host cambia conto: i bonifici di prima Stripe li elenca solo per quello di prima
+        self.sis.registro_host.imposta_stripe_account(self.hid, "acct_NUOVO")
+        s, c = self._uno(rif)
+        self.assertEqual((s, c["stripe"]["stato"], c["stripe"]["importo_cents"], c["combacia"]),
+                         (200, "altro_conto", 0, None))
+
+    def test_il_bonifico_di_un_altro_host_per_lui_non_esiste(self):
+        rif, _ = self._partito()
+        connect = self._dice_stripe(rif, stato="arrivato")
+        altro = self.sis.registro_host.registra("altro@collaudo.invalid", "password12",
+                                                accetta_termini=True)
+        tok = {"X-Host-Token": altro.token}
+        self.assertTrue(altro.token, "premessa: il secondo host ha il suo gettone")
+        # l'host_id della vittima nell'indirizzo non vale: comanda il gettone
+        self.assertEqual(self._uno(rif, headers=tok), (404, {"errore": "bonifico_non_trovato"}))
+        s, c = self.g("GET", "/api/host/bonifici", None, tok, {"host_id": self.hid})
+        self.assertEqual((s, c["totale"], c["bonifici"]), (200, 0, []))
+        self.assertEqual(connect.chiamate, [])
+
+    def test_un_riferimento_a_meta_o_inventato_non_apre_niente(self):
+        rif, _ = self._partito()
+        connect = self._dice_stripe(rif, stato="arrivato")
+        for storto in (rif[:-1], rif[:8], rif + "0", "non-esiste", "", None, "%", "x" * 5000):
+            with self.subTest(str(storto)[:20]):
+                self.assertEqual(self._uno(storto), (404, {"errore": "bonifico_non_trovato"}))
+        self.assertEqual(connect.chiamate, [])
+
+    def test_senza_chiave_o_senza_sapere_chi_e(self):
+        for via in ("/api/host/bonifici", "/api/host/bonifico"):
+            with self.subTest(via):
+                self.assertEqual(self.g("GET", via, None, {}, {"host_id": self.hid})[0], 401)
+                for chi in ({}, {"host_id": ""}):
+                    self.assertEqual(self.g("GET", via, None, self.HK, dict(chi, rif="x")),
+                                     (422, {"errore": "host_id_mancante"}))
+
+    def test_un_archivio_che_non_si_legge_e_un_guasto_non_nessun_bonifico(self):
+        rif, _ = self._partito()
+
+        def rotto(*a, **k):
+            raise RuntimeError("archivio illeggibile")
+        for pezzo, nome in ((self.sis.payout, "pagina_host"), (self.sis.pagamenti_pendenti, "info")):
+            for chiedi in (self._elenco, lambda: self._uno(rif)):
+                with self.subTest(nome), mock.patch.object(pezzo, nome, rotto), \
+                        mock.patch.object(fase83_server.logger, "error") as err:
+                    self.assertEqual(chiedi(), (503, {"errore": "service_unavailable"}))
+                    self.assertEqual(err.call_count, 1)
+                    self.assertIs(err.call_args.kwargs.get("exc_info"), True)
+        with mock.patch.object(self.sis, "payout", None):
+            self.assertEqual(self._elenco()[0], 503)
+            self.assertEqual(self._uno(rif)[0], 503)
+
+
 class TestIlGiroOrarioOperaLaRitenuta(_BancoDellaRitenuta):
     """R3 (21/10): il giro orario chiama `_trasferisci_all_host` senza `penale`, quindi a
     interruttore acceso la ritenuta si opera come al primo tentativo. Sopravviveva il default

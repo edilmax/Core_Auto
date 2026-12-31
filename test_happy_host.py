@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""HAPPY PATH — FETTA "host": le 49 rotte /api/host* del router (fase83).
+"""HAPPY PATH — FETTA "host": le rotte /api/host* del router (fase83).
 
 Mandato (livello 1): per OGNI rotta host una richiesta VALIDA e ben formata, con
 l'autenticazione giusta e i dati corretti, deve rispondere con lo stato ATTESO e una
@@ -57,6 +57,8 @@ ATTESI = {
     ("GET", "/api/host/alloggi"): 200,
     ("GET", "/api/host/alloggio"): 200,
     ("POST", "/api/host/alloggio_elimina"): 200,
+    ("GET", "/api/host/bonifici"): 200,
+    ("GET", "/api/host/bonifico"): 200,
     ("GET", "/api/host/calendario"): 200,
     ("GET", "/api/host/calendario_prezzi"): 200,
     ("GET", "/api/host/calendario_tutti"): 200,
@@ -656,6 +658,19 @@ class TestPrenotazioniHost(_BaseHost):
         self.assertEqual(out["payout"]["EUR"], {"maturato": b["netto_host_cents"]})
         self.assertEqual(out["debiti_aperti_cents"], {})
 
+    def test_bonifici_uno_per_uno_e_il_dettaglio(self):
+        rif, b = self._prenota(self.slug, off=1, notti=2)
+        self._paga(rif)
+        st, out = self.chiama("GET", "/api/host/bonifici", atteso=200)
+        self.assertEqual((out["totale"], out["page"], out["pagine"]), (1, 1, 1), out)
+        [riga] = out["bonifici"]
+        self.assertEqual((riga["riferimento"], riga["importo_cents"], riga["valuta"],
+                          riga["stato"], riga["check_in"]),
+                         (rif, b["netto_host_cents"], "EUR", "maturato", _giorno(1)))
+        st, uno = self.chiama("GET", "/api/host/bonifico", query={"rif": rif}, atteso=200)
+        # non e' ancora partito: a Stripe non c'e' niente da chiedere, e non si inventa
+        self.assertEqual(uno, {"bonifico": riga, "stripe": None, "combacia": None})
+
     def test_cancella_prenotazione_pagata_rimborso_e_penale(self):
         rif, b = self._prenota(self.slug, off=1, notti=2)
         self._paga(rif)
@@ -987,7 +1002,7 @@ class TestCoperturaRotteHost(unittest.TestCase):
                          "rotte host del router SENZA copertura happy-path")
         self.assertEqual(dichiarate - trovate, set(),
                          "rotte dichiarate qui che il router NON espone piu'")
-        self.assertEqual(len(ATTESI), 50, "la fetta host sono 50 rotte")
+        self.assertEqual(len(ATTESI), 52, "la fetta host sono 52 rotte")
 
 
 def _prove_del_modulo():
