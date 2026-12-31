@@ -182,6 +182,16 @@ class TestComposizione(unittest.TestCase):
         self.assertIn("nessuna azione richiesta", corpo0)
         self.assertNotIn("BLOCCA", og0)
 
+    def test_all_annullo_si_parla_delle_date_bloccate_solo_a_chi_ha_un_calendario_esterno(self):
+        """Voce 471: chi non ha Airbnb o Booking collegati non ha niente da riaprire."""
+        for calendari, atteso in ((1, True), (0, False), (None, False)):
+            with self.subTest(calendari):
+                oggetto, corpo = componi_avviso_host(
+                    Localizzatore(), alloggio="Casa", ci="2026-07-10", co="2026-07-12",
+                    annullata=True, calendari_esterni=calendari)
+                self.assertIn("annullata", oggetto)              # la premessa: e' l'annullo
+                self.assertEqual("puoi riaprirle" in corpo, atteso, corpo)
+
 
 class TestCanaleWhatsApp(unittest.TestCase):
     def test_gating_e_invio_con_fetch_finto(self):

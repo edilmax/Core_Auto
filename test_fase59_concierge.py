@@ -858,6 +858,34 @@ class TestCreditoFondatore(unittest.TestCase):
         r = self._quota(proto, _credito(500, FUTURO))
         self.assertEqual(r.corpo["sconto_credito_cents"], 0)
 
+    # ── il buono della lista d'attesa porta la sua citta' (voci 317 c e 471) ──
+    def _buono(self, citta, minimo=20000, dove=lambda _slug: "Roma"):
+        """Lo sconto su un soggiorno da 20000 netti, col buono di `citta` e il minimo dato."""
+        proto, _ = self._proto(citta_alloggio=dove)
+        token = FirmaQuote(SEGRETO).codifica(
+            {"tipo": "credito_fondatore", "credito_cents": 500, "exp": FUTURO, "valuta": "EUR",
+             "citta": citta})
+        with mock.patch("fase158_domanda.MINIMO_CREDITO_CENTS", minimo):
+            r = self._quota(proto, token)
+        self.assertEqual((r.status, r.corpo["prezzo_netto_cents"]), (200, 20000))   # la premessa
+        return r.corpo["sconto_credito_cents"]
+
+    def test_il_buono_vale_dal_minimo_COMPRESO_in_su(self):
+        self.assertEqual([self._buono("roma", minimo=m) for m in (19999, 20000, 20001)],
+                         [500, 500, 0])
+
+    def test_il_buono_vale_solo_nella_sua_citta(self):
+        self.assertEqual([self._buono(c) for c in ("roma", "milano")], [500, 0])
+
+    def test_se_la_citta_non_si_legge_niente_sconto_e_resta_scritto_l_errore(self):
+        def rotta(_slug):
+            raise RuntimeError("archivio giu'")
+        with self.assertLogs(LOGGER, level="WARNING") as log:
+            self.assertEqual(self._buono("roma", dove=rotta), 0)
+        rec = _traccia(log, "sconto_non_calcolato")
+        self.assertIsNotNone(rec)
+        self.assertIsInstance(rec.exc_info, tuple, "si scrive anche l'errore, non solo che c'e' stato")
+
 
 class TestConfiniPrenota(unittest.TestCase):
     """`prenota` e' l'atto che muove il denaro e blocca la stanza: qui ogni difesa va
