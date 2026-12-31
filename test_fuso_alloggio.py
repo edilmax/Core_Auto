@@ -179,6 +179,20 @@ class TestLeGuardieDeiPuntiScoperti(unittest.TestCase):
         self.assertEqual(F.istante_locale("2026-09-05", "15", "Asia/Tokyo"), atteso)
         self.assertNotEqual(F.istante_locale("2026-09-05", 3, "Asia/Tokyo"), atteso)
 
+    def test_un_istante_si_scrive_con_l_ora_della_casa_e_senza_fuso_con_quella_utc(self):
+        """Voce 471: mai con l'ora del computer che scrive."""
+        istante = int(dt.datetime(2026, 12, 29, 20, 5, tzinfo=dt.timezone.utc).timestamp())
+        for fuso, atteso in (("Asia/Tokyo", "2026-12-30 05:05 (Tokyo)"),
+                             ("Pacific/Honolulu", "2026-12-29 10:05 (Honolulu)"),
+                             ("", "2026-12-29 20:05 (UTC)"), (None, "2026-12-29 20:05 (UTC)")):
+            with self.subTest(fuso):
+                self.assertEqual(F.giorno_e_ora(istante, fuso), atteso)
+
+    def test_un_istante_che_non_e_un_numero_intero_non_si_scrive(self):
+        for storto in (None, "1767225600", 1.5, True):
+            with self.subTest(repr(storto)):
+                self.assertEqual(F.giorno_e_ora(storto, "Asia/Tokyo"), "")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
