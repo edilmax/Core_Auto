@@ -7,6 +7,7 @@ esplode NON blocca gli altri, contatto mancante saltato, gating, localizzazione.
 import json
 import shutil
 import tempfile
+import threading
 import unittest
 
 from fase61_localizzazione import Localizzatore
@@ -73,10 +74,25 @@ HK = {"X-Host-Key": "hk"}
 class CaptureEmail:
     def __init__(self):
         self.inviate = []
+        self._arrivo = threading.Condition()
 
     def invia(self, dest, oggetto, corpo_html):
-        self.inviate.append((dest, oggetto, corpo_html))
+        with self._arrivo:
+            self.inviate.append((dest, oggetto, corpo_html))
+            self._arrivo.notify_all()
         return True
+
+    def mancano(self, attese, entro=30):
+        """Voce 464: le email le manda un filo a parte (`fase83._postino`), e chi guardava appena
+        arrivata la risposta vedeva solo quelle già partite. Si aspetta il SEGNALE di ogni email, non
+        un tempo; il limite scade solo se una non parte davvero, e torna il nome di quelle che
+        mancano. `attese`: nome -> (destinatario, parola nel testo)."""
+        def ancora():
+            return [nome for nome, (dest, parola) in attese.items()
+                    if not any(e[0] == dest and parola in e[2] for e in self.inviate)]
+        with self._arrivo:
+            self._arrivo.wait_for(lambda: not ancora(), timeout=entro)
+            return ancora()
 
 
 class CanaleEsplode:
@@ -262,6 +278,10 @@ class TestE2EHostAvvisato(unittest.TestCase):
         s, b = g("POST", "/api/concierge/book",
                  {"quote_token": q["quote_token"], "email": "ospite@x.it"})
         self.assertEqual(s, 201)
+        self.assertEqual([], cap.mancano({
+            "voucher all'ospite": ("ospite@x.it", ""),
+            "avviso di prenotazione all'host": ("host@b.it", "Casa Mia"),
+            "benvenuto all'host": ("host@b.it", "Benvenuto")}), "email mai partite in 30 secondi")
         dest = [e[0] for e in cap.inviate]
         self.assertIn("ospite@x.it", dest)                          # ospite avvisato (voucher)
         self.assertIn("host@b.it", dest)                            # HOST avvisato (nuovo!)

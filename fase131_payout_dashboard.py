@@ -169,10 +169,12 @@ class PayoutDashboard:
         finally:
             con.close()
 
-    def rimuovi(self, prenotazione_id: str, solo_se_stato: Optional[str] = None) -> bool:
+    def rimuovi(self, prenotazione_id: str, solo_se_stato: Optional[str] = None,
+                se_minori: Optional[int] = None) -> bool:
         """Elimina il payout di una prenotazione (hold scaduto/non pagato -> niente incasso).
         Idempotente. Voce 139: con `solo_se_stato` toglie solo se il payout e' ANCORA in quello
-        stato, e dice False se non ha tolto niente (la compensazione della penale deve saperlo)."""
+        stato, e dice False se non ha tolto niente (la compensazione della penale deve saperlo).
+        Voce 466: con `se_minori`, solo se vale ANCORA cosi' (due processi, stesso bonifico)."""
         con = self._apri()
         try:
             # il testo del DELETE resta DENTRO la chiamata: il censimento delle cancellazioni
@@ -182,8 +184,9 @@ class PayoutDashboard:
                     cur = con.execute("DELETE FROM payout WHERE prenotazione_id=?",
                                       (str(prenotazione_id),))
                 else:
-                    cur = con.execute("DELETE FROM payout WHERE prenotazione_id=? AND stato=?",
-                                      (str(prenotazione_id), solo_se_stato))
+                    cur = con.execute("DELETE FROM payout WHERE prenotazione_id=? AND stato=?"
+                                      " AND minori=COALESCE(?, minori)",
+                                      (str(prenotazione_id), solo_se_stato, se_minori))
             return True if solo_se_stato is None else bool(cur.rowcount)
         except Exception:
             logger.warning("rimuovi payout fallita (ISOLATA)", exc_info=True)
@@ -307,9 +310,10 @@ class PayoutDashboard:
         finally:
             con.close()
 
-    def info(self, prenotazione_id: Any) -> Optional[Dict[str, Any]]:
+    def info(self, prenotazione_id: Any, *, solleva: bool = False) -> Optional[Dict[str, Any]]:
         """Il record payout di UNA prenotazione (host_id/minori/valuta/stato), None se assente.
-        Serve ai flussi che devono RICOSTRUIRE il payout (es. quota host post-controversia)."""
+        Serve ai flussi che devono RICOSTRUIRE il payout (es. quota host post-controversia).
+        `solleva` (voce 466): se non si legge solleva, per chi non puo' scambiarlo con «assente»."""
         if not (isinstance(prenotazione_id, str) and prenotazione_id):
             return None
         con = self._apri()
@@ -322,6 +326,8 @@ class PayoutDashboard:
                     "valuta": r[3], "stato": r[4], "a_mano": bool(r[5])}
         except Exception:
             logger.warning("info payout: errore DB (ISOLATO)", exc_info=True)
+            if solleva:
+                raise
             return None
         finally:
             con.close()
@@ -426,14 +432,17 @@ class PayoutDashboard:
         return righe[:lim]
 
     def imposta_importo(self, prenotazione_id: str, minori: int,
-                        solo_se_stato: Optional[str] = None) -> bool:
+                        solo_se_stato: Optional[str] = None,
+                        se_minori: Optional[int] = None) -> bool:
         """Riallinea l'importo del payout alla quota DECISA per l'host (split di una
         controversia, penale trattenuta su cancellazione): il ledger deve dire quanto
         l'host riceve DAVVERO. Senza, il record restava all'importo PIENO: dashboard
         gonfiata e — per i bonifici manuali fatti da `da_pagare` — pagamento all'host
         anche della quota gia' rimborsata all'ospite (perdita reale).
         Voce 139: con `solo_se_stato` scrive solo se il payout e' ANCORA in quello stato (la
-        compensazione legge i 'maturato' e scrive dopo: nel mezzo puo' essere stato fermato)."""
+        compensazione legge i 'maturato' e scrive dopo: nel mezzo puo' essere stato fermato).
+        Voce 466: con `se_minori` scrive solo se vale ANCORA cosi'. L'importo si scrive intero: di
+        due penali calcolate sulla stessa cifra da due processi, la seconda cancellava la prima."""
         m = _pos(minori)
         if m <= 0 or not (isinstance(prenotazione_id, str) and prenotazione_id):
             return False
@@ -443,6 +452,8 @@ class PayoutDashboard:
                         [m, self._now(), prenotazione_id])
             if solo_se_stato is not None:
                 sql, par = sql + " AND stato=?", par + [solo_se_stato]
+            if se_minori is not None:
+                sql, par = sql + " AND minori=?", par + [se_minori]
             with con:
                 cur = con.execute(sql, par)
             return bool(cur.rowcount)

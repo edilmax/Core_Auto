@@ -45,6 +45,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
+from fase177_financial_controller import sconto_in_vigore
+
 logger = logging.getLogger("core_auto.guardiano")
 
 # Soglie: oltre queste, uno stato e' "impossibile" e va segnalato.
@@ -255,14 +257,25 @@ def _presi_a_mano_mai_confermati(sistema: Any, ora_ts: int) -> List[Dict[str, An
             if int(r.get("ts", 0)) < soglia and _in_mano_a_una_persona(sistema, r)]
 
 
-def quota_dell_host(garanzie: Any, r: Dict[str, Any], stato_pendente: str) -> bool:
+def quota_dell_host(garanzie: Any, r: Dict[str, Any], stato_pendente: str,
+                    finanza: Any = None) -> bool:
     """Voce 316 (25/12): True se il bonifico `r` su una prenotazione chiusa e' la penale di chi ha
     cancellato, che e' dell'host: non c'e' niente da recuperare, e un allarme insegnerebbe a
     ignorarli. La stessa regola di chi paga (fase83 `_trasferisci_sotto_chiave`): garanzia divisa,
-    e mai oltre la quota che gli assegna. La usa anche `_segui_bonifici_in_viaggio`."""
+    e mai oltre la quota che gli assegna. La usa anche `_segui_bonifici_in_viaggio`.
+    Voce 461 (30/12): piu' il credito che l'host ha usato li' e che e' ancora sconto (`finanza`).
+    Giornale illeggibile: si conta zero, meglio un grido in piu' che un bonifico troppo alto muto."""
     g = (garanzie.stato(r["prenotazione_id"]) if garanzie is not None else None) or {}
-    return (stato_pendente == "rimborsato" and g.get("stato") == "risolto"
-            and r["minori"] <= g["host_riceve_cents"])
+    if stato_pendente != "rimborsato" or g.get("stato") != "risolto":
+        return False
+    credito = 0
+    try:
+        if finanza is not None:
+            credito = sconto_in_vigore(finanza.movimenti(r["prenotazione_id"]))
+    except Exception:
+        logger.warning("guardiano: giornale illeggibile, conto la quota dell'host senza il suo "
+                       "credito", exc_info=True)
+    return bool(r["minori"] <= g["host_riceve_cents"] + credito)
 
 
 def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, Any]]]:
@@ -295,7 +308,7 @@ def _soldi_su_rimborsata(sistema: Any, ora_ts: int) -> Dict[str, List[Dict[str, 
             righe = pay.tutti(stato=stato, limit=5000)
             for r in righe:
                 sr = _stato_rimborso(r.get("prenotazione_id"))
-                if sr and not quota_dell_host(gar, r, sr):
+                if sr and not quota_dell_host(gar, r, sr, getattr(sistema, "finanza", None)):
                     payout_ko.append({**r, "stato_pendente": sr})
 
     escrow_ko: List[Dict[str, Any]] = []

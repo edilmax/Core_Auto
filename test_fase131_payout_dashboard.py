@@ -182,6 +182,8 @@ class TestIBuchiDelGiudice(unittest.TestCase):
                 self.assertIsInstance(cm.records[-1].exc_info, tuple,
                                       "%s: exc_info senza traceback" % nome)
                 self.assertIsInstance(cm.records[-1].exc_info[1], sqlite3.OperationalError)
+        with self.assertRaises(sqlite3.OperationalError):       # voce 466: a richiesta anche `info`
+            p.info("p1", solleva=True)
 
     def test_riga203_240_261_318_un_id_che_non_e_una_stringa_non_trova_niente_nemmeno_se_il_numero_coincide(self):
         # SQLite confronta '123' (TEXT) con 123 (INTEGER) applicando l'affinita' TEXT: senza la
@@ -277,6 +279,20 @@ class TestIBuchiDelGiudice(unittest.TestCase):
         self.assertEqual(p.info("p2")["minori"], 4200)
         self.assertIs(p.rimuovi("p2", solo_se_stato="maturato"), True)
         self.assertIsNone(p.info("p2"))
+
+    def test_466_imposta_importo_e_rimuovi_SOLO_SE_VALE_ANCORA_quanto_letto(self):
+        # Voce 466: due processi leggono lo stesso bonifico e gli tolgono una penale ciascuno.
+        # L'importo si scrive intero: il secondo, che ha letto la cifra vecchia, non scrive.
+        p = pd()
+        for rif in ("p1", "p2"):
+            p.registra_maturato(rif, "h1", 9000, "EUR")
+        self.assertIs(p.imposta_importo("p1", 7000, solo_se_stato="maturato", se_minori=9000), True)
+        self.assertIs(p.imposta_importo("p1", 6000, solo_se_stato="maturato", se_minori=9000), False)
+        self.assertIs(p.rimuovi("p1", solo_se_stato="maturato", se_minori=9000), False)
+        self.assertEqual({r["prenotazione_id"]: r["minori"] for r in p.elenca("h1")},
+                         {"p1": 7000, "p2": 9000})
+        self.assertIs(p.rimuovi("p1", solo_se_stato="maturato", se_minori=7000), True)
+        self.assertEqual([r["prenotazione_id"] for r in p.elenca("h1")], ["p2"])
 
     def test_A3_riallinea_maturato_scrive_la_quota_SOLO_dove_deve_e_dice_se_l_ha_scritta(self):
         # Busta A3 di Proton, colpo 2: la scrittura sola dell'arbitro non aveva nessuna prova fra

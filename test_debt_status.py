@@ -17,6 +17,7 @@ Invarianti:
      netto-debito, debito saldato, DEBT_COLLECTED;
   7. trasparenza: l'host vede il debito in /api/host/payout; il Bunker in /integrita.
 """
+import contextlib
 import datetime
 import html as html_std
 import json
@@ -130,13 +131,9 @@ class TestDebtStatus(unittest.TestCase):
 
     def _debito_diretto(self, rif="B-DEB", cents=2550, valuta="EUR"):
         """Debito 'aperto' pieno: penale processata con ledger payout VUOTO."""
-
-        class _PayVuoto:
-            def elenca(self, *a, **k):
-                return []
         out = self.fc.processa_penale(riferimento=rif, host_id=self.hid,
                                       penale_cents=cents, valuta=valuta,
-                                      payout=_PayVuoto())
+                                      payout=fase83_server._NessunaRigaDaCompensare(self.pd))
         self.assertEqual(out["residuo_cents"], cents)
         return out
 
@@ -825,6 +822,375 @@ const api = async u => u.startsWith('/api/catalogo/') ? annuncio
         self.assertEqual((200, True), (s, q["paga_in_struttura"]["accettato"]), "PREMESSA")
         self.assertEqual(q["prezzo_guest_cents"], q["paga_in_struttura"]["penale_cents"],
                          "«non rimborsabile»: chi cancella perde la notte intera, non la meta'")
+
+    # ── 13) voce 466: la macchina si spegne mentre prende un debito ──────────────────────────
+    # Una quota si scrive in tre posti: il giornale, il bonifico, la tabella dei debiti. Le prove
+    # spengono la macchina prima e dopo OGNI scrittura, poi riprendono: ognuno il suo.
+    def _orologio_fermo(self):
+        self.avanti, base = 0, int(time.time())
+        self.fc._now = self.pd._now = lambda: base + self.avanti
+
+    @contextlib.contextmanager
+    def _spegni(self, alla=None, modo="prima"):
+        """La scrittura numero `alla` non arriva in fondo: la macchina muore «prima» o «dopo» di
+        lei, oppure (guasto) l'archivio la rifiuta come fa quello vero e si va avanti."""
+        viste = []
+
+        def avvolgi(nome, vera):
+            def scrive(*a, **k):
+                viste.append(nome)
+                if len(viste) - 1 != alla:
+                    return vera(*a, **k)
+                if modo == "guasto" and nome != "_debito_scrivi":
+                    return None if nome == "registra" else False
+                if modo == "guasto":
+                    raise sqlite3.OperationalError("database is locked")
+                if modo == "dopo":
+                    vera(*a, **k)
+                raise SystemExit("macchina spenta")
+            return scrive
+        with contextlib.ExitStack() as pila:
+            for archivio, nome in ((self.fc, "registra"), (self.pd, "imposta_importo"),
+                                   (self.pd, "rimuovi"), (self.fc, "_debito_scrivi")):
+                pila.enter_context(mock.patch.object(
+                    archivio, nome, avvolgi(nome, getattr(archivio, nome))))
+            try:
+                yield viste
+            except (SystemExit, sqlite3.OperationalError):
+                self.assertIsNotNone(alla)
+        if alla is not None:
+            self.assertGreater(len(viste), alla, "PREMESSA: la scrittura %d c'e'" % alla)
+
+    def _tolto(self, valevano):
+        """Quanto manca davvero dai bonifici; e per ognuno il giornale deve dire lo stesso."""
+        manca = {p: v - int((self.pd.info(p) or {}).get("minori") or 0)
+                 for p, v in valevano.items()}
+        self.assertEqual(manca, {p: self.fc.compensato_su_payout(p) for p in valevano},
+                         "il giornale non dice quello che e' uscito dai bonifici")
+        self.assertTrue(self.fc.verifica_catena()["ok"])
+        return sum(manca.values())
+
+    def _ogni_spegnimento(self, opera, debiti=()):
+        """Per ogni scrittura di `opera` e per ogni modo di fermarsi: un host nuovo coi suoi debiti
+        e tre bonifici, e la macchina che si ferma li'. Rende (host, bonifici) dopo la ripartenza."""
+        vuoto = fase83_server._NessunaRigaDaCompensare(self.pd)
+        self._orologio_fermo()
+        casi, fatti = [(None, "sana")], 0
+        while casi:
+            alla, modo = casi.pop(0)
+            fatti += 1
+            hid = "h%d" % fatti
+            for i, cents in enumerate(debiti):
+                self.fc.processa_penale(riferimento="D%d-%s" % (i, hid), host_id=hid,
+                                        penale_cents=cents, valuta="EUR", payout=vuoto)
+            valevano = {"P%d-%s" % (i, hid): v for i, v in enumerate((1500, 2500, 9000))}
+            for pid, v in valevano.items():
+                self.assertTrue(self.pd.registra_maturato(pid, hid, v, "EUR"))
+            with self._spegni(alla, modo) as viste:
+                opera(hid)
+            if alla is None:
+                casi = [(k, m) for k in range(len(viste)) for m in ("prima", "dopo", "guasto")]
+                self.assertIn("imposta_importo", viste, "PREMESSA")
+                self.assertIn("rimuovi", viste, "PREMESSA")
+            self.avanti += 3600                                  # la macchina e' ripartita
+            with self.subTest(scrittura=alla, modo=modo, quale=viste[alla or 0]):
+                yield hid, valevano
+
+    def _penale_di(self, hid):
+        return self.fc.processa_penale(riferimento="R-" + hid, host_id=hid, penale_cents=5000,
+                                       valuta="EUR", payout=self.pd)
+
+    def _riprende(self, hid, valevano, opera):
+        """La ripresa, un bonifico nuovo, e due giri in piu' che non devono cambiare niente."""
+        opera(hid)
+        self.assertLessEqual(self._tolto(valevano), 5000, "PRESO PIU' DEL DEBITO")
+        nuovo = "P9-" + hid
+        self.pd.registra_maturato(nuovo, hid, 9000, "EUR")
+        valevano[nuovo] = 9000
+        for giro in range(3):
+            self.fc.riscuoti_debiti(host_id=hid, payout=self.pd)
+            self.assertEqual((5000, []), (self._tolto(valevano),
+                                          self.fc.debiti_host(hid, stato="aperto")),
+                             "giro %d: il debito va preso tutto, una volta sola" % giro)
+        self.assertEqual({"saldata"}, {n["stato"] for d in self.fc.debiti_host(hid)
+                                       for n in self.fc.note_per_riferimento(d["riferimento"])})
+
+    def test_466_spenta_mentre_riscuote_il_debito_si_prende_una_volta_sola(self):
+        def riscuoti(hid):
+            self.fc.riscuoti_debiti(host_id=hid, payout=self.pd)
+        for hid, valevano in self._ogni_spegnimento(riscuoti, debiti=(3000, 2000)):
+            self._riprende(hid, valevano, riscuoti)
+
+    def test_466_spenta_mentre_prende_la_penale_si_prende_una_volta_sola(self):
+        for hid, valevano in self._ogni_spegnimento(self._penale_di):
+            self._riprende(hid, valevano, self._penale_di)
+
+    def test_466_dopo_uno_spegnimento_lo_storno_rende_solo_quello_che_era_uscito(self):
+        stornate = 0
+        for hid, valevano in self._ogni_spegnimento(self._penale_di):
+            uscito = sum(v - int((self.pd.info(p) or {}).get("minori") or 0)
+                         for p, v in valevano.items())
+            for nota in self.fc.note_per_riferimento("R-" + hid):
+                esito = self.fc.storna_penale(nota_id=nota["nota_id"], motivo="x", payout=self.pd)
+                stornate += 1
+                self.assertEqual((uscito, uscito), (esito["riscosso_cents"],
+                                                    esito["restituito_in_da_pagare"]))
+                self.assertEqual(0, self.fc.riscuoti_debiti(host_id=hid,
+                                                            payout=self.pd)["riscossi_cents"])
+            self.assertEqual(uscito, self._tolto(valevano))
+        self.assertGreater(stornate, 9, "PREMESSA")
+
+    class _CartaCheConta:
+        def __init__(self):
+            self.prese = []
+
+        def addebita(self, **k):
+            self.prese.append(k["importo_cents"])
+            return {"stato": "riuscito", "pi": "pi_%d" % len(self.prese)}
+
+    def test_466_la_carta_paga_solo_quello_che_i_bonifici_non_hanno_gia_dato(self):
+        def riscuoti(hid):
+            self.fc.riscuoti_debiti(host_id=hid, payout=self.pd)
+        for hid, valevano in self._ogni_spegnimento(riscuoti, debiti=(3000, 2000)):
+            carta = self._CartaCheConta()
+            for _giro in range(2):
+                self.fc.riscuoti_da_carta(host_id=hid, provider_carta=carta, customer="cus_1",
+                                          payment_method="pm_1", payout=self.pd)
+                self.assertEqual((5000, []), (self._tolto(valevano) + sum(carta.prese),
+                                              self.fc.debiti_host(hid, stato="aperto")))
+
+    def test_466_spenta_dopo_il_giornale_della_carta_non_si_addebita_di_nuovo(self):
+        self._orologio_fermo()
+        self._debito_diretto()
+        carta = self._CartaCheConta()
+        dati = dict(host_id=self.hid, provider_carta=carta, customer="cus_1",
+                    payment_method="pm_1", payout=self.pd)
+        with self._spegni(0, "dopo"):
+            self.fc.riscuoti_da_carta(**dati)
+        self.assertEqual(([2550], [2550]), (carta.prese, self._aperti()), "PREMESSA")
+        self.avanti += 2 * 86400                    # la chiave di Stripe non ricorda piu'
+        esito = self.fc.riscuoti_da_carta(**dati)
+        self.assertEqual(([2550], [], 0, 1), (carta.prese, self._aperti(),
+                                              esito["incassati_cents"], esito["debiti_saldati"]))
+        self.assertEqual("saldata", self.fc.note_per_riferimento("B-DEB")[0]["stato"])
+
+    def _a_meta(self, valeva=9000):
+        """Il giornale dice presa la quota di P1, il bonifico ce l'ha ancora."""
+        self._orologio_fermo()
+        self._debito_diretto()
+        self.pd.registra_maturato("P1", self.hid, valeva, "EUR")
+        with self._spegni(0, "dopo"):
+            self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd)
+        self.assertEqual((2550, valeva), (self.fc.compensato_su_payout("P1"),
+                                          self.pd.info("P1")["minori"]), "PREMESSA")
+
+    def test_466_il_giro_della_carta_sa_dei_bonifici(self):
+        self._a_meta()
+        carta = self.sis.carta = self._CartaCheConta()
+        self.sis.registro_host.imposta_carta(self.hid, "cus_1", "pm_1")
+        self.avanti += 3600
+        with mock.patch.dict(os.environ, {"SCATTO3_ATTIVO": "1"}):
+            self.r.riscuoti_debiti_carta()
+        self.assertEqual(([2550], [], 0), (carta.prese, self._aperti(),
+                                           self.fc.compensato_su_payout("P1")))
+
+    def test_466_la_penale_ripresa_vede_la_quota_a_meta_anche_se_non_puo_compensare(self):
+        """Col bonifico forse gia' partito su Stripe la penale va tutta a debito: ma quella a meta'
+        resta da disfare, o risulta pagata."""
+        self._orologio_fermo()
+        self.pd.registra_maturato("P1", self.hid, 9000, "EUR")
+        with self._spegni(1, "dopo"):
+            self._penale_di(self.hid)
+        self.assertEqual(5000, self.fc.compensato_su_payout("P1"), "PREMESSA")
+        self.avanti += 3600
+        self.fcn.risposte = {"P1": {"ok": False}}
+        esito = self.fc.processa_penale(
+            riferimento="R-" + self.hid, host_id=self.hid, penale_cents=5000, valuta="EUR",
+            payout=fase83_server._payout_per_penale(self.sis, self.hid))
+        self.assertEqual((0, 5000, [5000], 9000), (
+            esito["offset_cents"], esito["residuo_cents"], self._aperti(),
+            self.pd.info("P1")["minori"]))
+
+    def _errori(self, fa):
+        """(esito, testo degli ERROR di fase177)"""
+        registro = logging.getLogger("core_auto.financial_controller")
+        with self.assertLogs(registro, level="ERROR") as reg:
+            registro.error("segnale della prova")
+            esito = fa()
+        return esito, "\n".join(reg.output[1:])
+
+    def test_466_se_il_giornale_non_si_legge_non_si_prende_niente(self):
+        self._orologio_fermo()
+        self._debito_diretto()
+        self.pd.registra_maturato("P1", self.hid, 9000, "EUR")
+        carta = self._CartaCheConta()
+
+        def tutti():
+            self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd)
+            self.fc.riscuoti_da_carta(host_id=self.hid, provider_carta=carta, customer="cus_1",
+                                      payment_method="pm_1", payout=self.pd)
+        for pezzo in ("SELECT * FROM libro_giornale WHERE riferimento",
+                      "SELECT * FROM note WHERE nota_id"):
+            with self.subTest(pezzo=pezzo):
+                scattati, rotto = self._con_letture_bloccate(self.fc, pezzo, 2)
+                with rotto:
+                    _, errori = self._errori(tutti)
+                self.assertEqual((2, [2550], 9000, []), (
+                    len(scattati), self._aperti(), self.pd.info("P1")["minori"], carta.prese))
+                self.assertEqual(2, errori.count("codice: debito_da_rileggere"), errori)
+        _, errori = self._errori(tutti)                         # al giro dopo si legge
+        self.assertEqual(([], 9000 - 2550, [], ""), (
+            self._aperti(), self.pd.info("P1")["minori"], carta.prese, errori))
+
+    def test_466_se_non_si_sa_com_e_andata_l_ultima_quota_ci_si_ferma(self):
+        """L'ultima quota del giornale va riletta sul bonifico. Se non si legge, o e' di un attimo
+        fa (un altro processo la sta scrivendo adesso), non si prende, non si storna, non si
+        addebita: lo dice un ERROR e ci si riprova."""
+        self._a_meta()
+        self.pd.registra_maturato("P2", self.hid, 9000, "EUR")
+        nota = self.fc.note_per_riferimento("B-DEB")[0]["nota_id"]
+        carta = self._CartaCheConta()
+        lettura = "FROM payout WHERE prenotazione_id=?"
+
+        def tutti():
+            return (self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd)["riscossi_cents"],
+                    self._penale_di(self.hid),
+                    self.fc.storna_penale(nota_id=nota, motivo="x", payout=self.pd),
+                    self.fc.riscuoti_da_carta(
+                        host_id=self.hid, provider_carta=carta, customer="cus_1",
+                        payment_method="pm_1", payout=self.pd)["incassati_cents"])
+        # -86400: l'orologio del server torna indietro di un giorno dopo la scrittura
+        for avanti, rotte in ((119, 0), (-86400, 0), (3600, 4)):
+            with self.subTest(avanti=avanti, rotte=rotte):
+                self.avanti = avanti
+                _, rotto = self._con_letture_bloccate(self.pd, lettura, rotte)
+                with rotto:
+                    esito, errori = self._errori(tutti)
+                self.assertEqual((0, None, None, 0), esito)
+                self.assertEqual(4, errori.count("codice: compensazione_da_verificare | NOTA: %s | "
+                                                 "PAYOUT: P1 |" % nota), errori)
+                self.assertEqual(([2550], 9000, 9000, [], []), (
+                    self._aperti(), self.pd.info("P1")["minori"], self.pd.info("P2")["minori"],
+                    carta.prese, self.fc.note_per_riferimento("R-" + self.hid)))
+        self.avanti = 120
+        esito, errori = self._errori(
+            lambda: self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd))
+        self.assertEqual((2550, "", [], 9000, 9000 - 2550), (
+            esito["riscossi_cents"], errori, self._aperti(), self.pd.info("P1")["minori"],
+            self.pd.info("P2")["minori"]))
+
+    def test_466_se_lo_storno_della_quota_a_meta_non_si_scrive_ci_si_ferma(self):
+        self._a_meta()
+        self.pd.registra_maturato("P2", self.hid, 9000, "EUR")
+        self.avanti += 3600
+        with self._spegni(0, "guasto"):
+            esito, errori = self._errori(
+                lambda: self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd))
+        self.assertEqual((0, 9000, [2550]), (esito["riscossi_cents"], self.pd.info("P2")["minori"],
+                                             self._aperti()))
+        self.assertIn("codice: compensazione_da_verificare", errori)
+
+    def test_466_la_quota_a_meta_si_riconosce_anche_se_il_bonifico_ha_cambiato_stato(self):
+        """Prima che qualcuno la guardi, il bonifico parte per intero, o lo ferma una contestazione
+        (e poi torna pagabile): l'host ha ancora quei soldi, quindi il debito resta tutto suo."""
+        partito = ("in_transito", "pagato")
+        for numero, passi in enumerate(((), ("trattenuto",), partito[:1], partito,
+                                        ("trattenuto", "di nuovo pagabile"))):
+            with self.subTest(passi=passi):
+                hid, pid = "s%d" % numero, "PS%d" % numero
+                self._orologio_fermo()
+                self._debito_di(hid, 2550)
+                self.pd.registra_maturato(pid, hid, 9000, "EUR")
+                with self._spegni(0, "dopo"):
+                    self.fc.riscuoti_debiti(host_id=hid, payout=self.pd)
+                for passo in passi:
+                    self.avanti += 30
+                    self.assertTrue(self.pd.riallinea_maturato(pid, 9000, se_minori=9000)
+                                    if passo == "di nuovo pagabile"
+                                    else self.pd.aggiorna_stato(pid, passo))
+                self.assertEqual(2550, self.fc.compensato_su_payout(pid), "PREMESSA")
+                self.avanti += 3600
+                self.pd.registra_maturato("N" + pid, hid, 9000, "EUR")
+                nota = self.fc.debiti_host(hid)[0]["debito_id"]
+                with self.assertLogs("core_auto.financial_controller", level="WARNING") as reg:
+                    self.fc.riscuoti_debiti(host_id=hid, payout=self.pd)
+                self.assertEqual((0, 2550, 9000 - 2550, []), (
+                    self.fc.compensato_su_payout(pid), self.fc.compensato_su_payout("N" + pid),
+                    self.pd.info("N" + pid)["minori"], self.fc.debiti_host(hid, stato="aperto")))
+                self.assertIn("QUOTA A META' STORNATA | NOTA: %s | PAYOUT: %s" % (nota, pid),
+                              "\n".join(reg.output))
+
+    def test_466_la_quota_a_meta_si_riconosce_anche_fra_centinaia_di_bonifici_pagati(self):
+        """Un host di un anno ha piu' bonifici pagati di quanti `elenca` ne rende (i piu' vecchi):
+        quello appena partito per intero va cercato col suo numero."""
+        self._a_meta()
+        con = self.pd._apri()
+        with con:
+            con.executemany("INSERT INTO payout (prenotazione_id, host_id, minori, valuta, stato, ts)"
+                            " VALUES (?, ?, 100, 'EUR', 'pagato', 1000)",
+                            [("VECCHIO%d" % i, self.hid) for i in range(600)])
+        con.close()
+        for passo in ("in_transito", "pagato"):
+            self.assertTrue(self.pd.aggiorna_stato("P1", passo))
+        self.avanti += 3600
+        self.pd.registra_maturato("P2", self.hid, 9000, "EUR")
+        self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd)
+        self.assertEqual((0, 2550, 9000 - 2550, []), (
+            self.fc.compensato_su_payout("P1"), self.fc.compensato_su_payout("P2"),
+            self.pd.info("P2")["minori"], self._aperti()))
+
+    def _debito_di(self, hid, cents):
+        self.fc.processa_penale(riferimento="B-%s-%d" % (hid, cents), host_id=hid,
+                                penale_cents=cents, valuta="EUR",
+                                payout=fase83_server._NessunaRigaDaCompensare(self.pd))
+
+    def test_466_due_debiti_sullo_stesso_bonifico_nello_stesso_secondo(self):
+        """L'orologio e' fermo: la seconda quota si scrive nello stesso secondo in cui la prima ha
+        abbassato la riga, e deve dire com'era DOPO la prima."""
+        self._orologio_fermo()
+        self._debito_di(self.hid, 3000)
+        self._debito_di(self.hid, 2000)
+        self.pd.registra_maturato("P1", self.hid, 9000, "EUR")
+        with self._spegni(3, "dopo") as viste:
+            self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd)
+        self.assertEqual((["registra", "imposta_importo", "_debito_scrivi", "registra"], 6000, 5000),
+                         (viste, self.pd.info("P1")["minori"], self.fc.compensato_su_payout("P1")),
+                         "PREMESSA")
+        self.avanti += 3600
+        self.pd.registra_maturato("P2", self.hid, 9000, "EUR")
+        self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd)
+        self.assertEqual((6000, 7000, 3000, 2000, []), (
+            self.pd.info("P1")["minori"], self.pd.info("P2")["minori"],
+            self.fc.compensato_su_payout("P1"), self.fc.compensato_su_payout("P2"),
+            self._aperti()))
+
+    def test_466_una_quota_presa_davvero_non_si_disfa(self):
+        """Il bonifico puo' cambiare importo dopo, per un altro motivo (il credito dell'host): la
+        quota era uscita e resta contata. E una riga scritta prima di questa versione, che non dice
+        com'era il bonifico, conta come presa."""
+        self._orologio_fermo()
+        self._debito_diretto()
+        self.pd.registra_maturato("P1", self.hid, 9000, "EUR")
+        self.fc.riscuoti_debiti(host_id=self.hid, payout=self.pd)
+        self.avanti += 60
+        self.assertTrue(self.pd.aumenta_payout("P1", 1000))
+        self._debito_diretto("B-VECCHIA", 1000)
+        nota = self.fc.note_per_riferimento("B-VECCHIA")[0]["nota_id"]
+        for passo in ("il bonifico e' risalito", "riga di prima"):
+            with self.subTest(passo=passo):
+                self.avanti += 3600
+                prima = self.fc.verifica_catena()["righe"]
+                self._penale_di("un-altro-host")
+                self.fc.riscuoti_debiti(host_id="un-altro-host", payout=self.pd)
+                self.assertEqual(2550, self.fc.compensato_su_payout("P1"))
+                self.assertLessEqual(self.fc.verifica_catena()["righe"], prima + 1)
+            self.pd.registra_maturato("P2", self.hid, 1000, "EUR")
+            self.fc.registra(evento_id="offset:%s:P2" % nota, tipo="penale_offset",
+                             riferimento="B-VECCHIA", soggetto="host:" + self.hid,
+                             conto_dare="debiti_vs_host_payout", conto_avere="crediti_vs_host",
+                             importo_cents=1000, valuta="EUR", emittente="sistema",
+                             causale="riscossione debito su payout P2")
+        self.assertEqual(1000, self.fc.compensato_su_payout("P2"))
 
 
 if __name__ == "__main__":

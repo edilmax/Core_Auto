@@ -475,8 +475,11 @@ def _i_conti_saltati(b, anello):
            (fermi, senza, da_solo, b.partiti(rif)),
            ([(TUTTI, "controllo_fallito")], [[]], [[]], [[netto]]))
 
+    penale = b.sis.finanza.processa_penale(   # da nessun bonifico, nemmeno rimasto: resta debito
+        riferimento="un-altra", host_id=b.host_id, penale_cents=1000, valuta="EUR",
+        payout=b.sis.payout, salta_se=lambda _riga: True)
+    _pretendi((penale or {}).get("residuo_cents") == 1000, "il debito non e' aperto: %s" % penale)
     rif, netto = b.pronta()                   # il solo bonifico da cui il debito si puo' riprendere
-    b.sis.finanza._debito_scrivi("ND-esame", b.host_id, "un-altra", 1000, "EUR", "aperto")
     b.sql("fin.db", "ALTER TABLE debiti RENAME TO spariti")
     b.giro()
     ciechi = b.partiti(rif)

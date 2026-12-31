@@ -69,6 +69,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from fase162_pagamenti_pendenti import blocco_della_carta
+from fase177_financial_controller import sconto_in_vigore
 from fase199_invarianti import (STATI_OCCUPANTI, i1_doppia_conferma, i2_bilancio_pagamenti,
                                 i3_prova_prima_del_commit, i4_denaro_non_negativo,
                                 i5_escrow_coerente)
@@ -442,17 +443,18 @@ def fermi_della_prenotazione(rec: Dict[str, Any], movimenti: List[Dict[str, Any]
     """I conti di UNA prenotazione rifatti nel momento di pagarla, con le parole del giro: lo
     stesso guasto visto da due parti resta un fermo solo. In piu' il `bonifico` che sta per partire
     non supera quello che l'ospite ha pagato, ne' la `quota` che la garanzia da' all'host col suo
-    credito (`sconto_commissione`); `quota` None = la garanzia non ha deciso, resta il primo."""
+    credito ancora in soldi (voce 461: quello gia' tornato credito non si paga due volte); `quota`
+    None = la garanzia non ha deciso, resta il primo."""
     p = dict(rec, rif=rec["riferimento"])
     rapporto = {"violazioni": {"I2": _giudica_i2([p], movimenti)[0], "I3": _giudica_i3([p])},
                 "verificati": CODICI, "ciechi": [],
                 "tabelle_lette": ["-." + t for t in _REGISTRI_DEI_SOLDI]}
     fermi = fermi_dei_bonifici(rapporto)[0]
     somma = {t: sum(int(m["importo_cents"]) for m in movimenti if m["tipo"] == t)
-             for t in ("incasso", "penale_struttura", "sconto_commissione")}
+             for t in ("incasso", "penale_struttura")}
     spetta = somma["incasso"] + somma["penale_struttura"]
     if quota is not None:
-        spetta = min(spetta, quota + somma["sconto_commissione"])
+        spetta = min(spetta, quota + sconto_in_vigore(movimenti))
     if bonifico > spetta:
         fermi.append((str(p["rif"]), "oltre_dovuto", "bonifico %d, spetta %d" % (bonifico, spetta)))
     return fermi

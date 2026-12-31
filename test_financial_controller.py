@@ -317,12 +317,15 @@ class _Payout:
     def elenca(self, host_id, stato=None, valuta=None):
         return list(self.righe)
 
-    def imposta_importo(self, pid, n, solo_se_stato=None):
-        self.stati.append(("imposta_importo", solo_se_stato))
+    def info(self, pid, solleva=False):
+        return next((r for r in self.righe if r["prenotazione_id"] == pid), None)
+
+    def imposta_importo(self, pid, n, solo_se_stato=None, se_minori=None):
+        self.stati.append(("imposta_importo", solo_se_stato, se_minori))
         return True
 
-    def rimuovi(self, pid, solo_se_stato=None):
-        self.stati.append(("rimuovi", solo_se_stato))
+    def rimuovi(self, pid, solo_se_stato=None, se_minori=None):
+        self.stati.append(("rimuovi", solo_se_stato, se_minori))
         return True
 
 
@@ -339,6 +342,9 @@ class TestLeCompensazioniScrivonoSoloSuUnBonificoAncoraMaturato(unittest.TestCas
         class _NoPayout:
             def elenca(self, *a, **k):
                 return []
+
+            def info(self, *a, **k):
+                return None
         self.fc.processa_penale(riferimento=rif, host_id=host, penale_cents=cents,
                                 valuta=valuta, payout=_NoPayout())
         return self.fc.debiti_host(host, stato="aperto")
@@ -348,8 +354,9 @@ class TestLeCompensazioniScrivonoSoloSuUnBonificoAncoraMaturato(unittest.TestCas
         fermato (contestazione) o tolto. La penale (`processa_penale`) e la riscossione
         (`riscuoti_debiti`) chiedono al registro di scrivere solo se e' ancora 'maturato': senza,
         riducono o cancellano soldi fermati. Le righe sono in ordine apposta: la prima (100) si
-        consuma intera (`rimuovi`), la seconda si riduce (`imposta_importo`)."""
-        attese = [("rimuovi", "maturato"), ("imposta_importo", "maturato")]
+        consuma intera (`rimuovi`), la seconda si riduce (`imposta_importo`).
+        Voce 466: e solo se vale ancora quanto letto, o due processi si cancellano la penale."""
+        attese = [("rimuovi", "maturato", 100), ("imposta_importo", "maturato", 9999)]
         righe = [{"prenotazione_id": "P_PICCOLO", "minori": 100},
                  {"prenotazione_id": "P_GRANDE", "minori": 9999}]
         p = _Payout(list(righe))
@@ -358,7 +365,8 @@ class TestLeCompensazioniScrivonoSoloSuUnBonificoAncoraMaturato(unittest.TestCas
         self.assertEqual(attese, p.stati, "la PENALE scrive sui bonifici senza chiedere che "
                                           "siano ancora 'maturato': %r" % (p.stati,))
         self._debito(cents=5000, rif="RIF_DEB")
-        p2 = _Payout(list(righe))
+        # bonifici nuovi: quelli di prima la penale li ha gia' usati
+        p2 = _Payout([dict(r, prenotazione_id="NUOVO_" + r["prenotazione_id"]) for r in righe])
         self.fc.riscuoti_debiti(host_id="h1", payout=p2)
         self.assertEqual(attese, p2.stati, "la RISCOSSIONE scrive sui bonifici senza chiedere "
                                            "che siano ancora 'maturato': %r" % (p2.stati,))
@@ -386,8 +394,8 @@ class TestQuantoLePenaliHannoPresoDaUnaRiga(unittest.TestCase):
                          "la lettura confonde le righe (P1, XP1, e la sola coda «1»)")
 
         class _NonScrive(_Payout):
-            def rimuovi(self, pid, solo_se_stato=None):
-                return False                          # il ledger rifiuta: segue lo storno
+            def rimuovi(self, pid, solo_se_stato=None, se_minori=None):
+                return False                         # il ledger rifiuta: segue lo storno
         self.fc.processa_penale(riferimento="RIF_PEN2", host_id="h2", penale_cents=70,
                                 valuta="EUR",
                                 payout=_NonScrive([{"prenotazione_id": "P2", "minori": 70}]))
@@ -404,6 +412,9 @@ class TestQuantoLePenaliHannoPresoDaUnaRiga(unittest.TestCase):
         class _NoPayout:
             def elenca(self, *a, **k):
                 return []
+
+            def info(self, *a, **k):
+                return None
         self.fc.processa_penale(riferimento=rif, host_id=host, penale_cents=cents,
                                 valuta="EUR", payout=_NoPayout())
 

@@ -16,6 +16,7 @@ ritenzione pendenti 26h (> vita massima del link Stripe).
 """
 import json
 import shutil
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -25,6 +26,7 @@ from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 from fase83_server import crea_router
 from fase87_stripe_webhook import firma_di_test
 from fase163_accettazioni import doc_sha256, CONTRATTO_HOST_VERSIONE
+from test_credito_host_e_soldi_divisi import _ConIlBanco
 from unittest import mock
 
 import fase59_concierge
@@ -506,6 +508,86 @@ class TestLaCancellazioneLasciaTracciaNeiConti(TestCancellazioneMoney):
         self.assertEqual(1, len(righe),
                          "due cancellazioni hanno prodotto %d righe di rimborso: il "
                          "debito verso l'ospite e' raddoppiato" % len(righe))
+
+
+class TestLaPenaleGiaPresaDallaRiga(_ConIlBanco):
+    """Voce 463: l'host aveva una penale di 60,00 (ha cancellato un'altra prenotazione) e se l'è
+    presa la riga del bonifico di questa. Poi l'ospite di questa cancella. Il conto a mano sta in
+    testa a `test_credito_host_e_soldi_divisi`."""
+
+    def test_uguale_o_piu_grande_della_quota(self):
+        """A metà all'host tocca 189,00 col credito. Penale di 189,00: non parte niente e i conti sono
+        pari. Penale di 240,00: niente bonifico e 51,00 di penale restano scoperti, e si dice."""
+        for prezzo_dell_altra, mancano in ((31500, None), (40000, "51,00")):
+            with self.subTest(mancano=mancano):
+                h, rif, voucher = self.con_penale(5000, "moderata", prezzo_dell_altra)
+                with self.ascolta("PENALE COMPENSATA OLTRE") as dette:
+                    self.cancella(voucher)
+                    self.giro()
+                self.assertEqual(([], None, 2500), (self.partiti(rif), self.riga(rif), self.credito(h)))
+                self.assertEqual(0 if mancano is None else 1, len(dette), dette)
+                if mancano:
+                    self.assertIn(mancano, dette[0].replace(".", ","))
+                    # voce 466: e se la penale era gia' annullata, che cosa si corregge
+                    self.assertIn("togliere questa cifra dalla riga «stornoND-", dette[0])
+
+    def test_cancella_gratis_e_la_penale_scoperta_si_dice(self):
+        """All'ospite torna tutto, anche i 60,00 con cui la penale risultava pagata."""
+        h, rif, voucher = self.con_penale(5000, "flessibile")
+        with self.ascolta("PENALE COMPENSATA") as dette:
+            self.cancella(voucher)
+        self.assertEqual((None, 5000, 1), (self.riga(rif), self.credito(h), len(dette)), dette)
+        self.assertRegex(dette[0], r"mancano \D{0,4}60[.,]00")
+        self.assertIn("togliere questa cifra dalla riga «stornoND-", dette[0])
+
+    def test_chi_cancella_gratis_non_si_ferma_se_il_giornale_non_si_legge(self):
+        """All'host non va niente, quindi non c'è niente da calcolare: l'ospite non aspetta per un
+        conto che non lo riguarda."""
+        for lettura in ("movimenti", "compensato_su_payout"):
+            with self.subTest(lettura=lettura):
+                _h, rif, voucher = self.dal_pagamento("cancella flessibile", 5000)
+                with mock.patch.object(self.sis.finanza, lettura,
+                                       side_effect=sqlite3.OperationalError("chiuso")):
+                    self.cancella(voucher)
+                self.giro()
+                self.assertEqual((None, []), (self.riga(rif), self.partiti(rif)))
+                self.assertEqual("rimborsato", self.sis.pagamenti_pendenti.info(rif)["stato"])
+                self.assertEqual(40000, self.somme(rif).get("rimborso"))
+
+    def test_il_giornale_illeggibile_ferma_la_cancellazione_e_poi_si_finisce(self):
+        """Voce 463 c: senza giornale non si sa se una penale ha già usato la riga del bonifico. A
+        scriverla piena la penale tornava all'host per sempre, anche col giornale riaperto un attimo
+        dopo. Ci si ferma prima dei soldi; la finisce l'ospite che ripreme, o il giro orario, con la
+        stessa cifra e una sola email all'ospite, che non parte finché ci si ferma."""
+        lettere, vera = [], self.router._email_cancellazione
+
+        def email(rif, reso, *a, **k):
+            lettere.append(reso)
+            return vera(rif, reso, *a, **k)
+        self.router._email_cancellazione = email
+        for politica, giusto, torna, reso in (("moderata", 12900, 2500, 20000), ("rigida", 31800, 0, 0)):
+            for lettura, riprende in (("movimenti", "ospite"), ("compensato_su_payout", "giro")):
+                with self.subTest(politica=politica, lettura=lettura):
+                    h, rif, voucher = self.con_penale(5000, politica)
+                    prima = self.riga(rif)
+                    lettere.clear()
+                    with mock.patch.object(self.sis.finanza, lettura,
+                                           side_effect=sqlite3.OperationalError("chiuso")):
+                        with self.ascolta("CANCELLAZIONE A META'") as dette:
+                            s, c = self.b.g("POST", "/api/concierge/cancella", {"voucher_token": voucher})
+                        self.giro()
+                    self.assertEqual((503, prima, [], []), (s, self.riga(rif), self.partiti(rif), lettere), c)
+                    self.assertEqual(1, len(dette), "ci si ferma e nessuno lo dice")
+                    self.assertIn("OperationalError: chiuso", dette[0], "si dice che ci si ferma, non perché")
+                    if riprende == "ospite":
+                        self.cancella(voucher)
+                    else:
+                        with mock.patch("time.time", return_value=time.time() + 3 * 3600):
+                            self.giro()
+                    self.giro()
+                    self.cancella(voucher)              # e chi preme ancora non cambia più niente
+                    self.assertEqual(([giusto], torna, [reso]),
+                                     (self.partiti(rif), self.credito(h), lettere))
 
 
 if __name__ == "__main__":

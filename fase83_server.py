@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fase61_localizzazione import Localizzatore, LINGUE_SUPPORTATE
 from fase85_pagamenti_stripe import _e_una_pagina   # il numero della pagina: un controllo solo
+from fase177_financial_controller import sconto_in_vigore   # voce 461: il credito ancora in soldi
 from fase187_fuso_orario import giorno_e_ora
 
 logger = logging.getLogger("core_auto.server")
@@ -95,6 +96,10 @@ _PERCHE_FERMO = {
     "controllo_fallito": "il controllo dei conti si e' interrotto",
     "oltre_dovuto": "il bonifico e' piu' alto di quello che spetta all'host",
 }
+# Voce 466: il consiglio in fondo agli avvisi «alla penale mancano X». Se la penale era gia' stata
+# annullata non c'e' niente da riaprire: X sta di troppo nella riga che la restituisce all'host.
+_PENALE_A_MANO = ("da riaprire a mano; se la penale era gia' annullata: togliere questa cifra dalla "
+                  "riga «stornoND-...» dell'host prima di pagarla")
 # g10v6-v1 (3/12): «collega Stripe» legge «nessun conto», lo crea su Stripe e lo salva. Due clic
 # insieme creavano due conti Express (misurato: 20 clic, 20 conti) e i bonifici potevano andare a
 # quello mai completato. Lettura, creazione e salvataggio sotto questa chiave (un processo solo).
@@ -6363,6 +6368,7 @@ class RouterHTTP:
                 logger.warning("admin rimborso: invalidazione pendente fallita (ignorata)",
                                exc_info=True)
                 _falliti.append("pendente_invalidato")
+        self._penale_da_riaprire(rif, _valuta)
         # ⛔ E QUI I SOLDI TORNANO DAVVERO INDIETRO. Fino al 2026-08-16 tutto quello che sta
         # sopra avveniva e poi la risposta diceva «il rimborso va eseguito A MANO»: per l'ospite
         # la differenza non e' tecnica, il database diceva 'rimborsato' e sul suo conto non
@@ -6579,7 +6585,14 @@ class RouterHTTP:
                 # 26/10): li' la cifra della garanzia (netto + tassa) non e' quella della riga
                 # (prezzo + tassa), il ramo `arbitrato` non scattava e il bonifico legittimo
                 # della quota dell'host toglieva il pulsante all'ospite.
-                quota = int(risolta["host_riceve_cents"])
+                # voce 461: piu' il credito dell'host, che sta nello stesso bonifico
+                _credito = sconto_in_vigore(_tutti)
+                _decisa = self._decisione_della_cancellazione(rif)
+                if _decisa is not None and not any(m["tipo"] == "storno_sconto" for m in _tutti):
+                    # voce 465 c: la riga puo' mancare (non scritta, o divisa prima della 461): in
+                    # soldi resta solo la parte trattenuta, come in `_sconto_che_resta`
+                    _credito = _credito * _decisa[1] // sum(_decisa)
+                quota = int(risolta["host_riceve_cents"]) + _credito
                 passi_ok = (dovuto + quota) <= pagato
                 if not passi_ok:
                     manca.append("arbitrato_supera_il_pagato")
@@ -7494,10 +7507,20 @@ class RouterHTTP:
         # un'altra cifra adesso lascerebbe garanzia e giornale in disaccordo (come FB2b: la ripresa
         # tiene la decisione del primo clic).
         ripresa = altra_cifra = False
+        _movimenti = []
         _fc = getattr(self._sys, "finanza", None)
+        # voce 466: una penale fermata a meta' si riconosce da quanto vale il bonifico. Dividere
+        # adesso cambia quella cifra: la penale conterebbe come presa e la perderemmo noi, zitti.
+        if _fc is not None and not _fc.ultima_quota_a_posto(getattr(self._sys, "payout", None)):
+            logger.error("CONTROVERSIA NON DIVISA | codice: penali_ferme | riferimento: %s | "
+                         "messaggio: non si sa ancora se l'ultima penale e' uscita dal bonifico: "
+                         "niente diviso, niente scritto; si ripete fra due minuti",
+                         _rif_per_registro(rif))
+            return 503, {"errore": "service_unavailable"}
         if _fc is not None and not persa:
             try:
-                _decisa = [int(m["importo_cents"]) for m in _fc.movimenti(str(rif))
+                _movimenti = _fc.movimenti(str(rif))
+                _decisa = [int(m["importo_cents"]) for m in _movimenti
                            if m.get("evento_id") == "rimborso_controversia:" + str(rif)]
             except Exception:
                 # non si sa se era gia' decisa a meta': dividere di nuovo toglierebbe all'host due
@@ -7559,6 +7582,11 @@ class RouterHTTP:
         pieno, tolta = persa or rimborso >= importo, True
         _chi = ("la banca ha dato ragione all'ospite (contestazione PERSA: i soldi li ha "
                 "ripresi la banca)" if persa else "l'arbitro ha dato tutto all'ospite")
+        # Voce 461 (30/12): la riga del bonifico e' garanzia PIU' credito dell'host. Il credito e' uno
+        # sconto sulla commissione: finche' la teniamo resta all'host, e la parte dell'ospite si
+        # toglie dalla sola garanzia. Voce 465 a: dalla lettura che poteva ancora fermare tutto; una
+        # seconda, fallita, faceva zero e all'host mancava il credito.
+        _credito = self._credito_nella_riga(rif) if persa else sconto_in_vigore(_movimenti)
         if pieno:
             # Busta A2 di Proton (28/10), colpo 5: all'host non va niente. La riga del bonifico si
             # toglie E si guarda che sia tolta: rimasta 'maturato', il giro orario la pagava con
@@ -7568,8 +7596,9 @@ class RouterHTTP:
             pd = getattr(self._sys, "payout", None)
             if pd is not None:
                 riga = pd.info(rif)
-                _preso = (max(0, importo - int(riga.get("minori") or 0)) if riga is not None
-                          else self._compensato_dalle_penali(rif))
+                # voce 463 b: senza il credito la penale gia' presa risultava piu' piccola del vero
+                _preso = (max(0, importo + _credito - int(riga.get("minori") or 0))
+                          if riga is not None else self._compensato_dalle_penali(rif))
                 # come nella divisione (A4_3f): una riga gia' partita non si cancella, e lo si dice
                 partito = (riga or {}).get("stato") in ("in_transito", "pagato")
                 if partito:
@@ -7580,6 +7609,9 @@ class RouterHTTP:
                                  % _rif_per_registro(dp) if persa else "")
                 else:
                     tolta = pd.rimuovi(rif) is True
+                    if tolta and not persa:
+                        # voce 461: niente soldi all'host, quindi il suo sconto torna credito
+                        self._sconto_che_resta(rif, _movimenti, 0, 1)
                 if not tolta:
                     fermo = _bonifico_fermato(pd, rif)
                     logger.error("RIGA DEL BONIFICO DELL'HOST NON TOLTA | RIF: %s | %s ma la riga "
@@ -7591,16 +7623,16 @@ class RouterHTTP:
                 if penale_oltre:
                     logger.error("PENALE COMPENSATA OLTRE LA QUOTA DELL'HOST | RIF: %s | %s ma una "
                                  "penale ha gia' usato %s di questa riga: all'host non spetta "
-                                 "niente e alla penale mancano %s, da riaprire a mano",
+                                 "niente e alla penale mancano %s, %s",
                                  _rif_per_registro(rif), _chi,
                                  self._fmt_importo(_preso, _valuta),
-                                 self._fmt_importo(_preso, _valuta))
+                                 self._fmt_importo(_preso, _valuta), _PENALE_A_MANO)
         else:
             # SPLIT PARZIALE: il ledger payout va RIALLINEATO alla quota host PRIMA del
             # bonifico. Senza, il record restava all'importo PIENO: dashboard host gonfiata
             # e, per chi paga a mano da `da_pagare`, all'host arrivava ANCHE la quota
             # appena rimborsata all'ospite (perdita reale, stessa classe del bug #90).
-            quota_host = importo - rimborso
+            quota_host = importo - rimborso + _credito
             quota_riga = int(quota_host)
             pd = getattr(self._sys, "payout", None)
             riallineato = consumata = False
@@ -7628,7 +7660,7 @@ class RouterHTTP:
                     if ripresa and gia <= int(quota_host) - self._compensato_dalle_penali(rif):
                         quota_riga = gia
                     else:
-                        quota_riga = min(int(quota_host), gia - (importo - int(quota_host)))
+                        quota_riga = min(int(quota_host), gia - rimborso)
                     riallineato = quota_riga > 0 and pd.riallinea_maturato(
                         rif, quota_riga, se_minori=gia) is True
                 else:
@@ -7667,10 +7699,10 @@ class RouterHTTP:
                 elif penale_oltre:
                     logger.error("PENALE COMPENSATA OLTRE LA QUOTA DELL'HOST | RIF: %s | l'arbitro "
                                  "da' all'host %s ma una penale ne ha gia' usati di piu' su questa "
-                                 "riga: all'host non spetta altro e alla penale mancano %s, da "
-                                 "riaprire a mano%s", _rif_per_registro(rif),
+                                 "riga: all'host non spetta altro e alla penale mancano %s, %s%s",
+                                 _rif_per_registro(rif),
                                  self._fmt_importo(int(quota_host), _valuta),
-                                 self._fmt_importo(-quota_riga, _valuta), avviso)
+                                 self._fmt_importo(-quota_riga, _valuta), _PENALE_A_MANO, avviso)
                 elif penale_pari and fermo:
                     # Busta A4, punto (c): la penale ha usato GIUSTA la quota dell'host. Non manca
                     # niente: non e' un allarme (ferrea 10; diceva «mancano 0,00, da riaprire»).
@@ -7784,6 +7816,33 @@ class RouterHTTP:
         except Exception:
             logger.warning("arbitro: giornale illeggibile, non so se una penale ha usato la riga "
                            "del bonifico (ISOLATO)", exc_info=True)
+            return 0
+
+    def _penale_da_riaprire(self, rif, valuta):
+        """Voce 463 d: i soldi di `rif` tornano TUTTI all'ospite. Se una penale dell'host si era gia'
+        presa la sua parte da questo bonifico risulta pagata con soldi che non abbiamo piu', e lo si
+        dice, come gia' l'arbitro. Non muove niente: la penale la riapre una persona."""
+        preso = self._compensato_dalle_penali(rif)
+        if preso > 0:
+            logger.error("PENALE COMPENSATA SU SOLDI RESI ALL'OSPITE | RIF: %s | una penale dell'host "
+                         "aveva gia' usato una parte di questo bonifico, e adesso torna tutto "
+                         "all'ospite: alla penale mancano %s, %s",
+                         _rif_per_registro(rif), self._fmt_importo(preso, valuta), _PENALE_A_MANO)
+
+    def _credito_nella_riga(self, rif):
+        """Voce 461: quanto credito dell'host sta ancora in soldi nella riga del suo bonifico, sopra
+        la quota della garanzia (fase177, dal giornale). Giornale illeggibile: 0 e un ERROR. Voce 465 a:
+        lo usa chi con lo zero sta dalla parte sicura: il tetto della penale (il bonifico aspetta il
+        giro dopo) e la contestazione persa (all'host non va niente)."""
+        try:
+            fc = getattr(self._sys, "finanza", None)
+            return sconto_in_vigore(fc.movimenti(str(rif))) if fc is not None else 0
+        except Exception:
+            logger.error("CREDITO REFERRAL | codice: credito_non_letto | riferimento: %s | messaggio: "
+                         "il giornale non si legge e il credito dell'host qui conta zero: non dare "
+                         "niente a mano, un bonifico fermo per questo lo rifa' il giro orario; se e' "
+                         "una contestazione persa, guardare se una penale aveva gia' usato la riga",
+                         _rif_per_registro(rif), exc_info=True)
             return 0
 
     def _traduci_servizi(self, item: Dict[str, Any], lingua: str) -> Dict[str, Any]:
@@ -9744,10 +9803,20 @@ class RouterHTTP:
                 st = gz.stato(rif) if gz is not None else None
                 if not (isinstance(st, dict) and st.get("stato") == "risolto"):
                     return                            # rimborso pieno: niente all'host
-                tetto_penale = int(st.get("host_riceve_cents", 0) or 0)
+                tetto_penale = (int(st.get("host_riceve_cents", 0) or 0)
+                                + self._credito_nella_riga(rif))      # voce 461
                 penale = True
             elif rec is None or rec.get("stato") != "pagato":
                 return                                # nessun incasso online -> niente transfer
+            elif not penale and self._divisa_dalla_cancellazione(rif):
+                # Voce 465 b: 'rimborsato' e' l'ultimo passo di una cancellazione (voce 410), quindi
+                # questa non e' finita, e la riga puo' dire ancora l'intero: la paga lei
+                # (`penale=True`) dopo averla riscritta, quando la finisce il giro orario o l'ospite.
+                logger.warning("BONIFICO IN ATTESA | RIF: %s | codice: cancellazione_a_meta | "
+                               "messaggio: l'ospite ha cancellato e i soldi non sono ancora sistemati: "
+                               "il bonifico parte quando la cancellazione finisce, NON pagarlo a mano",
+                               _rif_per_registro(rif))
+                return
             # ⛔ BLOCCO SULLA CARTA: se i soldi dell'ospite sono solo AUTORIZZATI (o
             # l'autorizzazione e' finita senza incasso), il bonifico partirebbe dal NOSTRO saldo.
             # Nel calendario normale non capita mai (si incassa a fine finestra, giorni prima
@@ -9850,6 +9919,12 @@ class RouterHTTP:
                                        _testo_per_registro(host_id),
                                        ris["riscossi_cents"], ris["debiti_saldati"],
                                        ris["debiti_aperti"])
+                    if ris.get("ferme"):
+                        logger.error("BONIFICO FERMATO | RIF: %s | codice: penali_ferme | "
+                                     "messaggio: l'host ci deve dei soldi e adesso non si puo' "
+                                     "sapere quanto prenderne da qui: il bonifico aspetta il giro "
+                                     "dopo", _rif_per_registro(rif))
+                        return
                 except Exception:
                     logger.error("BONIFICO FERMATO | RIF: %s | codice: debiti_illeggibili | "
                                  "messaggio: non so se l'host ci deve dei soldi: non parte, ci "
@@ -10530,7 +10605,8 @@ class RouterHTTP:
                 # Una volta sola, al passaggio: da 'pagato' lo segue il guardiano (fase186, 5).
                 chiusa = str(((pp.info(rif) if pp is not None else None) or {}).get("stato") or "")
                 if (chiusa in ("rimborsato", "cancellata_host")
-                        and not quota_dell_host(getattr(self._sys, "garanzia", None), r, chiusa)):
+                        and not quota_dell_host(getattr(self._sys, "garanzia", None), r, chiusa,
+                                                getattr(self._sys, "finanza", None))):
                     logger.error("BONIFICO ARRIVATO SU PRENOTAZIONE CHIUSA | codice: arrivato_su_%s "
                                  "| RIF: %s | HOST_ID: %s | IMPORTO: %s | versamento %s | messaggio: "
                                  "l'host ha in banca i soldi di una prenotazione chiusa a suo "
@@ -10953,6 +11029,7 @@ class RouterHTTP:
         pd = getattr(self._sys, "payout", None)
         if pd is not None:
             pd.rimuovi(ref)                          # l'host non incassa (il cliente è rimborsato)
+        self._penale_da_riaprire(ref, valuta)
         self._storna_tassa(ref)                      # tassa restituita all'ospite -> fuori dal ledger citta'
         self._revoca_checkin(ref)                    # smart-pass revocato (no sblocco su cancellata host)
         gz = getattr(self._sys, "garanzia", None)
@@ -11758,6 +11835,7 @@ class RouterHTTP:
         host_tiene = 0
         gia_uscito = 0        # quota GIA' liquidata dall'escrow (host + rimborso d'arbitrato)
         _niente_all_host = False       # deciso: rimborso pieno, all'host non spetta niente
+        _movimenti, _preso = [], 0     # dal giornale: le righe di qui, e quanto ne hanno le penali
         try:
             gz = getattr(self._sys, "garanzia", None)
             # con la penale in struttura gia' presa, garanzia e bonifico sono i SUOI (voce 411)
@@ -11780,6 +11858,13 @@ class RouterHTTP:
                 host_tiene = (_base_g * tratt // pagato) if pagato else 0
                 if _divisa_qui:
                     host_tiene = int(st.get("host_riceve_cents", 0) or 0)
+                _fc = getattr(self._sys, "finanza", None)
+                if host_tiene > 0 and _fc is not None:
+                    # Voce 463 c: si legge PRIMA di dividere. Se non si legge non so se una penale ha
+                    # gia' usato la riga dell'host, e a garanzia divisa il giro orario la paga com'e'.
+                    _movimenti, _preso = _fc.movimenti(str(rif)), _fc.compensato_su_payout(rif)
+                if _divisa_qui:
+                    pass                   # la garanzia e' gia' a posto dal primo clic
                 elif host_tiene > 0:
                     esito_gz = gz.chiudi_proporzionale(
                         rif, host_tiene, motivo="cancellazione:%s|rimborso=%d|trattenuto=%d" % (
@@ -11833,6 +11918,21 @@ class RouterHTTP:
                 r["trattenuto_cents"] = pagato - tetto
                 r["tetto_cassa_cents"] = tetto
                 r["gia_liquidato_cents"] = gia_uscito
+        if host_tiene > 0:
+            # Voce 461 (30/12): nel bonifico c'era anche il credito dell'host, e scrivere la sola quota
+            # della garanzia glielo toglieva. Voce 463: e se una penale aveva gia' usato una parte
+            # della riga, scriverla intera gliela rendeva (la stessa difesa dell'arbitro, A4_1).
+            _quota = host_tiene + self._sconto_che_resta(rif, _movimenti, r["trattenuto_cents"], pagato)
+            host_tiene = _quota - _preso
+            if host_tiene < 0:
+                logger.error("PENALE COMPENSATA OLTRE LA QUOTA DELL'HOST | RIF: %s | la cancellazione "
+                             "lascia all'host %s ma una penale ne ha gia' usati di piu' su questa "
+                             "riga: all'host non spetta altro e alla penale mancano %s, %s",
+                             _rif_per_registro(rif),
+                             self._fmt_importo(_quota, v.get("valuta", "EUR")),
+                             self._fmt_importo(-host_tiene, v.get("valuta", "EUR")), _PENALE_A_MANO)
+        elif _niente_all_host:
+            self._penale_da_riaprire(rif, v.get("valuta", "EUR"))
         if host_tiene > 0:
             # la quota-penale e' DELL'HOST. BUG PROVATO al collaudo: il payout finiva
             # 'trattenuto' PIENO (= "non incassi niente") mentre l'escrow diceva
@@ -14701,7 +14801,8 @@ class RouterHTTP:
                 # DB5 (8/11): sotto `_BONIFICI_LOCK`, come lo storno della penale e i bonifici
                 with _BONIFICI_LOCK:
                     r = fc.riscuoti_da_carta(host_id=hid, provider_carta=carta,
-                                             customer=cust, payment_method=pm)
+                                             customer=cust, payment_method=pm,
+                                             payout=getattr(self._sys, "payout", None))
                 esito["host"] += 1
                 esito["incassati_cents"] += int(r.get("incassati_cents", 0))
                 esito["saldati"] += int(r.get("debiti_saldati", 0))
@@ -15714,15 +15815,44 @@ class RouterHTTP:
                        importo_cents=scontato, valuta=dj.get("valuta") or "EUR",
                        causale="credito referral scalato dalla commissione", evento_id=evento)
 
-    def _rendi_credito_referral(self, rif, fc):
+    def _sconto_che_resta(self, rif, movimenti, tenuti, su):
+        """Voce 461 (30/12): il credito dell'host e' uno sconto sulla commissione, quindi la segue. Se
+        ne teniamo `tenuti` centesimi ogni `su`, quella parte resta all'host in soldi (e' il numero
+        che torna di qui, da sommare alla sua quota) e l'altra torna credito. Si parte sempre dallo
+        sconto intero, cosi' una decisione ripresa a meta' ridice lo stesso numero. Si chiama PRIMA
+        del bonifico: la riga `storno_sconto` deve gia' essere nel giornale quando i soldi partono.
+        `movimenti` li ha gia' letti chi chiama, quando poteva ancora fermarsi: qui non si rilegge."""
+        righe = [m for m in movimenti if m["tipo"] == "sconto_commissione"]
+        if not righe:
+            return 0
+        evento = "storno_sconto:" + str(rif)
+        sconto = int(righe[0]["importo_cents"])
+        resta = sconto * tenuti // su
+        torna = sconto - resta
+        if torna > 0:
+            valuta = righe[0]["valuta"]
+            # alla ripresa la riga c'e' gia' e `_giornale` dice False
+            scritta = self._giornale(tipo="storno_sconto", riferimento=rif, soggetto=righe[0]["soggetto"],
+                                     importo_cents=torna, valuta=valuta, evento_id=evento,
+                                     causale="commissione resa: il suo sconto torna credito")
+            if not (scritta or any(m["evento_id"] == evento for m in movimenti)):
+                logger.error("CREDITO REFERRAL | codice: riga_non_scritta | riferimento: %s | "
+                             "messaggio: %s tornano credito all'host ma la riga storno_sconto "
+                             "non e' nel giornale: scriverla a mano", _rif_per_registro(rif),
+                             _testo_per_registro(self._fmt_importo(torna, valuta)))
+            self._rendi_credito_referral(rif, getattr(self._sys, "finanza", None), torna)
+        return resta
+
+    def _rendi_credito_referral(self, rif, fc, parte=None):
         """Revisione 9/11 (DA3 a): rimborso totale, lo sconto sulla commissione non c'e' piu' e
-        il credito torna all'host, una volta sola. Mai solleva: il rimborso non si ferma."""
+        il credito torna all'host, una volta sola. Mai solleva: il rimborso non si ferma.
+        Voce 461: con `parte` torna solo quella (`_sconto_che_resta`)."""
         try:
             righe = [m for m in fc.movimenti(rif) if m.get("tipo") == "sconto_commissione"]
             if not righe:
                 return
             host = str(righe[0].get("soggetto") or "")[len("host:"):]
-            sconto = int(righe[0].get("importo_cents") or 0)
+            sconto = int(righe[0].get("importo_cents") or 0) if parte is None else parte
             pp = getattr(self._sys, "pagamenti_pendenti", None)
             rec = pp.info(rif) if pp is not None else None
             try:
@@ -15743,6 +15873,7 @@ class RouterHTTP:
                              _rif_per_registro(rif),
                              _testo_per_registro(self._fmt_importo(sconto, dj.get("valuta") or "EUR")))
                 return
+            # la stessa chiave per il tutto e per la parte: un credito torna una volta sola
             viral.rendi_credito(host, int(sconto / valore), "reso:" + str(rif))
         except Exception:
             logger.error("CREDITO REFERRAL | codice: credito_non_reso | messaggio: prenotazione "
@@ -19082,7 +19213,8 @@ def _non_sono_dell_host(sistema: Any, r: Dict[str, Any], in_corso: str = "") -> 
         rec = sistema.pagamenti_pendenti.info(r["prenotazione_id"])
         if rec is not None and rec["stato"] == "pagato":
             return r["prenotazione_id"] != in_corso and _aspetta_la_ritenuta(sistema, r)
-        return rec is not None and not quota_dell_host(sistema.garanzia, r, rec["stato"])
+        return rec is not None and not quota_dell_host(sistema.garanzia, r, rec["stato"],
+                                                       getattr(sistema, "finanza", None))
     except Exception:
         logger.error("DEBITO NON SALDATO SU QUESTA RIGA | RIF: %s | codice: compensazione_rinviata "
                      "| messaggio: non si legge se la prenotazione e' ancora pagata",
@@ -19091,7 +19223,11 @@ def _non_sono_dell_host(sistema: Any, r: Dict[str, Any], in_corso: str = "") -> 
 
 
 class _NessunaRigaDaCompensare:
-    """Il registro dei bonifici per una penale che non puo' compensare: tutta a debito."""
+    """Il registro dei bonifici per una penale che non puo' compensare: tutta a debito. Con quello
+    vero dietro: una quota rimasta a meta' (voce 466) si riconosce solo li'."""
+
+    def __init__(self, registro_vero: Any) -> None:
+        self.registro_vero = registro_vero
 
     @staticmethod
     def elenca(*_a: Any, **_k: Any) -> List[Any]:
@@ -19116,7 +19252,7 @@ def _payout_per_penale(sistema: Any, host_id: str) -> Any:
     logger.error("PENALE NON COMPENSATA | HOST_ID: %s | codice: bonifico_forse_gia_partito | "
                  "messaggio: la penale resta a debito e si riscuote piu' avanti",
                  _testo_per_registro(host_id))
-    return _NessunaRigaDaCompensare()
+    return _NessunaRigaDaCompensare(pd)
 
 
 def _penale_finita(fc: Any, rif: str) -> bool:

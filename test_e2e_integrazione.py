@@ -10,6 +10,7 @@ import hmac
 import json
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 
@@ -44,13 +45,15 @@ def _stub_osm(*emails):
 
 class CaptureEmail:
     def __init__(self, esplodi=False):
-        self.inviate = []
+        self.inviate, self.arrivo = [], threading.Condition()
         self._boom = esplodi
 
     def invia(self, dest, oggetto, corpo_html):
         if self._boom:
             raise TimeoutError("SMTP timeout")
-        self.inviate.append((dest, oggetto, corpo_html))
+        with self.arrivo:
+            self.inviate.append((dest, oggetto, corpo_html))
+            self.arrivo.notify_all()
         return True
 
 
@@ -148,6 +151,9 @@ class TestEmailTransazionale(unittest.TestCase):
         cap = CaptureEmail()
         s, _ = self._prenota(self._sistema(cap), "2026-07-05", "2026-07-07")
         self.assertEqual(s, 201)
+        with cap.arrivo:            # la manda un filo a parte: si aspetta il segnale (voce 464)
+            self.assertTrue(cap.arrivo.wait_for(lambda: cap.inviate, timeout=30),
+                            "l'email all'ospite non è partita in 30 secondi")
         self.assertEqual(len(cap.inviate), 1)               # email ricevuta dall'ospite
         self.assertEqual(cap.inviate[0][0], "ospite@x.it")
 

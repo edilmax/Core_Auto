@@ -1678,12 +1678,15 @@ class _LedgerCheEsplode:
             raise RuntimeError("ledger payout giu'")
         return [dict(r) for r in self.righe]
 
-    def imposta_importo(self, pid, minori, solo_se_stato=None):
+    def info(self, pid, solleva=False):
+        return next((dict(r) for r in self.righe if r["prenotazione_id"] == pid), None)
+
+    def imposta_importo(self, pid, minori, solo_se_stato=None, se_minori=None):
         if "imposta_importo" in self.su:
             raise RuntimeError("ledger payout giu'")
         return True
 
-    def rimuovi(self, pid, solo_se_stato=None):
+    def rimuovi(self, pid, solo_se_stato=None, se_minori=None):
         if "rimuovi" in self.su:
             raise RuntimeError("ledger payout giu'")
         return True
@@ -1902,10 +1905,13 @@ class _LedgerConta:
         self.chiamate.append({"host_id": host_id, "stato": stato, "valuta": valuta})
         return [dict(r) for r in self.righe]
 
-    def imposta_importo(self, pid, minori, solo_se_stato=None):
+    def info(self, pid, solleva=False):
+        return next((dict(r) for r in self.righe if r["prenotazione_id"] == pid), None)
+
+    def imposta_importo(self, pid, minori, solo_se_stato=None, se_minori=None):
         return True
 
-    def rimuovi(self, pid, solo_se_stato=None):
+    def rimuovi(self, pid, solo_se_stato=None, se_minori=None):
         return True
 
     def registra_maturato(self, pid, host_id, minori, valuta):
@@ -2052,6 +2058,7 @@ class TestLibroDeiSoldiZoneDiConfine(_BaseFC):
                                         valuta="EUR", payout=p)
         self.assertEqual(1000, primo["offset_cents"], "la prima compensazione non e' avvenuta")
         prima = len(p.chiamate)
+        p.righe[0]["minori"] -= 1000         # come fa il registro vero
         # replay: la penale e' gia' interamente compensata -> residuo 0, niente da fare
         di_nuovo = self.fc.processa_penale(riferimento="R5", host_id="h5", penale_cents=1000,
                                            valuta="EUR", payout=p)
@@ -2537,9 +2544,11 @@ class TestRiscossioneDebitiRamiDErrore(_BaseFC):
         self.assertEqual(self.fc.riscuoti_debiti(host_id="h1", payout=None), zero)
 
     def test_riscuoti_con_debiti_illeggibili_non_inventa_incassi(self):
+        """E lo dice (voce 466): chi manda il bonifico aspetta, non paga un host che forse ci deve."""
         self.fabf.rompi("FROM debiti WHERE host_id=?")
         self.assertEqual(self.fc.riscuoti_debiti(host_id="h1", payout=self.pd),
-                         {"riscossi_cents": 0, "debiti_saldati": 0, "debiti_aperti": 0})
+                         {"riscossi_cents": 0, "debiti_saldati": 0, "debiti_aperti": 0,
+                          "ferme": True})
 
     def test_riscossione_alla_fonte_parziale_poi_totale(self):
         self._debito(cents=1000)
@@ -2603,8 +2612,9 @@ class TestRiscossioneDebitiRamiDErrore(_BaseFC):
     def test_riscuoti_con_ledger_che_solleva_o_non_si_aggiorna(self):
         self._debito(cents=500)
         e = self.fc.riscuoti_debiti(host_id="h1", payout=_LedgerCheEsplode(su=("elenca",)))
+        # voce 466: ci deve dei soldi e le sue righe non si leggono, il suo bonifico aspetta
         self.assertEqual(e, {"riscossi_cents": 0, "debiti_saldati": 0,
-                             "debiti_aperti": 1})
+                             "debiti_aperti": 1, "ferme": True})
         self.pd.registra_maturato("P0", "h1", 800, "EUR")
         self.fabp.rompi("UPDATE payout SET minori=?, ts=?")
         e2 = self.fc.riscuoti_debiti(host_id="h1", payout=self.pd)
@@ -2777,6 +2787,8 @@ class TestCartaEStornoRamiDErrore(_BaseFC):
 
     def test_storno_penale_se_il_ledger_RIFIUTA_laccredito_non_lo_dichiara(self):
         class _LedgerCheDiceNo:
+            info = staticmethod(self.pd.info)        # si legge, e la quota e' uscita davvero
+
             def elenca(self, *a, **k):
                 return []
 
@@ -2820,7 +2832,8 @@ class TestCartaEStornoRamiDErrore(_BaseFC):
         self.pd.registra_maturato("P0", "h1", 5000, "EUR")
         self._debito(cents=1000)
         st = self.fc.storna_penale(nota_id="ND-2027-000001",
-                                   payout=_LedgerCheEsplode(su=("registra_maturato",)))
+                                   payout=_LedgerCheEsplode(righe=self.pd.elenca("h1"),
+                                                            su=("registra_maturato",)))
         self.assertEqual(st["riscosso_cents"], 1000)
         self.assertEqual(st["restituito_in_da_pagare"], 0)   # da rifare: si ritenta lo storno
         # DB2 (8/11): vedi la prova sopra -- 'stornata' qui era il difetto, non la regola

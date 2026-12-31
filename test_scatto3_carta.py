@@ -261,11 +261,11 @@ class _Payout:
         self.chiamate.append({"host_id": host_id, "stato": stato, "valuta": valuta})
         return list(self.righe)
 
-    def imposta_importo(self, pid, n, solo_se_stato=None):
+    def imposta_importo(self, pid, n, solo_se_stato=None, se_minori=None):
         self.impostati.append((pid, n))
         return True
 
-    def rimuovi(self, pid, solo_se_stato=None):
+    def rimuovi(self, pid, solo_se_stato=None, se_minori=None):
         self.tolti.append(pid)
         return True
 
