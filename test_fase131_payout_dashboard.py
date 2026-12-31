@@ -796,5 +796,52 @@ class TestLaPaginaDeiBonificiDellHost(unittest.TestCase):
         self.assertIs(reg.records[-1].exc_info[0], sqlite3.OperationalError)   # col suo perche'
 
 
+class TestIlFrenoSiVedeAncheDaQui(unittest.TestCase):
+    """Voce 470 (31/12). Il giro del Giudice sul blocco dei soldi accende solo i file dedicati, e le
+    prove del freno stanno in `test_freno_bonifici.py`: rovesciando cinque righe di questo modulo
+    (chi e' nuovo, chi si dimentica, chi e' gia' stato guardato) qui restava tutto verde."""
+
+    STORTO, ALTRO = ("R1", "I2", "storto"), ("R2", "I3", "altro")
+
+    def setUp(self):
+        self.pd = crea_payout_dashboard(":memory:", orologio=lambda: 1000)
+        self.pd.inizializza_schema()
+
+    def test_a_una_persona_si_dicono_solo_i_fermi_nuovi(self):
+        self.assertEqual(self.pd.segna_fermi([self.STORTO], True), [self.STORTO])
+        self.assertEqual(self.pd.segna_fermi([self.STORTO, self.ALTRO], True), [self.ALTRO])
+        self.assertEqual(self.pd.segna_fermi([self.STORTO, self.ALTRO], True), [])
+
+    def test_un_conto_guardato_che_c_e_ancora_non_riferma_il_bonifico(self):
+        self.pd.segna_fermi([self.STORTO], True)
+        self.assertIs(self.pd.fermo_guardato(1), True)
+        self.assertEqual(self.pd.segna_fermi([self.STORTO], True), [])
+        self.assertEqual(self.pd.fermi_guardati(), {self.STORTO})
+        self.assertEqual(self.pd.fermo_di("R1"), "")
+
+    def test_un_conto_guardato_che_e_guarito_e_poi_torna_riferma(self):
+        self.pd.segna_fermi([self.STORTO], True)
+        self.assertIs(self.pd.fermo_guardato(1), True)
+        self.pd.segna_fermi([], False)              # giro a meta': non sa se e' guarito
+        self.assertEqual(self.pd.fermi_guardati(), {self.STORTO})
+        self.pd.segna_fermi([], True)               # giro intero: guarito, si dimentica
+        self.assertEqual(self.pd.fermi_guardati(), set())
+        self.assertEqual(self.pd.segna_fermi([self.STORTO], True), [self.STORTO])
+        self.assertEqual(self.pd.fermo_di("R1"), "I2")
+
+    def test_ho_guardato_vale_una_volta_e_resta_scritto(self):
+        self.pd.segna_fermi([self.STORTO, self.ALTRO], True)
+        self.assertEqual([self.pd.fermo_guardato(n) for n in (1, 1, 77)], [True, False, False])
+        self.assertEqual(self.pd.fermi_guardati(), {self.STORTO})
+        self.assertEqual([self.pd.fermo_di(r) for r in ("R1", "R2")], ["", "I3"])
+
+    def test_dimenticare_vale_una_volta_e_non_lascia_niente_scritto(self):
+        self.pd.segna_fermi([self.STORTO, self.ALTRO], True)
+        self.assertEqual([self.pd.fermo_guardato(n, dimentica=True) for n in (1, 1, 77)],
+                         [True, False, False])
+        self.assertEqual(self.pd.fermi_guardati(), set())
+        self.assertEqual([f["chi"] for f in self.pd.fermi_aperti()], ["R2"])
+
+
 if __name__ == "__main__":
     unittest.main()

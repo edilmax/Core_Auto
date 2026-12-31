@@ -1214,6 +1214,20 @@ class TestB1_IlBonificoAllHostSiSegueFinoInBanca(unittest.TestCase):
                 self.assertEqual(r["stato"], "")
                 self.assertEqual(self._numeri(r), vuoti)
 
+    def test_forse_ripartito_lo_dice_solo_un_fallito(self):
+        """Voce 470: chi e' arrivato, in viaggio, stornato o sconosciuto non e' «forse ripartito»."""
+        versato = {"po_1": self._mov(self.PY)}
+        for atteso, s in (
+                ("arrivato", _StripeDeiVersamenti(self._tr(), [self._po("po_1", "paid", 12)], versato)),
+                ("in_viaggio", _StripeDeiVersamenti(self._tr(), [self._po("po_1", "in_transit", 0)],
+                                                    versato)),
+                ("stornato", _StripeDeiVersamenti(self._tr(reversed=True, amount_reversed=412))),
+                ("", _StripeDeiVersamenti(None)),
+                ("", _StripeDeiVersamenti(self._tr(), guasti=("/v1/payouts",)))):
+            with self.subTest(atteso):
+                r = self._stato(s)
+                self.assertEqual((r["stato"], r["forse_ripartito"]), (atteso, False), r)
+
     def test_una_data_d_arrivo_storta_non_diventa_un_giorno(self):
         for storta in (None, "2026-12-09", True, -5):
             with self.subTest(repr(storta)):
