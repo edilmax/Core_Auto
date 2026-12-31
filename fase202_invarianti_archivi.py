@@ -402,6 +402,7 @@ def scansiona_archivi(dir_dati: str, *, ora: Any = None) -> Dict[str, Any]:
              "importi": len(dati["importi"])}
     rapporto = {"violazioni": violazioni, "verificati": verificati, "non_eseguiti": non_eseguiti,
                 "letti": letti, "ciechi": list(dati["ciechi"]),
+                "tabelle_lette": list(dati["tabelle_lette"]),
                 "corpi_illeggibili": sorted(corpi_illeggibili), "ts": ora_ts}
     riga = formatta_riga(rapporto)
     if violazioni:
@@ -409,6 +410,52 @@ def scansiona_archivi(dir_dati: str, *, ora: Any = None) -> Dict[str, Any]:
     else:
         logger.info(riga)
     return rapporto
+
+
+# IL FRENO AI BONIFICI (voce 457). I registri senza i quali non si sa se un bonifico e' giusto.
+_REGISTRI_DEI_SOLDI = ("pendenti", "garanzia", "payout", "libro_giornale")
+_PERCHE_I3 = "pagata senza la prova firmata della prenotazione"
+
+
+def fermi_dei_bonifici(rapporto: Dict[str, Any]) -> Tuple[List[Tuple[str, str, str]], bool]:
+    """Dal giro ai fermi: `([(di chi, codice, perche')], letto tutto)`. Un conto storto di una
+    prenotazione ferma quella; uno che non si sa di chi e', un registro dei soldi non letto (o
+    letto a meta') e un controllo non fatto li fermano tutti (`*`). Le stanze (I1) non sono soldi
+    di un bonifico: le grida il giro, non fermano nessuno."""
+    viol = rapporto["violazioni"]
+    fermi = [(str(rif), "I2", str(perche)) for rif, perche in viol.get("I2") or []]
+    fermi += [(str(rif or "*"), "I3", _PERCHE_I3) for rif in viol.get("I3") or []]
+    fermi += [("*", "I4", "%s = %s" % (dove, valore)) for dove, valore in viol.get("I4") or []]
+    fermi += [(str(rif), "I5", str(perche)) for rif, perche in viol.get("I5") or []]
+    ciechi = set(rapporto["ciechi"])
+    lette = {t.rsplit(".", 1)[1] for t in rapporto["tabelle_lette"]
+             if t.rsplit(".", 1)[0] not in ciechi}
+    buchi = [("*", "non_letto", t) for t in _REGISTRI_DEI_SOLDI if t not in lette]
+    buchi += [("*", "non_verificato", c) for c in CODICI
+              if c != "I1" and c not in rapporto["verificati"]]
+    return fermi + buchi, not buchi
+
+
+def fermi_della_prenotazione(rec: Dict[str, Any], movimenti: List[Dict[str, Any]],
+                             bonifico: int = 0, quota: Optional[int] = None
+                             ) -> List[Tuple[str, str, str]]:
+    """I conti di UNA prenotazione rifatti nel momento di pagarla, con le parole del giro: lo
+    stesso guasto visto da due parti resta un fermo solo. In piu' il `bonifico` che sta per partire
+    non supera quello che l'ospite ha pagato, ne' la `quota` che la garanzia da' all'host col suo
+    credito (`sconto_commissione`); `quota` None = la garanzia non ha deciso, resta il primo."""
+    p = dict(rec, rif=rec["riferimento"])
+    rapporto = {"violazioni": {"I2": _giudica_i2([p], movimenti)[0], "I3": _giudica_i3([p])},
+                "verificati": CODICI, "ciechi": [],
+                "tabelle_lette": ["-." + t for t in _REGISTRI_DEI_SOLDI]}
+    fermi = fermi_dei_bonifici(rapporto)[0]
+    somma = {t: sum(int(m["importo_cents"]) for m in movimenti if m["tipo"] == t)
+             for t in ("incasso", "penale_struttura", "sconto_commissione")}
+    spetta = somma["incasso"] + somma["penale_struttura"]
+    if quota is not None:
+        spetta = min(spetta, quota + somma["sconto_commissione"])
+    if bonifico > spetta:
+        fermi.append((str(p["rif"]), "oltre_dovuto", "bonifico %d, spetta %d" % (bonifico, spetta)))
+    return fermi
 
 
 def formatta_riga(rapporto: Dict[str, Any]) -> str:

@@ -2854,9 +2854,132 @@ CATENA_15 = Catena(
     percorre=percorre_catena_15,
 )
 
+
+# ---------------------------------------------------------------- CATENA 16: i bonifici fermi
+ANELLI_CATENA_16 = ("ferma", "avvisa", "vede", "porta", "mai_da_solo", "riparte", "doppio", "traccia")
+
+
+def percorre_catena_16(b, BH, con_guasto=False):
+    """Il riquadro «Bonifici fermi» (voce 457): un conto dei soldi non torna, il bonifico di quella
+    prenotazione si ferma, il fondatore lo sa, e riparte una volta sola quando una persona ha guardato."""
+    from fase101_stripe_connect import ProviderConnect
+    print("\n--- CATENA 16, «Bonifici fermi»: conto storto -> fermo -> email -> guardato -> pagato ---")
+    elenco, guardato = "/api/admin/bonifici_fermi", "/api/admin/bonifici_fermi/guardato"
+    H, cfg = dict(ADMIN, **IP), b.sis.config
+    capo = getattr(cfg, "email_alert", "") or getattr(cfg, "email_mittente", "") or "info@bookinvip.com"
+    connect_prima, posta_prima = b.sis.connect, b.sis.email_provider
+    stripe, posta = _StripeCheAccetta(), _PostaCheTiene()
+    b.sis.connect = ProviderConnect("sk_test_catena", fetch=stripe.post, fetch_get=stripe.get)
+    b.sis.email_provider = posta
+
+    def fermi(rif):
+        s, c = b.g("GET", elenco, None, H)
+        return [f for f in (c or {}).get("fermi") or [] if f["chi"] in (rif, "*")] if s == 200 else None
+
+    def giro():
+        b.router._freno_ai_bonifici(pausa=lambda _s: None)
+        b.router._ritenta_bonifici_fermi()
+
+    def sposta_il_totale(rif, di):
+        con = sqlite3.connect(b.d + "/p.db")
+        try:
+            with con:
+                corpo = json.loads(con.execute("SELECT corpo_json FROM pendenti WHERE riferimento=?",
+                                               (rif,)).fetchone()[0])
+                corpo["totale_cents"] += di
+                con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?", (json.dumps(corpo), rif))
+        finally:
+            con.close()
+    try:
+        slug = b.alloggio("casa-catena-sedici", 3, "2027-09-01", "2027-09-30")
+        b.sis.registro_host.imposta_stripe_account(b.host_id, "acct_CATENA16")
+        storta, _v = b.pagata(slug, "2027-09-05", "2027-09-07")
+        sana, _v = b.pagata(slug, "2027-09-10", "2027-09-12")
+        if not (storta and sana):
+            raise RuntimeError("il banco non ha prodotto le due prenotazioni pagate")
+        netto = int((b.sis.payout.info(storta) or {}).get("minori") or 0)
+        if con_guasto:
+            # IL GUASTO, sull'ISTANZA: la porta dei bonifici non chiede piu' se i conti tornano.
+            b.router._conti_fermi = lambda *_a: ""
+        sposta_il_totale(storta, 100)
+        for r in (storta, sana):
+            if not b.sis.garanzia.conferma_ospite(r).get("ok"):
+                raise RuntimeError("il banco non ha chiuso la garanzia di una prenotazione")
+        giro()
+        passo("ferma", "il conto storto ferma il bonifico di QUELLA prenotazione, e l'altra e' pagata",
+              netto > 0 and stripe.di(storta) == [] and b.sis.payout.stato_di(storta) == "maturato"
+              and len(stripe.di(sana)) == 1,
+              "partiti: storta=%d sana=%d" % (len(stripe.di(storta)), len(stripe.di(sana))))
+
+        lettere = [x for x in posta.per(capo, 1) if storta in x[2]]
+        passo("avvisa", "parte UNA email, al fondatore, con quella prenotazione dentro",
+              len(lettere) == 1 and "Bonifici fermati" in lettere[0][1], "email=%d" % len(lettere))
+
+        voci = fermi(storta) or []
+        passo("vede", "il riquadro mostra quella prenotazione col conto che non torna, e non quella sana",
+              [(f["chi"], f["codice"]) for f in voci] == [(storta, "I2")] and fermi(sana) == [],
+              "voci=%s" % [f["codice"] for f in voci])
+
+        numero = {"id": voci[0]["id"] if voci else 1}
+        s_senza, _ = b.g("POST", guardato, numero, {})
+        s_solo, c_solo = b.g("POST", guardato, numero, H)
+        passo("porta", "«Ho guardato» senza chiave 401, senza secondo fattore 403, e il fermo resta",
+              s_senza == 401 and s_solo == 403 and (c_solo or {}).get("errore") == "bunker_richiesto"
+              and fermi(storta) == voci != [], "senza=%s solo_admin=%s" % (s_senza, s_solo))
+
+        sposta_il_totale(storta, -100)
+        giro()
+        passo("mai_da_solo", "il conto torna a posto e il giro ripassa: senza una persona non parte lo stesso, "
+                             "e non arriva una seconda email",
+              stripe.di(storta) == [] and fermi(storta) == voci != []
+              and len([x for x in posta.lettere if storta in x[2]]) == 1,
+              "partiti=%d" % len(stripe.di(storta)))
+
+        (s_g, c_g), reg = _registro_di(lambda: b.g("POST", guardato, numero, BH))
+        fermo_dopo, partiti_prima = fermi(storta), len(stripe.di(storta))
+        giro()
+        pagati = stripe.di(storta)
+        passo("riparte", "«Ho guardato» risponde 200 e non paga niente; il giro dopo fa partire il bonifico, "
+                         "al centesimo",
+              s_g == 200 and (c_g or {}).get("stato") == "guardato" and fermo_dopo == []
+              and partiti_prima == 0 and [t["amount"] for t in pagati] == [netto],
+              "http=%s partiti=%s netto=%s" % (s_g, [t["amount"] for t in pagati], netto))
+
+        s_due, c_due = b.g("POST", guardato, numero, BH)
+        giro()
+        passo("doppio", "un secondo clic risponde 409 'gia_guardato' e un altro giro non paga due volte",
+              s_due == 409 and (c_due or {}).get("errore") == "gia_guardato"
+              and len(stripe.di(storta)) == 1 and stripe.inattesi == [],
+              "secondo=%s partiti=%d inattesi=%s" % (s_due, len(stripe.di(storta)), stripe.inattesi))
+
+        tracce = [r for r in reg if "ADMIN_ACTION" in r and "bonifico_fermo_guardato" in r
+                  and IP["X-Forwarded-For"] in r]
+        passo("traccia", "il gesto lascia UNA riga con CHI (ip) e quale fermo ha tolto",
+              len(tracce) == 1 and "OGGETTO: %d " % numero["id"] in tracce[0],
+              "righe durante il gesto=%d, ADMIN_ACTION con ip=%d" % (len(reg), len(tracce)))
+    finally:
+        b.router.__dict__.pop("_conti_fermi", None)
+        b.sis.connect, b.sis.email_provider = connect_prima, posta_prima
+        b.sis.registro_host.imposta_stripe_account(b.host_id, "")
+
+
+CATENA_16 = Catena(
+    voce="Bonifici fermi: elenco e Ho guardato",
+    rotte=("/api/admin/bonifici_fermi", "/api/admin/bonifici_fermi/guardato"),
+    anelli=ANELLI_CATENA_16,
+    bottone="apro il riquadro «Bonifici fermi», leggo quale conto non torna e di quale prenotazione, e dopo aver "
+            "guardato premo «Ho guardato»: la riga sparisce e il giro orario fa ripartire quel bonifico",
+    soldi="il pulsante non muove denaro: toglie il fermo. Il bonifico parte dal giro orario, con le guardie di "
+          "sempre, una volta sola e al centesimo",
+    archivio="scrive l'ora in cui una persona ha guardato nel registro dei bonifici (tabella `freno_bonifici`). "
+             "La traccia del gesto va nel registro, anello [traccia]",
+    percorre=percorre_catena_16,
+)
+
 #  ⛔ Una rotta qui che la pagina non nomina piu' e' ROSSA (dichiarazione invecchiata).
 CATENE = {rotta: cat for cat in (CATENA_1, CATENA_2, CATENA_3, CATENA_4, CATENA_5, CATENA_6, CATENA_7, CATENA_8,
-                                 CATENA_9, CATENA_10, CATENA_11, CATENA_12, CATENA_13, CATENA_14, CATENA_15)
+                                 CATENA_9, CATENA_10, CATENA_11, CATENA_12, CATENA_13, CATENA_14, CATENA_15,
+                                 CATENA_16)
           for rotta in cat.rotte}
 
 #  Ogni BOTTONE e ogni CAMPO della pagina va attribuito: alla rotta che il gesto attraversa
@@ -2908,6 +3031,8 @@ BOTTONI = {
     "decidiSegnalazione()": "/api/admin/segnalazioni/decidi",   # x2: accogli · respingi
     "#btnParita": "/api/admin/parita",
     "salvaPrezzo()": "/api/admin/parita",             # x2: salva il confronto · li' non c'e'
+    "#btnBonificiFermi": "/api/admin/bonifici_fermi",
+    "hoGuardato()": "/api/admin/bonifici_fermi/guardato",   # voce 457: una riga, un pulsante
 }
 
 CAMPI = {

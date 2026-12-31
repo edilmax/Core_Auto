@@ -390,7 +390,13 @@ class TestDebtStatus(unittest.TestCase):
                          (self.pd.info(vecchia)["minori"],
                           [d["residuo_cents"] for d in self.fc.debiti_host(self.hid, stato="aperto")]),
                          "DEBITO SALDATO CON SOLDI GIA' USCITI")
-        self.assertEqual([dovuto], [t[1] for t in self.fcn.transfers])
+        # voce 457: finche' non si sa se un altro bonifico e' gia' uscito non parte niente; il giro
+        # dopo il registro si legge, e parte intero (il debito aspetta un altro bonifico).
+        self.assertEqual([] if volte else [dovuto], [t[1] for t in self.fcn.transfers])
+        if volte:
+            self.assertEqual("maturato", self.pd.stato_di(nuova))
+            self.r._trasferisci_all_host(nuova, dovuto)
+            self.assertEqual([dovuto], [t[1] for t in self.fcn.transfers])
 
     def test_374_un_registro_illeggibile_non_salda_il_debito_su_soldi_gia_usciti(self):
         self._debito_e_un_bonifico_con_la_risposta_persa(volte=1)

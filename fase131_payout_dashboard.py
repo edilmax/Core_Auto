@@ -12,7 +12,7 @@ import logging
 import re
 import sqlite3
 import time
-from typing import Any, Callable, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 logger = logging.getLogger("core_auto.payout_dashboard")
 
@@ -111,6 +111,13 @@ class PayoutDashboard:
                 if "a_mano" not in colonne:
                     con.execute("ALTER TABLE payout ADD COLUMN a_mano "
                                 "INTEGER NOT NULL DEFAULT 0")
+                # IL FRENO AI BONIFICI (voce 457): i conti che non tornano, uno per riga, accanto
+                # ai bonifici che fermano. `chi` = la prenotazione, '*' = tutti. Una riga resta
+                # finche' una persona ha guardato, anche se i conti tornano e dopo un riavvio.
+                con.execute("""CREATE TABLE IF NOT EXISTS freno_bonifici (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, chi TEXT NOT NULL,
+                    codice TEXT NOT NULL, perche TEXT NOT NULL, dal_ts INTEGER NOT NULL,
+                    guardato_ts INTEGER NOT NULL DEFAULT 0, UNIQUE(chi, codice, perche))""")
                 # MIGRAZIONE DEI DATI (2026-07-29). Il fix di `_norm_valuta` ha corretto
                 # solo le scritture NUOVE: le righe gia' in archivio, scritte con
                 # `valuta.upper()` senza strip, restano con ' EUR '. `riepilogo` raggruppa
@@ -477,6 +484,72 @@ class PayoutDashboard:
     def da_pagare(self, host_id: str, valuta: str) -> int:
         rie = self.riepilogo(host_id).get(_norm_valuta(valuta), {})
         return rie.get("maturato", 0) + rie.get("in_transito", 0)
+
+    # ── IL FRENO AI BONIFICI (voce 457) ── un archivio che non si legge o non si scrive SOLLEVA:
+    # chi paga deve poter distinguere «nessun fermo» da «non lo so».
+    def segna_fermi(self, fermi: List[Tuple[str, str, str]], letto_tutto: bool
+                    ) -> List[Tuple[str, str, str]]:
+        """Scrive i fermi `(chi, codice, perche')` e torna solo i NUOVI (gli unici da dire a una
+        persona). Dopo un giro che ha letto tutto dimentica quelli gia' guardati che non ci sono
+        piu': se lo stesso guasto torna, riferma. Quelli non guardati restano sempre, e cosi'
+        `oltre_dovuto`: quel conto lo rifa' solo chi paga, il giro non sa se c'e' ancora."""
+        con = self._apri()
+        try:
+            with con:
+                nuovi = [f for f in fermi if con.execute(
+                    "INSERT OR IGNORE INTO freno_bonifici(chi, codice, perche, dal_ts) "
+                    "VALUES(?,?,?,?)", (*f, int(self._now()))).rowcount == 1]
+                if letto_tutto:
+                    for (n, *f) in con.execute(
+                            "SELECT id, chi, codice, perche FROM freno_bonifici "
+                            "WHERE guardato_ts>0 AND codice<>'oltre_dovuto'").fetchall():
+                        if tuple(f) not in fermi:
+                            con.execute("DELETE FROM freno_bonifici WHERE id=?", (n,))
+            return nuovi
+        finally:
+            con.close()
+
+    def fermo_di(self, prenotazione_id: str) -> str:
+        """Il codice del primo conto che ferma questo bonifico; '' = nessuno."""
+        con = self._apri()
+        try:
+            r = con.execute("SELECT codice FROM freno_bonifici WHERE chi IN (?,'*') AND "
+                            "guardato_ts=0 ORDER BY id LIMIT 1", (prenotazione_id,)).fetchone()
+            return r[0] if r else ""
+        finally:
+            con.close()
+
+    def fermi_aperti(self) -> List[Dict[str, Any]]:
+        con = self._apri()
+        try:
+            return [{"id": r[0], "chi": r[1], "codice": r[2], "perche": r[3], "dal_ts": r[4]}
+                    for r in con.execute("SELECT id, chi, codice, perche, dal_ts FROM "
+                                         "freno_bonifici WHERE guardato_ts=0 ORDER BY id")]
+        finally:
+            con.close()
+
+    def fermi_guardati(self) -> Set[Tuple[str, str, str]]:
+        """I conti storti `(chi, codice, perche')` che una persona ha gia' guardato."""
+        con = self._apri()
+        try:
+            return set(con.execute("SELECT chi, codice, perche FROM freno_bonifici "
+                                   "WHERE guardato_ts>0"))
+        finally:
+            con.close()
+
+    def fermo_guardato(self, id_fermo: int, dimentica: bool = False) -> bool:
+        """Una persona ha guardato questo conto. True solo la prima volta. `dimentica=True` per
+        un registro che non si leggeva: non e' un conto da ricordare, se ricapita riferma."""
+        con = self._apri()
+        try:
+            with con:
+                if dimentica:
+                    return con.execute("DELETE FROM freno_bonifici WHERE id=? AND guardato_ts=0",
+                                       (id_fermo,)).rowcount == 1
+                return con.execute("UPDATE freno_bonifici SET guardato_ts=? WHERE id=? AND "
+                                   "guardato_ts=0", (int(self._now()), id_fermo)).rowcount == 1
+        finally:
+            con.close()
 
 
 def _valuta(v: Any) -> bool:

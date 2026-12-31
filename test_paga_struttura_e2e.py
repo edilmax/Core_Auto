@@ -1499,10 +1499,10 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
                 self.assertEqual(self.r._matura_penali_struttura(), 0)
 
     def test_il_giro_orario_matura_le_penali_e_poi_paga_anche_se_un_passo_prima_esplode(self):
-        """Il collegamento: il giro vive dentro `servi()`, quindi si eseguono i suoi primi tre
-        passi presi dal sorgente vero, con un router finto. Voce 351 (26/12): in mezzo si finiscono
-        le cancellazioni a meta', PRIMA dei bonifici fermi (una garanzia gia' divisa con la riga
-        ancora piena pagherebbe l'host per intero)."""
+        """Il collegamento: il giro vive dentro `servi()`, quindi si eseguono i suoi primi passi,
+        presi dal sorgente vero, con un router finto. Voce 351 (26/12): in mezzo si finiscono le
+        cancellazioni a meta', PRIMA dei bonifici fermi (una garanzia gia' divisa con la riga
+        ancora piena pagherebbe l'host per intero). Voce 457: il freno PRIMA di tutti."""
         import ast
         with open(fase83_server.__file__, encoding="utf-8") as f:
             albero = ast.parse(f.read())
@@ -1510,10 +1510,10 @@ class TestLaPenaleInStrutturaVaAllHost(_BancoSoldiStruttura):
                 if isinstance(n, ast.FunctionDef) and n.name == "_tick_garanzia"]
         ciclo = [n for n in tick[0].body if isinstance(n, ast.While)][0]
         # fra < >: la copertura cerca su disco ogni altro nome e si ferma se non lo trova
-        passi = compile(ast.Module(body=ciclo.body[:3], type_ignores=[]), "<giro>", "exec")
-        ordine = ["_matura_penali_struttura", "_finisci_cancellazioni_a_meta",
-                  "_ritenta_bonifici_fermi"]
-        for rotto in (None, ordine[0], ordine[1]):
+        passi = compile(ast.Module(body=ciclo.body[:4], type_ignores=[]), "<giro>", "exec")
+        ordine = ["_freno_ai_bonifici", "_matura_penali_struttura",
+                  "_finisci_cancellazioni_a_meta", "_ritenta_bonifici_fermi"]
+        for rotto in (None, ordine[0], ordine[1], ordine[2]):
             router = mock.Mock()
             if rotto:
                 getattr(router, rotto).side_effect = RuntimeError("passo fermo")

@@ -18,9 +18,13 @@ import shutil
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from fase81_bootstrap_casavip import ConfigCasaVIP, crea_sistema
 import fase186_guardiano as G
+import fase202_invarianti_archivi as archivi
+import fase83_server
+from test_freno_bonifici import _BancoDelFreno
 
 
 class _Base(unittest.TestCase):
@@ -1330,6 +1334,34 @@ class TestNonSollevaMai(_Base):
         except Exception as e:
             self.fail("il guardiano solleva su sistema rotto: %s" % e)
         self.assertIsInstance(rep, dict)
+
+
+class TestIlFrenoRileggeIContiSeNessunoGliDiceDiNo(_BancoDelFreno):
+    """Voce 457. Sta qui, e non con le altre in `test_freno_bonifici`, perche' il Giudice accende
+    otto file per riga e su queste righe interroga il Guardiano."""
+
+    def test_chi_non_dice_di_aver_letto_i_conti_li_fa_rileggere(self):
+        rif = self._pronta()
+        rec = self.sis.pagamenti_pendenti.info(rif)
+        netto = int(self.sis.payout.info(rif)["minori"])
+        self.r._freno_ai_bonifici()
+        self.assertEqual("", self.r._conti_fermi(rif, rec), "a conti sani non ferma nessuno")
+        self._segno_meno()
+        with fase83_server._BONIFICI_LOCK, self.assertLogs("core_auto.server", "ERROR"):
+            self.assertEqual("conti_da_rileggere", self.r._conti_fermi(rif, rec))
+            self.assertEqual("conti_non_tornano",
+                             self.r._trasferisci_sotto_chiave(rif, netto, False, False))
+            self.assertEqual([], self._pagati(), "pagato senza rileggere i conti di tutti")
+            self.r._trasferisci_sotto_chiave(rif, netto, False, False, conti_letti=True)
+        self.assertEqual([rif], self._pagati(), "a fermarlo era solo la rilettura")
+
+    def test_dopo_24_ore_il_giro_paga_coi_conti_che_ha_appena_letto(self):
+        rif, _ = self._bonifico_con(self.stripe)             # l'ospite non dice niente
+        with mock.patch.object(archivi, "scansiona_archivi",
+                               side_effect=archivi.scansiona_archivi) as letture:
+            self.r._sblocca_garanzie_scadute(ora_ts=int(time.time()) + 900 * 86400)
+        self.assertEqual(([rif], 0), (self._pagati(), letture.call_count),
+                         "una lettura di tutti gli archivi per ogni bonifico del giro")
 
 
 if __name__ == "__main__":

@@ -941,11 +941,16 @@ class TestContrattoPayoutFase131(BaseContratto, unittest.TestCase):
                    "ritenuta_cents INTEGER NOT NULL",
                    # CR2 (12/12): preso a mano da una persona, scritto con lo stato
                    "a_mano INTEGER NOT NULL"),
+        # voce 457 (30/12): i conti che non tornano, finche' una persona non li ha guardati
+        "freno_bonifici": ("id INTEGER PK1", "chi TEXT NOT NULL", "codice TEXT NOT NULL",
+                           "perche TEXT NOT NULL", "dal_ts INTEGER NOT NULL",
+                           "guardato_ts INTEGER NOT NULL"),
     }
     INDICI = {"ix_payout_host": "CREATE INDEX ix_payout_host ON payout(host_id)"}
-    UNICI = {"payout": ("pk(prenotazione_id)",)}
-    CHECK = {"payout": ()}
-    FK = {"payout": ()}
+    UNICI = {"payout": ("pk(prenotazione_id)",),
+             "freno_bonifici": ("unique(chi, codice, perche)",)}
+    CHECK = {"payout": (), "freno_bonifici": ()}
+    FK = {"payout": (), "freno_bonifici": ()}
     TRIGGER = {}
     DENARO = ("payout.minori", "payout.ritenuta_cents")
 
@@ -960,14 +965,16 @@ class TestContrattoPayoutFase131(BaseContratto, unittest.TestCase):
         archivio.aggiorna_stato("BV-2026-000118", "in_transito")
         archivio.aggiorna_stato("BV-2026-000118", "pagato")
         info = archivio.info("BV-2026-000117")
+        archivio.segna_fermi([("BV-2026-000117", "I2", "conto storto")], True)
         return {"minori": info["minori"], "valuta": info["valuta"],
                 "stato": info["stato"], "host": info["host_id"],
+                "fermo": archivio.fermo_di("BV-2026-000117"),
                 "da_pagare": archivio.da_pagare("h_a1b2c3d4", "EUR"),
                 "prodotti": archivio.conta_pagati("h_a1b2c3d4")}
 
     def atteso_esercizio(self):
         # solo il 'maturato' e' ancora da pagare: il 'pagato' e' gia' uscito
-        return {"minori": 34040, "valuta": "EUR", "stato": "maturato",
+        return {"minori": 34040, "valuta": "EUR", "stato": "maturato", "fermo": "I2",
                 "host": "h_a1b2c3d4", "da_pagare": 34040, "prodotti": 2}
 
 

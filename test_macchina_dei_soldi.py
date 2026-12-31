@@ -125,7 +125,8 @@ CHI_SCRIVE_UN_DOVUTO = ("ospite_cancella", "host_cancella", "admin_rimborso",
 
 # Quello che `_tick_garanzia` (fase83_server.avvia_server) chiama, in ordine. La copia e' in
 # `Corsa.giro_orario`; `test_A_...` la confronta col vivo.
-GIRO_ORARIO_COPIATO = ("_matura_penali_struttura", "_finisci_cancellazioni_a_meta",
+GIRO_ORARIO_COPIATO = ("_freno_ai_bonifici",
+                       "_matura_penali_struttura", "_finisci_cancellazioni_a_meta",
                        "_ritenta_bonifici_fermi", "_incassa_blocchi",
                        "_subentro_per_disaccordo", "_sblocca_garanzie_scadute",
                        "_pulizia_uploads_se_ora", "_conservazione_se_ora",
@@ -579,6 +580,7 @@ class Corsa:
         """COPIA di `_tick_garanzia` (fase83_server.avvia_server), nello stesso ordine; il
         confronto col vivo e' `test_A`. Piu' lo spazzino dei blocchi non pagati (`_tick_hold`)."""
         P, r, sis = _P, self.r, self.sis
+        r._freno_ai_bonifici(pausa=lambda _s: None)  # voce 457: qui i conti tornano sempre
         r._matura_penali_struttura()                 # voce 316: qui la prenotazione e' online
         r._finisci_cancellazioni_a_meta()            # voce 351: qui nessuno muore a meta'
         r._ritenta_bonifici_fermi()                  # R3 (21/10): Stripe non ritenta da solo
@@ -966,7 +968,7 @@ def _guasti():
          "_incassa_blocchi", lambda self, ora_ts=None: {},
          ("lontano", "flessibile", "no", "piccolo"), (), "FINE_CORSA"),
         ("il bonifico automatico non parte piu' (l'host collegato resta 'maturato')",
-         "_trasferisci_all_host", lambda self, rif, importo_cents, penale=False: None,
+         "_trasferisci_all_host", lambda self, rif, importo_cents, **_k: None,
          ("vicino", "flessibile", "si", "piccolo"), (), "FINE_CORSA"),
         ("il bonifico non si lega piu' all'addebito dell'ospite (esce dal saldo, che e' zero)",
          "_addebito_del_pagamento", lambda self, rec: "",
