@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess  # nosec B404 - lancia solo node con lo script scritto nella prova
 import tempfile
+import time
 import unittest
 
 RADICE = os.path.dirname(os.path.abspath(__file__))
@@ -774,6 +775,257 @@ console.log(JSON.stringify(ris.innerHTML));
         scritto = self._nessuno_vicino('<img src=x onerror=alert(1)>')
         self.assertNotIn('<img', scritto)
         self.assertIn('&lt;img', scritto)
+
+
+class TestOgniBonificoColSuoDettaglio(unittest.TestCase):
+    """Voce 307. L'host legge ogni bonifico: quale prenotazione, quanto, quando e' partito, a che
+    punto e'. Le funzioni vere di `host.html` si ESEGUONO (node, con `app.js` vero) e le risposte
+    del server sono finte; la pagina intera la guarda `collaudi/esame_bonifici_host.py`."""
+
+    LINGUE = ('it', 'en', 'es', 'fr', 'de', 'pt', 'ja', 'zh')
+    # il 3 gennaio a mezzanotte UTC: a Los Angeles e' ancora il 2, e la banca lavora per giorni
+    ARRIVO = 1798934400
+
+    def _esegui(self, lingua, corpo, fuso='Europe/Rome'):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest("Node non installato: la pagina non si puo' eseguire qui")
+        html = _leggi('host.html')
+        prova = """
+const window = {}; %s
+const BV = window.BV; %s
+let LANG = '%s'; const T = k => BV.t(TR, LANG, k), escH = BV.esc, fmt = BV.money;
+const fraseErrore = c => BV.fraseErrore(c, LANG), authHeaders = () => ({'X-Host-Token': 't'});
+// una pagina ridotta all'osso: ogni nodo ricorda che cosa ci si scrive, e un elenco i suoi riquadri
+const nodi = {}, chieste = []; let risponde = () => ({});
+function nodo() {
+  let h = ''; const n = {style: {}, value: '', open: false, figli: []};
+  Object.defineProperty(n, 'innerHTML', {get: () => h, set: v => { h = v;
+    n.figli = [...v.matchAll(/<details class="bonUno"/g)].map(() => ({open: false, lastElementChild: nodo()})); }});
+  n.querySelectorAll = () => n.figli; return n;
+}
+const document = {getElementById: id => nodi[id] || (nodi[id] = nodo())};
+const getJson = async p => { chieste.push(p); return risponde(p); };
+%s
+const testo = h => h.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim();
+(async () => { console.log(JSON.stringify(await (async () => { %s })())); })();
+""" % (_leggi('app.js'), html[html.index('const TR = {'):html.index('const SUPP = ')], lingua,
+            html[html.index('async function caricaPayout('):html.index('async function caricaRichieste(')],
+            corpo)
+        with tempfile.TemporaryDirectory() as cartella:      # troppo lungo per `node -e`
+            copione = os.path.join(cartella, 'prova.js')
+            with io.open(copione, 'w', encoding='utf-8') as f:
+                f.write(prova)
+            esito = subprocess.run([node, copione], capture_output=True, text=True,  # nosec B603  # noqa: S603
+                                   encoding='utf-8', timeout=60, env=dict(os.environ, TZ=fuso))
+        self.assertEqual('', esito.stderr[-900:])
+        return json.loads(esito.stdout)
+
+    # il 31 dicembre in tutti e due i fusi delle prove
+    PARTENZA = 1798711200
+    PASSATO, LONTANO = 1600000000, 4102444800       # una data gia' passata (2020) e una no (2100)
+
+    def _uno(self, da_noi='pagato', a_mano=False, valuta='EUR', aspetta='', **stripe):
+        """La risposta del server su un bonifico; `stripe` = i campi che dice Stripe (nessuno: non gli si chiede)."""
+        b = {'riferimento': 'abcd1234ef', 'codice': 'BVIP-ABCD-1234', 'alloggio': 'Casa al mare',
+             'check_in': '2026-12-20', 'check_out': '2026-12-23', 'importo_cents': 17400,
+             'valuta': valuta, 'stato': da_noi, 'ts': self.PARTENZA, 'a_mano': a_mano,
+             'penale_resa': False, 'aspetta': aspetta}
+        s = dict({'stato': 'in_viaggio', 'numero': 'tr_1', 'nel_saldo': False, 'importo_cents': 17400,
+                  'valuta': valuta, 'partito_ts': self.PARTENZA, 'arrivo_ts': 0}, **stripe) if stripe else None
+        return {'bonifico': b, 'stripe': s, 'combacia': True if s else None}
+
+    def test_ogni_caso_ha_la_sua_frase_in_ogni_lingua(self):
+        casi = {'non pagato': self._uno('in_attesa'), 'maturato': self._uno('maturato'),
+                'aspetta la partita iva': self._uno('maturato', aspetta='partita_iva'),
+                'aspetta il conto': self._uno('maturato', aspetta='conto'),
+                'aspetta la verifica': self._uno('maturato', aspetta='verifica'),
+                'aspetta i dati fiscali': self._uno('maturato', aspetta='dati_fiscali'),
+                'aspetta noi': self._uno('maturato', aspetta='a_mano'),
+                'lo controlliamo noi': self._uno('maturato', aspetta='controllo'),
+                'Stripe controlla il conto': self._uno('maturato', aspetta='stripe_controlla'),
+                'il conto non si sa': self._uno('maturato', aspetta='non_lo_so'),
+                'fallito, forse rifatto': self._uno(stato='forse_ripartito'),
+                'fermo': self._uno('trattenuto'), 'pagato a mano': self._uno('pagato', a_mano=True),
+                'nel saldo': self._uno(nel_saldo=True),
+                'in viaggio': self._uno(stato='in_viaggio', arrivo_ts=self.LONTANO),
+                'doveva arrivare': self._uno(stato='in_viaggio', arrivo_ts=self.PASSATO),
+                'su un altro conto': self._uno(stato='altro_conto'),
+                'arrivato': self._uno(stato='arrivato', arrivo_ts=self.PASSATO),
+                'fallito': self._uno(stato='fallito', arrivo_ts=self.PASSATO),
+                'stornato': self._uno(stato='stornato'), 'non si sa': self._uno(stato=''),
+                'non si sa, senza numeri': dict(self._uno(), stripe={'stato': ''})}
+        for lingua in self.LINGUE:
+            frasi = self._esegui(lingua, 'const c = %s; const f = {}; for (const k in c) '
+                                 'f[k] = [fraseBonifico(c[k].bonifico, c[k].stripe), testo(bonDettaglio(c[k]))];'
+                                 ' return f;' % json.dumps(casi))
+            with self.subTest(lingua):
+                self.assertEqual(frasi['non si sa'][0], frasi['non si sa, senza numeri'][0])
+                sole = {k: v[0] for k, v in frasi.items() if k != 'non si sa, senza numeri'}
+                self.assertEqual(len(sole), len(set(sole.values())), sole)      # nessuna frase per due casi
+                for nome, (frase, intero) in frasi.items():
+                    self.assertTrue(frase.strip(), nome)
+                    self.assertTrue(intero.startswith(frase), nome)
+                    for guasto in ('undefined', 'null', 'NaN', 'Invalid', 'bon_', 'in_viaggio'):
+                        self.assertNotIn(guasto, intero, nome)
+
+    def test_a_mano_la_frase_segue_a_che_punto_e(self):
+        """Pagato a mano non vuol dire per sempre «lo paghiamo noi»: se poi si ferma e' fermo, se e'
+        fatto e' fatto. E il giorno dell'arrivo previsto non e' ancora un ritardo."""
+        oggi = int(time.time()) // 86400 * 86400
+        casi = [self._uno('trattenuto', a_mano=True), self._uno('in_transito', a_mano=True),
+                self._uno('pagato', a_mano=True), self._uno('in_transito', stato='in_viaggio', arrivo_ts=oggi),
+                self._uno('in_transito', stato='in_viaggio', arrivo_ts=oggi - 2 * 86400)]
+        frasi, testi = self._esegui('it', 'return [%s.map(d => fraseBonifico(d.bonifico, d.stripe)), ["bon_f_trat",'
+                                    ' "bon_a_mano", "bon_a_mano_ok", "bon_f_via", "bon_f_passata"].map(T)];'
+                                    % json.dumps(casi))
+        self.assertEqual(testi, frasi)
+
+    def test_la_penale_che_torna_non_e_una_prenotazione_senza_casa(self):
+        righe = self._elenco("""risponde = () => pagina(1, 1); await caricaBonifici(1);
+  return [testo(document.getElementById('bon_lista').innerHTML), T('bon_penale')];""", penale_resa=True, alloggio='',
+                             check_in='', check_out='', stato='maturato', aspetta='a_mano')
+        self.assertTrue(righe[0].startswith(righe[1] + ' € 174.00 BVIP-0000 '), righe)
+
+    def test_le_otto_lingue_dicono_cose_diverse(self):
+        # una chiave mancante in una lingua cade sull'inglese: qui si vede
+        chiavi = ['bon_apri', 'bon_cerca', 'bon_nessuno', 'bon_f_mat', 'bon_f_trat', 'bon_a_mano',
+                  'bon_f_boh', 'bon_f_saldo', 'bon_f_via', 'bon_f_arr', 'bon_f_fal', 'bon_f_sto',
+                  'bon_l_str', 'bon_l_par', 'bon_l_arr', 'bon_l_num', 'bon_l_agg', 'bon_diverso',
+                  'bon_p_iva', 'bon_p_conto', 'bon_p_ver', 'bon_p_dati', 'bon_a_mano_ok', 'bon_f_conto',
+                  'bon_f_passata', 'bon_penale', 'bon_p_str', 'bon_p_boh', 'bon_f_rif', 'bon_p_noi']
+        testi = {n: self._esegui(n, 'return %s.map(T);' % json.dumps(chiavi)) for n in self.LINGUE}
+        for i, chiave in enumerate(chiavi):
+            with self.subTest(chiave):
+                self.assertEqual(8, len({testi[n][i] for n in self.LINGUE}), [testi[n][i] for n in self.LINGUE])
+
+    def test_i_numeri_sono_quelli_di_stripe_e_lo_yen_non_ha_centesimi(self):
+        d = self._uno(valuta='JPY', arrivo_ts=self.ARRIVO)
+        for fuso in ('America/Los_Angeles', 'Asia/Tokyo'):
+            t = self._esegui('it', 'return testo(bonDettaglio(%s));' % json.dumps(d), fuso)
+            with self.subTest(fuso):
+                self.assertEqual(2, t.count('¥ 17400'), t)          # la nostra cifra e quella di Stripe
+                self.assertIn('3 gennaio 2027', t)                 # il giorno della banca, da ogni fuso
+                self.assertIn('tr_1', t)
+                self.assertRegex(t, r'31 dicembre 2026[^0-9]+\d\d:\d\d')     # la partenza ha anche l'ora
+
+    def test_una_cifra_diversa_da_quella_di_stripe_si_vede(self):
+        d = dict(self._uno(importo_cents=17000), combacia=False)
+        t = self._esegui('it', 'return [testo(bonDettaglio(%s)), T("bon_diverso"), testo(bonDettaglio(%s))];'
+                         % (json.dumps(d), json.dumps(dict(d, combacia=None))))
+        self.assertIn('€ 174.00', t[0])
+        self.assertIn('€ 170.00', t[0])
+        self.assertIn(t[1], t[0])
+        self.assertNotIn(t[1], t[2])
+
+    ELENCO = """const uno = %s; const pagina = (n, tot) => ({bonifici: Array.from({length: n}, (_, i) =>
+  ({...uno, riferimento: 'rif' + i, codice: 'BVIP-000' + i})), totale: tot, page: 1, pagine: Math.ceil(tot / 10), limit: 10});
+"""
+
+    def _elenco(self, corpo, lingua='it', **uno):
+        return self._esegui(lingua, self.ELENCO % json.dumps(dict(self._uno()['bonifico'], **uno)) + corpo)
+
+    def test_un_guasto_non_sembra_nessun_incasso(self):
+        rotto, vuoto, cerca = self._elenco("""
+  const box = document.getElementById('bon_lista'), esiti = [];
+  risponde = () => ({errore: 'service_unavailable', _http: 503}); await caricaBonifici(1); esiti.push(testo(box.innerHTML));
+  risponde = () => pagina(0, 0); await caricaBonifici(1); esiti.push(testo(box.innerHTML));
+  document.getElementById('bon_cerca').value = 'BVIP-ZZ'; await caricaBonifici(1); esiti.push(testo(box.innerHTML));
+  return esiti;""")
+        self.assertTrue(rotto.startswith('⚠️'), rotto)
+        self.assertEqual('Nessun incasso ancora.', vuoto)
+        self.assertNotIn(cerca, (rotto, vuoto, ''))
+
+    def test_l_elenco_dice_quale_prenotazione_quanto_e_a_che_punto(self):
+        t, crudo, chieste = self._elenco("""
+  risponde = () => pagina(2, 12); document.getElementById('bon_cerca').value = ' BVIP-A5 & ';
+  await caricaBonifici(1); const h = document.getElementById('bon_lista').innerHTML;
+  return [testo(h), h, chieste];""", alloggio='<img src=x onerror=alert(1)>', stato='trattenuto')
+        for pezzo in ('BVIP-0000', 'BVIP-0001', '€ 174.00', '20 dic 2026', '23 dic 2026', 'Fermo', '1 di 2'):
+            self.assertIn(pezzo, t)
+        self.assertNotIn('<img', crudo)
+        self.assertEqual(['/api/host/bonifici?page=1&cerca=BVIP-A5%20%26'], chieste)
+
+    def test_il_dettaglio_si_chiede_solo_aprendolo_e_l_errore_sta_li(self):
+        prima, dopo, rotto, chieste = self._elenco("""
+  risponde = () => pagina(2, 2); await caricaBonifici(1); chieste.length = 0;
+  const [a, b] = document.getElementById('bon_lista').figli; const prima = [a, b].map(x => x.lastElementChild.innerHTML);
+  risponde = () => (%s); a.open = true; await a.ontoggle(); a.open = false; await a.ontoggle();
+  risponde = () => ({errore: 'rete_lenta'}); b.open = true; await b.ontoggle();
+  return [prima, testo(a.lastElementChild.innerHTML), testo(b.lastElementChild.innerHTML), chieste];"""
+                                                    % json.dumps(self._uno(nel_saldo=True)))
+        self.assertEqual(['', ''], prima)
+        self.assertIn('€ 174.00', dopo)
+        self.assertTrue(rotto.startswith('⚠️'), rotto)
+        self.assertEqual(['/api/host/bonifico?rif=rif0', '/api/host/bonifico?rif=rif1'], chieste)
+
+    def test_riaperto_non_si_richiede_ma_quello_che_non_si_e_letto_si(self):
+        # un bonifico pronto e non partito dice «riprova piu' tardi» o «lo leggi qui appena abbiamo finito»
+        chieste = self._elenco("""
+  risponde = () => pagina(6, 6); await caricaBonifici(1); chieste.length = 0;
+  const righe = document.getElementById('bon_lista').figli, esiti = [%s, %s, %s, {errore: 'rete_lenta'}, %s, %s];
+  for (const [i, det] of righe.entries()) { risponde = () => esiti[i];
+    for (let volta = 0; volta < 3; volta++) { det.open = true; await det.ontoggle(); det.open = false; await det.ontoggle(); } }
+  return chieste;""" % (json.dumps(self._uno(stato='arrivato')), json.dumps(self._uno('trattenuto')),
+                        json.dumps(self._uno(stato='')), json.dumps(self._uno('maturato', aspetta='non_lo_so')),
+                        json.dumps(self._uno('maturato', aspetta='controllo'))))
+        self.assertEqual([1, 1, 3, 3, 3, 3],
+                         [chieste.count('/api/host/bonifico?rif=rif%d' % i) for i in range(6)])
+
+    def test_le_frasi_non_dicono_piu_di_quello_che_sappiamo(self):
+        """L'altro versamento puo' essere partito PRIMA di quello fallito. E mentre controlliamo i conti
+        puo' mancare anche altro (il conto Stripe, la partita IVA): «non devi fare niente» sarebbe falso."""
+        for lingua, poi, niente in (('it', 'dopo', 'niente'), ('en', 'afterwards', 'need to'),
+                                    ('es', 'después', 'nada'), ('fr', 'ensuite', 'rien'),
+                                    ('de', 'danach', 'nichts'), ('pt', 'depois', 'nada'),
+                                    ('ja', 'そのあと', '必要ありません'), ('zh', '之后', '无需')):
+            rifatto, noi = self._esegui(lingua, 'return [T("bon_f_rif"), T("bon_p_noi")];')
+            with self.subTest(lingua):
+                self.assertNotIn(poi, rifatto)
+                self.assertNotIn(niente, noi)
+
+    def test_una_pagina_che_non_c_e_piu_porta_all_ultima_e_non_gira_in_tondo(self):
+        chieste, dentro, storta = self._elenco("""
+  const box = document.getElementById('bon_lista'); let giri = 0;
+  risponde = p => p.includes('page=3&') ? pagina(0, 12) : pagina(2, 12); await caricaBonifici(3);
+  const chi = chieste.slice(), dentro = testo(box.innerHTML);
+  risponde = () => { if (++giri > 20) throw new Error('gira in tondo'); return pagina(0, 12); }; await caricaBonifici(2);
+  return [chi, dentro, testo(box.innerHTML)];""")
+        self.assertEqual(['/api/host/bonifici?page=%d&cerca=' % n for n in (3, 2)], chieste)
+        self.assertIn('BVIP-0001', dentro)
+        self.assertTrue(storta.startswith('⚠️'), storta)      # ci sono, e non si vedono: e' un guasto
+
+    def test_una_risposta_in_ritardo_non_copre_quella_giusta(self):
+        # si scrive ancora mentre la prima ricerca e' in viaggio; poi si esce, e un altro host entra
+        finale, uscito, aperto = self._elenco("""
+  const box = document.getElementById('bon_lista'), attese = []; risponde = () => new Promise(r => attese.push(r));
+  const uno1 = caricaBonifici(1), due = caricaBonifici(1);
+  attese[1](pagina(1, 1)); await due; attese[0](pagina(0, 0)); await uno1; const finale = testo(box.innerHTML);
+  document.getElementById('bon_box').open = true; const tre = caricaBonifici(1); chiudiBonifici();
+  attese[2](pagina(1, 1)); await tre;
+  return [finale, box.innerHTML, document.getElementById('bon_box').open];""")
+        self.assertIn('BVIP-0000', finale)
+        self.assertEqual(('', False), (uscito, aperto))
+
+    def test_il_riepilogo_scrive_gli_importi_nella_loro_moneta(self):
+        t = self._esegui('it', """risponde = () => ({payout: {JPY: {pagato: 17400}, EUR: {maturato: 16001}}});
+  await caricaPayout(); return testo(document.getElementById('payout_lista').innerHTML);""")
+        self.assertIn('¥ 17400', t)
+        self.assertIn('€ 160.01', t)
+
+    def test_i_pezzi_sono_collegati_alla_pagina(self):
+        html = _leggi('host.html')
+        card = html[html.index('id="cardPayout"'):html.index('id="cardCarta"')]
+        for pezzo in ('<details id="bon_box"', 'id="bon_cerca"', 'for="bon_cerca"', 'id="bon_lista"'):
+            self.assertIn(pezzo, card)
+        uscita = html[html.index('function aggiornaAuthUI('):html.index('function stessoHost(')
+                      if 'function stessoHost(' in html else html.index('async function verificaSessione(')]
+        self.assertIn('chiudiBonifici()', uscita)
+        for lingua, falso in (('it', 'fine soggiorno'), ('en', 'end of stay'), ('es', 'final de la estancia'),
+                              ('fr', 'fin de séjour'), ('de', 'Ende des Aufenthalts'),
+                              ('pt', 'fim da estadia'), ('ja', '滞在終了後'), ('zh', '入住结束后')):
+            with self.subTest(lingua):      # i soldi partono dopo l'arrivo, non a fine soggiorno
+                self.assertNotIn(falso, self._esegui(lingua, 'return T("pay_p");'))
 
 
 if __name__ == '__main__':

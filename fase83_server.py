@@ -103,6 +103,10 @@ _CONTO_STRIPE_LOCK = threading.Lock()
 # `_BONIFICI_LOCK` (tre letture di rete, ~1 s), per QUEL filo e QUEL pagamento. Letta dentro,
 # teneva in fila ogni altro pagamento, rimborso e bonifico della piattaforma.
 _COMMISSIONE_LETTA = threading.local()
+_ATTESA_DETTAGLIO_S = 5     # voce 307: quanto un host aspetta il suo turno per il dettaglio
+# voce 307: che cosa manca a un bonifico pronto, secondo lo stato del conto (`_stato_conto_stripe`)
+_ASPETTA_STRIPE = {"pronto": "", "in_verifica": "stripe_controlla", "sconosciuto": "non_lo_so",
+                   "da_completare": "conto", "assente": "conto"}
 
 
 def _riga_registro(valore: Any, massimo: int = 80) -> str:
@@ -2763,6 +2767,10 @@ class RouterHTTP:
         self._addebiti_muti: Dict[str, Tuple[float, float]] = {}
         # voce 457: vero se il giro ha trovato conti storti e non e' riuscito a scriverli
         self._freno_rotto = False
+        # voce 307: conto Stripe -> (la sua serratura, riferimento -> (scadenza, risposta))
+        self._dettagli_stripe: Dict[str, Tuple[Any, Dict[str, Tuple[float, Dict[str, Any]]]]] = {}
+        # e le differenze coi numeri di Stripe gia' scritte nel registro (l'host riapre quanto vuole)
+        self._bonifici_diversi: set[Tuple[str, int, str]] = set()
         # RATE LIMIT autenticazione (fase179), RICALIBRATO il 2026-07-22 dopo che un host
         # VERO e' finito in lockout provando la password (log di produzione). Difende dal
         # brute-force ma NON deve punire chi sbaglia in buona fede (caps-lock, password
@@ -3075,6 +3083,10 @@ class RouterHTTP:
             return self._host_richieste(query, headers)
         if metodo == "GET" and path == "/api/host/payout":
             return self._host_payout(query, headers)
+        if metodo == "GET" and path == "/api/host/bonifici":
+            return self._host_bonifici(query, headers)
+        if metodo == "GET" and path == "/api/host/bonifico":
+            return self._host_bonifico(query, headers)
         if metodo == "POST" and path == "/api/host/richieste/approva":
             return self._host_richiesta_decisione(body, headers, True)
         if metodo == "POST" and path == "/api/host/richieste/rifiuta":
@@ -11103,6 +11115,149 @@ class RouterHTTP:
             logger.error("pagina bonifici dell'host: archivio illeggibile", exc_info=True)
             return 503, {"errore": "service_unavailable"}
 
+    def _perche_aspettano(self, hid):
+        """Voce 307: che cosa tiene fermi i bonifici maturati di questo host, nell'ordine in cui li
+        ferma `_trasferisci_sotto_chiave`; '' = da noi niente (se il conto Stripe e' aperto e non
+        finito lo dice `_host_bonifico`, che a Stripe puo' chiedere). La partita IVA ferma solo
+        il canone (prenotazione 'pagato'), non la penale di una cancellazione (`_opera_ritenuta`);
+        la penale restituita la paga una persona."""
+        info = self._sys.registro_host.info_host(hid) or {}
+        altro = ("conto" if not info.get("stripe_account_id")
+                 else "verifica" if self._verifica_payout_bloccato(hid)
+                 else "dati_fiscali" if self._dac7_payout_bloccato(hid)[0] else "")
+        return {"a_mano": "a_mano", "altro": altro,
+                "pagato": "partita_iva" if self._host_solo_struttura(hid) else altro}
+
+    def _bonifici_di_chi_chiede(self, query, headers, **quali):
+        """Voce 307: le righe di `fase131.pagina_host` dell'host che chiede (comanda il gettone,
+        poi l'host_id di chi ha la chiave), con la prenotazione accanto. -> (host_id, pagina, None)
+        o (None, None, risposta d'errore): un archivio illeggibile e' un 503, mai «nessuno»."""
+        from fase59_concierge import codice_prenotazione
+        if not self._auth_host(headers):
+            return None, None, (401, {"errore": "unauthorized"})
+        hid = self._host_id_da_token(headers) or query.get("host_id")
+        if not (isinstance(hid, str) and hid):
+            return None, None, (422, {"errore": "host_id_mancante"})
+        try:
+            pagina = self._sys.payout.pagina_host(hid, **quali)
+            titoli = {a.get("slug"): a.get("titolo")
+                      for a in self._sys.catalogo.alloggi_host(hid, limit=200)}
+            fermo = (self._perche_aspettano(hid)
+                     if any(r["stato"] == "maturato" for r in pagina["righe"]) else {})
+            righe = []
+            for r in pagina["righe"]:
+                rif = r["prenotazione_id"]
+                p = self._sys.pagamenti_pendenti.info(rif) or {}
+                slug = p.get("alloggio_id") or ""
+                _, resa, nota = rif.partition("stornoND-")      # la penale tolta, che torna (fase177)
+                chi = "a_mano" if resa else p.get("stato")      # una cancellata porta la sua penale
+                righe.append({"riferimento": rif, "codice": nota or codice_prenotazione(rif),
+                              "alloggio": titoli.get(slug) or slug,
+                              "check_in": p.get("check_in") or "",
+                              "check_out": p.get("check_out") or "",
+                              "importo_cents": r["minori"], "valuta": r["valuta"],
+                              "stato": r["stato"], "ts": r["ts"], "a_mano": r["a_mano"],
+                              "penale_resa": bool(resa),
+                              "aspetta": ("" if r["stato"] != "maturato"
+                                          # il freno della voce 457 viene prima di tutto il resto
+                                          else "controllo" if self._freno_rotto
+                                          or self._sys.payout.fermo_di(rif)
+                                          else fermo.get(chi, fermo["altro"]))})
+            return hid, {"totale": pagina["totale"], "righe": righe}, None
+        except Exception:
+            logger.error("bonifici dell'host: archivio illeggibile", exc_info=True)
+            return None, None, (503, {"errore": "service_unavailable"})
+
+    def _host_bonifici(self, query, headers):
+        """Voce 307: l'elenco dei bonifici dell'host, a pagine e con la ricerca per codice (`page`
+        da 1, `limit` 1..50, `cerca`; parametri storti -> i valori di serie). Senza chiedere a
+        Stripe: i suoi numeri li da' il dettaglio, un bonifico alla volta."""
+        def _n(v, di_serie, massimo):
+            try:
+                return max(1, min(massimo, int(str(v))))
+            except ValueError:
+                return di_serie
+        page, limit = _n(query.get("page"), 1, 10 ** 6), _n(query.get("limit"), 10, 50)
+        _, pagina, errore = self._bonifici_di_chi_chiede(
+            query, headers, cerca=str(query.get("cerca") or ""), limit=limit,
+            offset=(page - 1) * limit)
+        if errore:
+            return errore
+        return 200, {"bonifici": pagina["righe"], "totale": pagina["totale"], "page": page,
+                     "pagine": max(1, -(-pagina["totale"] // limit)), "limit": limit}
+
+    def _dettaglio_da_stripe(self, conto, rif):
+        """Voce 307: `stato_versamento` di UN bonifico, chiesto a Stripe una volta al minuto (ogni
+        dettaglio gli costa piu' domande, dallo stesso limite che serve ai pagamenti) e uno alla
+        volta per conto: chi tocca intanto legge la stessa risposta. {} = non lo so, il posto non
+        si e' liberato in tempo. Si ricorda solo una risposta VERA: se Stripe tace si riprova."""
+        import time as _t
+        serratura, ricordati = self._dettagli_stripe.setdefault(conto, (threading.Lock(), {}))
+        if not serratura.acquire(timeout=_ATTESA_DETTAGLIO_S):
+            return {}
+        try:
+            adesso = _t.monotonic()
+            for vecchio in [r for r, (scade, _) in ricordati.items() if scade <= adesso]:
+                del ricordati[vecchio]
+            if rif not in ricordati:
+                esito = self._sys.connect.stato_versamento(conto, rif)
+                if not esito.get("stato"):
+                    return esito
+                ricordati[rif] = (adesso + 60, esito)
+            return ricordati[rif][1]
+        finally:
+            serratura.release()
+
+    def _host_bonifico(self, query, headers):
+        """Voce 307: UN bonifico dell'host (`rif` intero, solo suo) coi numeri che dice STRIPE:
+        importo, partenza, arrivo previsto. A Stripe si chiede (sola lettura) solo se il bonifico
+        e' partito da li'. `stripe` None = non c'e' niente da chiedere (non partito, o pagato a
+        mano); 'stato' vuoto = non lo so, senza numeri nostri al posto dei suoi; 'altro_conto' =
+        sul conto di adesso non c'e' (staccato o cambiato); 'forse_ripartito' = il versamento in
+        banca e' fallito e ce n'e' un altro che non si apre. `combacia`: gli stessi importo e
+        valuta (None = non si sa); se no l'host li vede tutti e due e noi lo leggiamo nel
+        registro, una volta per differenza. Nessuno stato cambia: lo cambia solo il giro orario."""
+        hid, pagina, errore = self._bonifici_di_chi_chiede(query, headers,
+                                                           rif=str(query.get("rif") or ""))
+        if errore:
+            return errore
+        if not pagina["righe"]:
+            return 404, {"errore": "bonifico_non_trovato"}
+        b = pagina["righe"][0]
+        if b["stato"] == "maturato" and not b["aspetta"] and self._sys.connect is not None:
+            # da noi non manca niente: a un conto aperto e mai finito e' Stripe a non mandare soldi
+            info = self._sys.registro_host.info_host(hid) or {}
+            b["aspetta"] = _ASPETTA_STRIPE[self._stato_conto_stripe(info.get("stripe_account_id"))]
+        if b["a_mano"] or b["stato"] not in ("in_transito", "pagato"):
+            return 200, {"bonifico": b, "stripe": None, "combacia": None}
+        esito = {}
+        try:
+            conto = (self._sys.registro_host.info_host(hid) or {}).get("stripe_account_id")
+            if self._sys.connect is not None:
+                esito = (self._dettaglio_da_stripe(conto, b["riferimento"]) if conto
+                         else {"motivo": "nessun_bonifico_su_stripe"})
+        except Exception:
+            logger.warning("dettaglio del bonifico: Stripe non si legge (ISOLATO)", exc_info=True)
+        stato = ("altro_conto" if esito.get("motivo") == "nessun_bonifico_su_stripe"
+                 else "forse_ripartito" if esito.get("forse_ripartito")
+                 else esito.get("stato") or "")
+        s = {"stato": stato, "numero": esito.get("bonifico") or "",
+             "nel_saldo": stato == "in_viaggio" and not esito.get("payout"),
+             "importo_cents": esito.get("importo_cents") or 0, "valuta": esito.get("valuta") or "",
+             "partito_ts": esito.get("partito_ts") or 0, "arrivo_ts": esito.get("arrivo_ts") or 0}
+        combacia = None
+        if s["importo_cents"]:
+            combacia = (s["importo_cents"], s["valuta"]) == (b["importo_cents"], b["valuta"])
+            detto = (b["riferimento"], s["importo_cents"], s["valuta"])
+            if not combacia and detto not in self._bonifici_diversi:
+                self._bonifici_diversi.add(detto)
+                logger.error("BONIFICO DIVERSO SU STRIPE | codice: bonifico_diverso_su_stripe | "
+                             "RIF: %s | da noi %d %s, su Stripe %d %s (%s) | messaggio: l'host li "
+                             "vede tutti e due, va guardato", _rif_per_registro(b["riferimento"]),
+                             b["importo_cents"], b["valuta"], s["importo_cents"],
+                             _testo_per_registro(s["valuta"]), _testo_per_registro(s["numero"]))
+        return 200, {"bonifico": b, "stripe": s, "combacia": combacia}
+
     def _garanzia_da_voucher(self, body):
         dati = self._json(body)
         if dati is None:
@@ -17773,8 +17928,21 @@ class RouterHTTP:
 
     def _host_collegamenti(self, headers):
         """LO STATO dei collegamenti dell'host, chiesto dal pannello quando si apre: Telegram
-        (c'e' la chat salvata?) e Stripe (assente | da_completare | in_verifica | pronto |
-        sconosciuto).
+        (c'e' la chat salvata?) e Stripe (`_stato_conto_stripe`)."""
+        if not self._auth_host(headers):
+            return 401, {"errore": "unauthorized"}
+        hid = self._host_id_da_token(headers)
+        if not hid:
+            # la chiave dell'operatore entra in `_auth_host` ma non e' un host: niente stato da dire
+            return 422, {"errore": "host_id_mancante"}
+        reg = getattr(self._sys, "registro_host", None)
+        info = (reg.info_host(hid) if reg is not None else None) or {}
+        return 200, {"telegram": bool(info.get("telegram_chat_id")),
+                     "stripe": self._stato_conto_stripe(info.get("stripe_account_id", ""))}
+
+    def _stato_conto_stripe(self, acct):
+        """A che punto e' il conto Stripe di un host: assente | da_completare | in_verifica |
+        pronto | sconosciuto. Lo leggono i collegamenti e il dettaglio di un bonifico pronto.
 
         ⛔ Nasce dal giro dell'host vero del 30/10: il pannello diceva «Collega Telegram» e
         «Collega Stripe» a un host gia' collegato, a ogni apertura, perche' nessuno gli diceva
@@ -17784,15 +17952,6 @@ class RouterHTTP:
         deve leggere che ha un lavoro da finire. `stato_account` isola il guasto e torna
         {"pronto": False} SENZA `dettagli_inviati`: e' quella chiave a dire che Stripe ha
         risposto davvero."""
-        if not self._auth_host(headers):
-            return 401, {"errore": "unauthorized"}
-        hid = self._host_id_da_token(headers)
-        if not hid:
-            # la chiave dell'operatore entra in `_auth_host` ma non e' un host: niente stato da dire
-            return 422, {"errore": "host_id_mancante"}
-        reg = getattr(self._sys, "registro_host", None)
-        info = (reg.info_host(hid) if reg is not None else None) or {}
-        acct = info.get("stripe_account_id", "")
         stripe = "sconosciuto" if acct else "assente"
         connect = getattr(self._sys, "connect", None)
         # ⏱️ UNA domanda a Stripe al minuto per conto, qui e non solo nel browser: un copione
@@ -17802,7 +17961,7 @@ class RouterHTTP:
         ricordati = self.__dict__.setdefault("_stato_stripe_ricordato", {})
         ricordo = ricordati.get(acct)
         if acct and ricordo and _t.monotonic() - ricordo[0] < 60:
-            return 200, {"telegram": bool(info.get("telegram_chat_id")), "stripe": ricordo[1]}
+            return ricordo[1]
         if acct and connect is not None:
             try:
                 st = connect.stato_account(acct)
@@ -17815,7 +17974,7 @@ class RouterHTTP:
                 stripe = ("pronto" if st.get("pronto") else
                           "in_verifica" if st.get("dettagli_inviati") else "da_completare")
                 ricordati[acct] = (_t.monotonic(), stripe)
-        return 200, {"telegram": bool(info.get("telegram_chat_id")), "stripe": stripe}
+        return stripe
 
     def _tg_reply(self, chat_id, testo):
         """Risposta best-effort all'host su Telegram (isolata)."""

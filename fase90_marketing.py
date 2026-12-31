@@ -110,23 +110,23 @@ _TESTI = {
               "Preis, sofortiger Gutschein und Self-Check-in mit Code 👇",
     },
     "referral": {
-        # voce 317: quanto, dopo quante notti e da quando si spende; le cifre le confronta col
-        # motore una prova, e il testo riscritto dall'IA non puo' cambiarle (`_ai_testo`)
+        # voce 317: quanto, dopo quante notti e da quando si spende; voce 459 (b): quali notti
+        # contano, scritto dove nessun canale taglia. Lo confronta tutto col motore una prova
         "it": "Inviti un altro host su BookinVIP? 40 € di credito a te quando le sue case hanno "
-              "ospitato 40 notti, 10 € a lui da usare dopo i primi 90 giorni online. Si "
-              "tolgono dalle commissioni 👇",
+              "ospitato 40 notti pagate, finite e non rimborsate; 10 € a lui, da usare dopo i "
+              "primi 90 giorni online. Si tolgono dalle commissioni 👇",
         "en": "Invite another host to BookinVIP: €40 in credit for you once their homes have "
-              "hosted 40 nights, €10 for them to use after their first 90 days online. Taken "
-              "off commissions 👇",
+              "hosted 40 nights, paid, finished and not refunded; €10 for them to use after "
+              "their first 90 days online. Taken off commissions 👇",
         "es": "Invita a otro anfitrión a BookinVIP: 40 € de crédito para ti cuando sus casas "
-              "hayan alojado 40 noches, 10 € para él después de sus primeros 90 días en línea. "
-              "Se descuentan de las comisiones 👇",
-        "fr": "Invitez un autre hôte sur BookinVIP : 40 € de crédit pour vous quand ses logements "
-              "ont accueilli 40 nuits, 10 € pour lui après ses 90 premiers jours en ligne. "
-              "Déduits des commissions 👇",
-        "de": "Lade einen anderen Gastgeber zu BookinVIP ein: 40 € Guthaben für dich, sobald "
-              "seine Unterkünfte 40 Nächte beherbergt haben, 10 € für ihn nach seinen ersten 90 "
-              "Tagen online. Wird von den Provisionen abgezogen 👇",
+              "alojen 40 noches pagadas, terminadas y no reembolsadas; 10 € para él después de "
+              "sus primeros 90 días en línea. Se descuentan de las comisiones 👇",
+        "fr": "Invitez un hôte sur BookinVIP : 40 € de crédit pour vous quand ses logements ont "
+              "accueilli 40 nuits payées, terminées et non remboursées ; 10 € pour lui après "
+              "ses 90 premiers jours en ligne. Déduits des commissions 👇",
+        "de": "Lade einen Gastgeber zu BookinVIP ein: 40 € Guthaben für dich nach 40 bezahlten, "
+              "beendeten und nicht erstatteten Nächten in seinen Unterkünften; 10 € für ihn "
+              "nach seinen ersten 90 Tagen online. Wird von den Provisionen abgezogen 👇",
     },
 }
 _HASHTAG = {
@@ -162,7 +162,7 @@ class GeneratoreContenuti:
         self._pool = pool_testo
 
     def _link(self, tema: str) -> str:
-        return self._base + ("/diventa-host.html" if tema in ("host", "referral") else "/")
+        return self._base + {"host": "/diventa-host.html", "referral": "/partner.html"}.get(tema, "/")
 
     def _ai_testo(self, base: str, lng: str) -> str:
         """Riscrive il testo base via AI (pool). Isolato: qualunque problema -> testo base."""
@@ -190,7 +190,10 @@ class GeneratoreContenuti:
             return None
         lng = _lng(lingua)
         link = self._link(tema)
-        testo = self._ai_testo(_TESTI[tema][lng], lng) + "\n" + link
+        testo = _TESTI[tema][lng]
+        if tema != "referral":      # l'invito riscritto potrebbe perdere le sue condizioni
+            testo = self._ai_testo(testo, lng)
+        testo += "\n" + link
         sub = sottotitolo or {"host": "0% sorprese · commissione bassa",
                               "guest": "Voucher + check-in con un codice",
                               "referral": "Credito per te e per chi inviti"}[tema]

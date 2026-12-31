@@ -1065,9 +1065,39 @@ const getJson = async () => risposta;
             with self.subTest(lingua):
                 self.assertEqual(self._numeri(testo), self._numeri_del_motore())
 
+    def test_i_post_che_invitano_un_host_dicono_quali_notti_contano(self):
+        """Voce 459 (b): il motore conta solo le notti pagate, finite e non rimborsate
+        (`premi_invito_una_passata`); il post diceva le notti e basta. Le tre parole stanno dove
+        nessun canale le taglia: il titolo di TikTok (`fase93`) e' il piu' corto, il post di X
+        (`fase92`) deve portare anche l'indirizzo della pagina che spiega tutto."""
+        import fase90_marketing
+        condizioni = {"it": ("pagate", "finite", "non rimborsate"),
+                      "en": ("paid", "finished", "not refunded"),
+                      "es": ("pagadas", "terminadas", "no reembolsadas"),
+                      "fr": ("payées", "terminées", "non remboursées"),
+                      "de": ("bezahlte", "beendete", "nicht erstattete")}
+        self.assertEqual(sorted(condizioni), sorted(fase90_marketing._TESTI["referral"]))
+        for lingua, parole in condizioni.items():
+            with self.subTest(lingua):
+                post = fase90_marketing.GeneratoreContenuti().crea("referral", lingua)
+                self.assertEqual([p for p in parole if p not in post.testo[:150]], [])
+                self.assertLessEqual(len(post.testo), 280)
+                self.assertTrue(post.testo.endswith("\n" + post.link))
+
+    def test_il_post_che_invita_porta_alla_pagina_che_spiega_gli_inviti(self):
+        import fase90_marketing
+        prefisso = "https://sito.example/"
+        link = fase90_marketing.GeneratoreContenuti(prefisso).crea("referral", "it").link
+        self.assertTrue(link.startswith(prefisso), link)
+        spiegazioni = re.findall(r'\bhost_p:"([^"]*)"', _leggi("deploy/" + link[len(prefisso):]))
+        self.assertEqual(len(spiegazioni), 8, link)
+        for testo in spiegazioni:
+            self.assertEqual(self._numeri(testo), self._numeri_del_motore())
+
     def test_un_post_riscritto_dall_intelligenza_non_cambia_le_cifre(self):
-        """Il testo riscritto si usa solo se porta le stesse cifre: «ricevi 400 euro» sarebbe una
-        promessa nostra."""
+        """Il testo riscritto si usa solo se porta le stesse cifre: «lasci fino al 5%» sarebbe una
+        promessa nostra. L'invito non si riscrive mai: con le cifre giuste potrebbe perdere le
+        condizioni, che sono parole (voce 459 b)."""
         import fase90_marketing
 
         class _Pool:
@@ -1075,11 +1105,14 @@ const getJson = async () => risposta;
                 return {"ok": True, "risultato": self.testo}
         pool = _Pool()
         motore = fase90_marketing.GeneratoreContenuti(pool_testo=pool)
-        base = fase90_marketing._TESTI["referral"]["it"]
-        pool.testo = "Invita un host e ricevi subito 400 euro, senza condizioni!"
-        self.assertIn(base, motore.crea("referral", "it").testo)
+        base = fase90_marketing._TESTI["host"]["it"]
+        pool.testo = "Vieni da noi: altrove lasci fino al 55%, senza condizioni!"
+        self.assertIn(base, motore.crea("host", "it").testo)
         pool.testo = "Un modo nuovo di dirlo: " + " / ".join(re.findall(r"\d+", base))
-        self.assertIn(pool.testo, motore.crea("referral", "it").testo)
+        self.assertIn(pool.testo, motore.crea("host", "it").testo)
+        invito = fase90_marketing._TESTI["referral"]["it"]
+        pool.testo = "Invita un host, senza condizioni: " + " / ".join(re.findall(r"\d+", invito))
+        self.assertIn(invito, motore.crea("referral", "it").testo)
 
     def test_la_chat_non_promette_un_credito_ne_documenti_certificati(self):
         from fase139_chatbot_guest import crea_chatbot_guest

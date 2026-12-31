@@ -921,7 +921,9 @@ class _StripeDeiVersamenti:
             return dict(self.transfer)
         if u.path == "/v1/payouts":
             da = int(q.get("created[gte]", "0"))
-            dati = [p for p in self.payouts if p["created"] >= da]
+            # come Stripe: «with the most recently created payouts appearing first»
+            dati = sorted((p for p in self.payouts if p["created"] >= da),
+                          key=lambda p: p["created"], reverse=True)
             return {"object": "list", "data": dati, "has_more": False}
         if u.path == "/v1/balance_transactions":
             tutti = self.movimenti.get(q.get("payout"), [])
@@ -1062,6 +1064,29 @@ class TestB1_IlBonificoAllHostSiSegueFinoInBanca(unittest.TestCase):
                                              {"po_1": self._mov(self.PY)}))
         self.assertEqual(r["stato"], "arrivato", r)
 
+    def test_un_fallito_seguito_da_un_versamento_che_non_si_legge_puo_essere_gia_ripartito(self):
+        """Voce 307, porta 3 del 31/12: l'host che ha corretto l'IBAN e rifatto il versamento a mano
+        (Stripe non ne elenca i movimenti) leggeva «non e' riuscito» coi soldi gia' in banca. Lo stato
+        resta 'fallito', perche' il giro orario deve gridare; 'forse_ripartito' lo dice al pannello."""
+        def fallito(giorni_fa, **altro):
+            return self._po("po_F", "failed", giorni_fa, failure_code="no_account", **altro)
+
+        def muto(giorni_fa, riconciliato="not_applicable"):
+            return self._po("po_M", "paid", giorni_fa, reconciliation_status=riconciliato)
+        cieco = {"reconciliation_status": "not_applicable"}
+        nostro, altrui = {"po_F": self._mov(self.PY)}, {"po_F": self._mov("py_ALTRUI")}
+        for nome, versamenti, movimenti, atteso in (
+                ("rifatto a mano", [muto(3), fallito(15)], nostro, ("fallito", True)),
+                ("rifatto adesso", [muto(0, "in_progress"), fallito(2)], nostro, ("fallito", True)),
+                ("il fallito non si legge", [muto(3), fallito(15, **cieco)], {}, ("fallito", True)),
+                ("il muto era prima", [fallito(3), muto(15)], nostro, ("fallito", False)),
+                ("muto prima e fallito cieco", [fallito(3, **cieco), muto(15)], {}, ("fallito", True)),
+                ("nessun altro", [fallito(15)], nostro, ("fallito", False)),
+                ("fallito di altri soldi", [fallito(3), muto(15)], altrui, ("", False))):
+            with self.subTest(nome):
+                r = self._stato(_StripeDeiVersamenti(self._tr(), versamenti, movimenti))
+                self.assertEqual((r["stato"], r["forse_ripartito"]), atteso, r)
+
     def test_lo_storno_dice_quanto(self):
         r = self._stato(_StripeDeiVersamenti(self._tr(amount_reversed=100)))
         self.assertEqual(r["stato"], "stornato", r)
@@ -1143,6 +1168,89 @@ class TestB1_IlBonificoAllHostSiSegueFinoInBanca(unittest.TestCase):
         for acct, rif in (("", "RIF1"), ("non_un_conto", "RIF1"), (_StripeDeiVersamenti.ACCT, "")):
             self.assertEqual(c.stato_versamento(acct, rif, ora=self.ORA)["stato"], "")
         self.assertEqual(s.chiamate, [])
+
+    def _numeri(self, r):
+        return {k: r.get(k) for k in ("importo_cents", "valuta", "partito_ts", "arrivo_ts")}
+
+    def test_i_numeri_di_stripe_escono_insieme_allo_stato(self):
+        """Voce 307: l'host legge quanto, quando e' partito e quando arriva, e a dirlo e' Stripe:
+        l'importo e la partenza sono del bonifico (transfer), l'arrivo e' del versamento (payout)
+        che lo contiene, non del primo della lista."""
+        partito = self.ORA - 40 * self.GIORNO
+        altro = self._po("po_ALTRO", "paid", 30)
+        for stato_po, giorni, atteso in (("paid", 12, "arrivato"), ("in_transit", 0, "in_viaggio"),
+                                         ("pending", -2, "in_viaggio"),
+                                         ("failed", 12, "fallito")):
+            with self.subTest(stato_po):
+                s = _StripeDeiVersamenti(self._tr(), [altro, self._po("po_1", stato_po, giorni)],
+                                         {"po_ALTRO": self._mov("py_ALTRO"),
+                                          "po_1": self._mov(self.PY)})
+                r = self._stato(s)
+                self.assertEqual((r["stato"], r["payout"]), (atteso, "po_1"))
+                self.assertEqual(self._numeri(r), {
+                    "importo_cents": 412, "valuta": "EUR", "partito_ts": partito,
+                    # un versamento fallito non arriva: nessuna data
+                    "arrivo_ts": 0 if atteso == "fallito" else self.ORA - giorni * self.GIORNO})
+
+    def test_nel_saldo_dell_host_c_e_la_partenza_e_nessuna_data_d_arrivo(self):
+        r = self._stato(_StripeDeiVersamenti(self._tr()))
+        self.assertEqual((r["stato"], r["payout"]), ("in_viaggio", ""))
+        self.assertEqual(self._numeri(r), {"importo_cents": 412, "valuta": "EUR", "arrivo_ts": 0,
+                                           "partito_ts": self.ORA - 40 * self.GIORNO})
+
+    def test_stornato_dice_quanto_era_partito(self):
+        r = self._stato(_StripeDeiVersamenti(self._tr(reversed=True, amount_reversed=412)))
+        self.assertEqual((r["stato"], r["importo_cents"], r["valuta"], r["arrivo_ts"]),
+                         ("stornato", 412, "EUR", 0))
+
+    def test_quando_non_si_sa_nessun_numero_inventato(self):
+        """Stripe muto, nessun bonifico su Stripe, argomenti non validi: zero e vuoto, mai la cifra
+        che abbiamo noi (chi legge deve poter dire «non lo so»)."""
+        vuoti = {"importo_cents": 0, "valuta": "", "partito_ts": 0, "arrivo_ts": 0}
+        for nome, s in (("muto", _StripeDeiVersamenti(self._tr(), guasti=("/v1/transfers",))),
+                        ("nessuno", _StripeDeiVersamenti(None))):
+            with self.subTest(nome):
+                r = self._stato(s)
+                self.assertEqual(r["stato"], "")
+                self.assertEqual(self._numeri(r), vuoti)
+
+    def test_una_data_d_arrivo_storta_non_diventa_un_giorno(self):
+        for storta in (None, "2026-12-09", True, -5):
+            with self.subTest(repr(storta)):
+                s = _StripeDeiVersamenti(self._tr(), [self._po("po_1", "in_transit", 0,
+                                                               arrival_date=storta)],
+                                         {"po_1": self._mov(self.PY)})
+                r = self._stato(s)
+                self.assertEqual((r["stato"], r["arrivo_ts"]), ("in_viaggio", 0))
+
+    def _un_versamento_al_giorno(self, giorni, primo_fallito=False):
+        """Il bonifico entra nel primo versamento dopo la partenza, poi l'host ne riceve uno al
+        giorno; col primo fallito, i soldi ripartono quattro versamenti dopo."""
+        versamenti = [self._po("po_%d" % g, "paid", g) for g in range(giorni + 1)]
+        movimenti = {"po_%d" % g: self._mov("py_ALTRO_%d" % g) for g in range(giorni)}
+        movimenti["po_%d" % giorni] = self._mov("py_ALTRO", self.PY)
+        if primo_fallito:
+            versamenti[giorni].update(status="failed", failure_code="account_closed",
+                                      failure_balance_transaction="txn_RITORNO")
+            movimenti["po_%d" % (giorni - 4)].append(
+                {"id": "txn_RITORNO", "type": "payout_failure", "source": "po_%d" % giorni})
+        return _StripeDeiVersamenti(self._tr(created=self.ORA - (giorni + 2) * self.GIORNO),
+                                    versamenti, movimenti)
+
+    def test_le_domande_a_stripe_non_crescono_coi_giorni(self):
+        """Terza porta della voce 307: per un bonifico di sei mesi fa si chiedevano a Stripe i
+        movimenti di ogni versamento fatto da allora, a ogni riga aperta dall'host. Il bonifico sta
+        in uno dei primi: si legge dal piu' vecchio e ci si ferma li'."""
+        for fallito, dentro, massimo in ((False, 0, 4), (True, 4, 8)):
+            quante = set()
+            for giorni in (15, 60, 180):
+                with self.subTest(giorni=giorni, fallito=fallito):
+                    s = self._un_versamento_al_giorno(giorni, fallito)
+                    r = self._stato(s)
+                    self.assertEqual((r["stato"], r["payout"]),
+                                     ("arrivato", "po_%d" % (giorni - dentro)), r)
+                    quante.add(len(s.chiamate))
+            self.assertEqual(quante, {massimo})
 
 
 class _StripeDueFacce(_StripeDeiVersamenti):

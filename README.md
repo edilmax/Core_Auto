@@ -401,6 +401,12 @@ Il bonifico **non parte** — e la quota resta scritta come «da pagare», mai p
 
 Prima di pagare, i debiti aperti dell'host vengono scalati dal bonifico (`fase83_server.py:7201`).
 
+**L'host li legge uno per uno** nel suo pannello: «I tuoi incassi» apre l'elenco dei bonifici, a pagine
+e con la ricerca per codice prenotazione (`fase83_server.py:_host_bonifici`), e toccandone uno legge
+prenotazione, importo, giorno e ora di partenza, a che punto è e, se non parte, che cosa manca
+o che lo stiamo controllando noi (`fase83_server.py:_host_bonifico`). Importo, numero, ora e arrivo in banca li dice **Stripe**, chiesti
+in quel momento: se Stripe non risponde il pannello dice che non si sa, mai che è arrivato.
+
 ### 1.3 Le 4 politiche di cancellazione (le sceglie l'host)
 
 Lette da `fase111_cancellazione.py:25-28`. «Giorni» vuol dire: data d'arrivo meno la data di

@@ -543,6 +543,15 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         self.assertIn(slug, ex["csv"])
         pay = self.chiama("GET", "/api/host/payout", 200, [("payout", dict)], headers=TOK)
         self.assertGreater(pay["payout"]["EUR"]["maturato"], 0, pay)
+        bon = self.chiama("GET", "/api/host/bonifici", 200, [("bonifici", list), ("totale", int)],
+                          query={"limit": "50"}, headers=TOK)
+        self.assertEqual(sum(b["importo_cents"] for b in bon["bonifici"]
+                             if b["stato"] == "maturato"),
+                         pay["payout"]["EUR"]["maturato"], "l'elenco e il totale non tornano")
+        rif_bon = bon["bonifici"][0]["riferimento"]
+        uno = self.chiama("GET", "/api/host/bonifico", 200, [("bonifico", dict)],
+                          query={"rif": rif_bon}, headers=TOK)
+        self.assertEqual(uno["bonifico"]["riferimento"], rif_bon)
         self.chiama("GET", "/api/host/referral", 200, [("codice", str), ("link", str)],
                     headers=TOK)
         ld = self.chiama("GET", "/api/host/link_diretto", 200,
@@ -949,7 +958,7 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         inesistenti = provate - dichiarate
         self.assertEqual(inesistenti, set(),
                          "provate rotte che il router non dichiara: %s" % sorted(inesistenti))
-        self.assertEqual(len(dichiarate), 156,          # + le due dei bonifici fermi (voce 457)
+        self.assertEqual(len(dichiarate), 158,          # + le due dei bonifici dell'host (voce 307)
                          "il router ha %d rotte: la mappa del collaudo va aggiornata"
                          % len(dichiarate))
         # nessuna 5xx inattesa: solo le due dormienti dichiarate
