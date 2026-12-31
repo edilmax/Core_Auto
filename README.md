@@ -61,7 +61,7 @@ competitivo è un **take-rate basso**, reso possibile dall'automazione totale.
 Core_Auto/
 ├── main_casavip.py             avvio del prodotto: legge le variabili d'ambiente e compone il sistema
 ├── fase*.py                    155 moduli del motore (uno per funzione — indice in REGISTRO_INGEGNERIA.md)
-├── test_*.py                   446 file di test (la suite INTERA deve essere verde prima di ogni deploy)
+├── test_*.py                   447 file di test (la suite INTERA deve essere verde prima di ogni deploy)
 ├── deploy/                     ciò che vede il browser: 14 pagine + app.js + configurazioni nginx
 │   ├── index.html              vetrina, ricerca, mappa, checkout (ospite)
 │   ├── host.html               pannello host: pubblica, calendario, incassi, consensi
@@ -104,6 +104,13 @@ Core_Auto/
    (deciso il 21/10/2026, R1 e R3). Con l'host collegato a Stripe il pulsante funziona solo dopo
    un **rifiuto certo** di Stripe: dopo un esito sconosciuto il bonifico può essere partito, e lo
    chiude il giro orario, che ha la protezione anti-doppio di Stripe (il bonifico dalla banca no).
+   **Freno sui conti** (voce 457): prima dei bonifici il giro orario rifà i conti dei soldi, e li
+   rifà per quella prenotazione subito prima di pagarla, anche a mano. Se non tornano, o se il
+   bonifico è più alto di quello che spetta all'host, quella si ferma; se un registro non si
+   legge, o un importo sotto zero non si sa di chi è, si fermano tutte. Arriva una email, i soldi
+   restano dove sono, e riparte solo ciò che una persona segna «Ho guardato» nel riquadro
+   «Bonifici fermi» del pannello admin: mai da solo. Un registro che ancora non si legge non si
+   può segnare.
 6. **Contabilità** (`fase177`) — libro giornale **append-only** con catena di hash: ogni riga è
    firmata e una manomissione si vede. Da qui escono estratti certificati e report **DAC7**.
 8. **Prezzi sugli altri siti** (`fase190`) — nel pannello admin una **persona** guarda la stessa
@@ -383,6 +390,8 @@ Gli stessi passi, con il punto del codice dove stanno:
 
 Il bonifico **non parte** — e la quota resta scritta come «da pagare», mai persa — quando:
 - è acceso l'interruttore d'emergenza che ferma tutti i movimenti (`fase83_server.py:7140`);
+- i conti dei soldi non tornano o non si leggono, e nessuna persona ha ancora guardato
+  (`fase83_server.py:_conti_fermi`, §4 punto 5);
 - i soldi dell'ospite sono ancora solo bloccati sulla carta, non presi (`fase83_server.py:7173`);
 - la ritenuta fiscale non è stata fatta, o mancano i dati fiscali DAC7 (`fase83_server.py:7181`, spiegato in `fase83_server.py:7134-7138`);
 - l'host **non ha collegato Stripe**: parte da solo al giro orario dopo che lo collega; per

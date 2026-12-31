@@ -81,6 +81,20 @@ _EMAIL_KO = {"totale": 0, "per_template": {}}
 # chiave le due strade non si sovrappongono mai: chi arriva dopo trova lo stato gia' scritto.
 # Rientrante: il pulsante la tiene e chiama `_trasferisci_all_host`, che la riprende.
 _BONIFICI_LOCK = threading.RLock()
+# Voce 457: quanti secondi il freno ai bonifici aspetta prima di rileggere i conti che non tornano.
+# Un pagamento scrive prima la prenotazione e poi il giornale: letto a meta' sembra storto.
+_PAUSA_RILETTURA_S = 20
+# Voce 457: i fermi detti a una persona (email); il pannello ha le sue frasi in otto lingue.
+_PERCHE_FERMO = {
+    "I2": "i soldi incassati dall'ospite non sono quelli dovuti",
+    "I3": "la prenotazione risulta pagata ma manca la sua prova firmata",
+    "I4": "in un registro c'e' un importo sotto zero",
+    "I5": "la garanzia e' stata rilasciata senza che la prenotazione risulti finita bene",
+    "non_letto": "un registro dei soldi non si legge",
+    "non_verificato": "un controllo dei conti non si e' potuto fare",
+    "controllo_fallito": "il controllo dei conti si e' interrotto",
+    "oltre_dovuto": "il bonifico e' piu' alto di quello che spetta all'host",
+}
 # g10v6-v1 (3/12): «collega Stripe» legge «nessun conto», lo crea su Stripe e lo salva. Due clic
 # insieme creavano due conti Express (misurato: 20 clic, 20 conti) e i bonifici potevano andare a
 # quello mai completato. Lettura, creazione e salvataggio sotto questa chiave (un processo solo).
@@ -2747,6 +2761,8 @@ class RouterHTTP:
         self._loc = Localizzatore()
         # voce 414: riferimento -> (da quando Stripe non fa leggere il pagamento, ultimo ERROR)
         self._addebiti_muti: Dict[str, Tuple[float, float]] = {}
+        # voce 457: vero se il giro ha trovato conti storti e non e' riuscito a scriverli
+        self._freno_rotto = False
         # RATE LIMIT autenticazione (fase179), RICALIBRATO il 2026-07-22 dopo che un host
         # VERO e' finito in lockout provando la password (log di produzione). Difende dal
         # brute-force ma NON deve punire chi sbaglia in buona fede (caps-lock, password
@@ -3119,6 +3135,10 @@ class RouterHTTP:
             return self._admin_pagato_a_mano(body, headers)      # R1: «Lo pago io a mano»
         if metodo == "POST" and path == "/api/admin/payout/bonifico_fatto":
             return self._admin_bonifico_fatto(body, headers)     # B1c-3: «fatto dalla banca»
+        if metodo == "GET" and path == "/api/admin/bonifici_fermi":
+            return self._admin_bonifici_fermi(headers)           # voce 457: i conti che fermano
+        if metodo == "POST" and path == "/api/admin/bonifici_fermi/guardato":
+            return self._admin_fermo_guardato(body, headers)     # voce 457: «Ho guardato»
         if metodo == "GET" and path == "/api/admin/controversie":
             return self._admin_controversie(query, headers)
         if metodo == "POST" and path == "/api/admin/controversia/risolvi":
@@ -3988,24 +4008,14 @@ class RouterHTTP:
             return None
         return int(rimb), int(tratt)
 
-    def _garanzia_aperta(self, rif):
-        """La garanzia di questa prenotazione NON e' ancora chiusa a favore dell'host
-        ('rilasciato' o 'risolto')? Allora i soldi non sono suoi: il bonifico parte allo
-        sblocco, non quando si ritentano i bonifici fermi (verifica dell'host, dati fiscali
-        completati). Consegne 35: quei due giri pagavano in anticipo anche i soggiorni non
-        fatti, e una cancellazione dopo ci faceva pagare due volte. Elenco di chi PUO' partire,
-        non di chi blocca (Compito 29 di GML): «annullato» dopo un rimborso con due passi falliti
-        non era nell'elenco di chi blocca. Senza garanzia si parte come prima; una garanzia
-        illeggibile SOLLEVA: il giro che chiama si ferma e nessun bonifico parte."""
-        gz = getattr(self._sys, "garanzia", None)
-        st = gz.stato(rif) if gz is not None else None
-        return isinstance(st, dict) and st.get("stato") not in ("rilasciato", "risolto")
-
     def _garanzia_chiusa(self, rif):
         """La garanzia C'E' ed e' chiusa a favore dell'host ('rilasciato' o 'risolto')? Serve la
-        prova, non basta l'assenza: e' la regola delle due strade che pagano senza un evento del
-        soggiorno, il giro orario dei bonifici fermi (R3) e il pagamento a mano (R1, 21/10). Una
-        garanzia illeggibile SOLLEVA, come in `_garanzia_aperta`."""
+        prova, non basta l'assenza: e' la regola di ogni strada che paga senza un evento del
+        soggiorno, il giro orario dei bonifici fermi (R3), il pagamento a mano (R1, 21/10) e i due
+        sblocchi dell'host, verifica e dati fiscali (voce 457: una garanzia mai nata li faceva
+        pagare prima del soggiorno, e una cancellazione dopo ci costava due volte). Elenco di chi
+        PUO' partire, non di chi blocca (Compito 29 di GML). Una garanzia illeggibile SOLLEVA: il
+        giro che chiama si ferma e nessun bonifico parte."""
         gz = getattr(self._sys, "garanzia", None)
         st = gz.stato(rif) if gz is not None else None
         return isinstance(st, dict) and st.get("stato") in ("rilasciato", "risolto")
@@ -4466,7 +4476,7 @@ class RouterHTTP:
             if pd is not None:
                 try:
                     for r in pd.elenca(hid, stato="maturato"):
-                        if self._garanzia_aperta(r["prenotazione_id"]):
+                        if not self._garanzia_chiusa(r["prenotazione_id"]):
                             continue                  # soggiorno non ancora confermato
                         self._trasferisci_all_host(r["prenotazione_id"], int(r["minori"]))
                         riprovati += 1
@@ -4719,7 +4729,7 @@ class RouterHTTP:
             if pd is not None:
                 try:
                     for r in pd.elenca(hid, stato="maturato"):
-                        if self._garanzia_aperta(r["prenotazione_id"]):
+                        if not self._garanzia_chiusa(r["prenotazione_id"]):
                             continue                  # soggiorno non ancora confermato
                         self._trasferisci_all_host(r["prenotazione_id"], int(r["minori"]))
                         riprovati += 1
@@ -7154,6 +7164,58 @@ class RouterHTTP:
         return 200, {"stato": "pagato", "riferimento": rif, "importo_cents": riga["minori"],
                      "valuta": riga["valuta"]}
 
+    def _admin_bonifici_fermi(self, headers):
+        """Voce 457: i conti che non tornano e che nessuno ha ancora guardato. «Non lo so» non e'
+        «nessuno»: con il registro illeggibile risponde 503."""
+        if not self._auth_admin(headers):
+            return 401, {"errore": "unauthorized"}
+        pd = getattr(self._sys, "payout", None)
+        if pd is None:
+            return 503, {"errore": "payout_non_attivo"}
+        try:
+            return 200, {"fermi": pd.fermi_aperti()}
+        except Exception:
+            logger.error("BONIFICI FERMI | codice: registro_illeggibile | messaggio: l'elenco non "
+                         "si legge, il pannello lo dice", exc_info=True)
+            return 503, {"errore": "registro_illeggibile"}
+
+    def _admin_fermo_guardato(self, body, headers):
+        """Voce 457, «HO GUARDATO»: una persona ha controllato quel conto. Non paga niente: toglie
+        il fermo, e il giro orario fa partire il bonifico con tutte le guardie di sempre. Un
+        registro che non si legge non si puo' guardare: finche' resta cosi' il fermo resta, e
+        quando torna leggibile il fermo si toglie senza ricordarlo (se ricapita, riferma)."""
+        if not self._auth_admin(headers):
+            return 401, {"errore": "unauthorized"}
+        if not self._bunker_ok_o_field(headers, azione="pagato_a_mano"):
+            return 403, {"errore": "bunker_richiesto"}
+        if not self._puo_azione(headers, "pagato_a_mano"):   # 'supporto' non sblocca soldi
+            return 403, {"errore": "permesso_negato_ruolo"}
+        dati = self._json(body)
+        if dati is None:
+            return 400, {"errore": "json_non_valido"}
+        numero = dati.get("id")
+        if not (isinstance(numero, int) and not isinstance(numero, bool) and numero > 0):
+            return 422, {"errore": "campi_non_validi"}
+        pd = getattr(self._sys, "payout", None)
+        if pd is None:
+            return 503, {"errore": "payout_non_attivo"}
+        try:
+            cieco = any(f["id"] == numero and f["codice"] in (
+                "non_letto", "non_verificato", "controllo_fallito") for f in pd.fermi_aperti())
+            conti = self._conti_adesso() if cieco else None
+            if conti is not None and not conti[1]:
+                return 409, {"errore": "conti_ancora_illeggibili"}
+            tolto = pd.fermo_guardato(numero, dimentica=cieco)
+        except Exception:
+            logger.error("BONIFICI FERMI | codice: registro_illeggibile | ID: %d | messaggio: il "
+                         "fermo resta, ripremere fra poco", numero, exc_info=True)
+            return 503, {"errore": "registro_illeggibile"}
+        if not tolto:
+            return 409, {"errore": "gia_guardato"}
+        logger.warning("ADMIN_ACTION | OGGETTO: %d | AZIONE: bonifico_fermo_guardato | IP: %s",
+                       numero, self._client_ip(headers))
+        return 200, {"stato": "guardato", "id": numero}
+
     def _bonifici_stripe_di(self, riga, rif):
         """I bonifici Stripe di una prenotazione (fase101 `bonifico_di`); None se l'host non ha un
         conto Stripe (niente da rileggere). Un fornitore che non li rilegge e' «non risponde»."""
@@ -9392,7 +9454,8 @@ class RouterHTTP:
         """KYC DASHBOARD (Incr.10): True se il super-admin ha REVOCATO la verifica
         dell'host -> i bonifici vanno in HOLD (derivato: payout resta 'maturato') finche'
         lo stato non torna 'verificato'. SOLO 'revocato' blocca: il semplice non-verificato
-        NON blocca (bloccherebbe ogni host esistente = paralisi). FAIL-OPEN su errori."""
+        NON blocca (bloccherebbe ogni host esistente = paralisi). Voce 457: se la verifica non
+        si legge blocca, e lo riprova il giro dopo."""
         try:
             reg = getattr(self._sys, "registro_host", None)
             if reg is None or not (isinstance(host_id, str) and host_id):
@@ -9400,8 +9463,10 @@ class RouterHTTP:
             info = reg.info_host(host_id)
             return bool(info and info.get("verifica_stato") == "revocato")
         except Exception:
-            logger.warning("controllo verifica payout fallito (FAIL-OPEN)", exc_info=True)
-            return False
+            logger.error("BONIFICO FERMATO | HOST_ID: %s | codice: verifica_illeggibile | messaggio: "
+                         "non so se la verifica dell'host e' revocata: non parte, ci riprova il "
+                         "giro dopo", _testo_per_registro(host_id), exc_info=True)
+            return True
 
     # ── EMAIL DI CICLO (C3 2026-07-20): prima il cliente pagava/cancellava/contestava
     #    nel SILENZIO. Tutte best-effort in background: mai bloccare i soldi. ──────────
@@ -9617,7 +9682,8 @@ class RouterHTTP:
         if not pd.trattieni_ritenuta(rif, int(riga["importo_cents"])):
             raise RuntimeError("registro dei bonifici non aggiornato")
 
-    def _trasferisci_all_host(self, rif, importo_cents, penale=False, a_mano=False, conferma=None):
+    def _trasferisci_all_host(self, rif, importo_cents, penale=False, a_mano=False, conferma=None,
+                              conti_letti=False):
         """SOLDI ALL'HOST IN AUTOMATICO (strategia fondatore): allo sblocco dell'escrow
         (ok cliente / 24h di silenzio / esito controversia), se l'host ha Stripe collegato
         e la prenotazione era PAGATA online, il netto parte da solo verso il suo conto.
@@ -9631,11 +9697,14 @@ class RouterHTTP:
         `a_mano=True` solo dal pulsante «Lo pago io a mano» (R1): le STESSE guardie, ma al posto
         del bonifico Connect lo prende in carico una persona (`_bonifico_a_mano`), anche se
         l'host non ha Stripe; `conferma` = i centesimi nostri che ha confermato (voce 414).
+        `conti_letti=True` solo dal giro orario, che ha appena riletto i conti di tutti (voce 457).
         Tutto sotto `_BONIFICI_LOCK`: un bonifico alla volta."""
         with _BONIFICI_LOCK:
-            return self._trasferisci_sotto_chiave(rif, importo_cents, penale, a_mano, conferma)
+            return self._trasferisci_sotto_chiave(rif, importo_cents, penale, a_mano, conferma,
+                                                  conti_letti)
 
-    def _trasferisci_sotto_chiave(self, rif, importo_cents, penale, a_mano, conferma=None):
+    def _trasferisci_sotto_chiave(self, rif, importo_cents, penale, a_mano, conferma=None,
+                                  conti_letti=False):
         """Il corpo di `_trasferisci_all_host`, che lo chiama tenendo `_BONIFICI_LOCK`."""
         try:
             if self._transazioni_bloccate():          # kill-switch globale: nessun bonifico
@@ -9677,6 +9746,13 @@ class RouterHTTP:
                              "dire anticipare soldi nostri", _rif_per_registro(rif),
                              _blocco(rec)["stato"])
                 return
+            # Voce 457: prima di ritenuta e debiti, che muoverebbero gia' questa riga.
+            fermo = self._conti_fermi(rif, rec, conti_letti)
+            if fermo:
+                logger.warning("PAYOUT_HOLD_TRIGGERED | RIF: %s | MOTIVO: CONTI_NON_TORNANO | "
+                               "codice: %s | riparte quando una persona ha guardato (pannello, "
+                               "«Bonifici fermi»)", _rif_per_registro(rif), fermo)
+                return "conti_non_tornano"
             host_id = rec.get("host_id") or ""
             info = reg.info_host(host_id) if host_id else None
             if not self._opera_ritenuta(rif, rec, host_id, info, penale):
@@ -9739,11 +9815,12 @@ class RouterHTTP:
                 return
             # SCATTO ② (Debt Status): PRIMA di pagare, i debiti 'aperto' dell'host si
             # saldano ALLA FONTE (riscossione sui maturato, fase177). Puo' ridurre o
-            # consumare anche QUESTO payout. Isolata: se fallisce, si paga.
+            # consumare anche QUESTO payout. Voce 457: se i debiti non si leggono si aspetta il
+            # giro dopo, o l'host che ci deve dei soldi sarebbe pagato intero.
             fc_ = getattr(self._sys, "finanza", None)
             if fc_ is not None and pd is not None and hasattr(fc_, "riscuoti_debiti"):
                 try:
-                    if (acct and fc_.debiti_host(host_id, stato="aperto")
+                    if (fc_.debiti_host(host_id, stato="aperto") and acct
                             and _bonifici_forse_partiti(connect, acct, host_id, pd)):
                         logger.error("DEBITI NON RISCOSSI | HOST_ID: %s | codice: "
                                      "bonifico_forse_gia_partito | messaggio: un bonifico risulta "
@@ -9762,8 +9839,10 @@ class RouterHTTP:
                                        ris["riscossi_cents"], ris["debiti_saldati"],
                                        ris["debiti_aperti"])
                 except Exception:
-                    logger.warning("riscossione debiti fallita (ISOLATA: si paga)",
-                                   exc_info=True)
+                    logger.error("BONIFICO FERMATO | RIF: %s | codice: debiti_illeggibili | "
+                                 "messaggio: non so se l'host ci deve dei soldi: non parte, ci "
+                                 "riprova il giro dopo", _rif_per_registro(rif), exc_info=True)
+                    return
             # UNA SOLA VERITA' PER L'IMPORTO (fix overpay): comanda il ledger payout.
             # Se l'offset penali (Scatto ①) o la riscossione (②) hanno ridotto/consumato
             # questo payout, il bonifico parte per il RESIDUO del ledger — non per
@@ -9791,7 +9870,7 @@ class RouterHTTP:
             if self._verifica_payout_bloccato(host_id):
                 import datetime as _dtv
                 logger.warning("PAYOUT_HOLD_TRIGGERED | HOST_ID: %s | RIF: %s | IMPORTO: %s"
-                               " | MOTIVO: VERIFICA_REVOCATA | DATA: %s",
+                               " | MOTIVO: VERIFICA_REVOCATA_O_ILLEGGIBILE | DATA: %s",
                                _testo_per_registro(host_id),
                                _rif_per_registro(rif),
                                self._fmt_importo(int(importo_cents), valuta),
@@ -10196,9 +10275,126 @@ class RouterHTTP:
                                          aspetta_se=_aspetta)
         for _r in (sbloccate or []):
             try:
-                self._trasferisci_all_host(_r["prenotazione_id"], _r["host_riceve_cents"])
+                self._trasferisci_all_host(_r["prenotazione_id"], _r["host_riceve_cents"],
+                                           conti_letti=True)
             except Exception:
                 logger.warning("transfer su auto-rilascio fallito (ignorato)", exc_info=True)
+
+    def _conti_adesso(self):
+        """Voce 457: i conti dei soldi riletti in questo momento, `(fermi, letto tutto)`; None con
+        gli archivi in memoria. Un controllo che si rompe e' un fermo per tutti. Non solleva."""
+        try:
+            from fase202_invarianti_archivi import fermi_dei_bonifici
+            rapporto = _invarianti_orari(self._sys)
+            if rapporto is None:
+                return None
+            if self._sys.finanza is None:
+                raise RuntimeError("il giornale dei soldi non si e' aperto all'avvio del server")
+            return fermi_dei_bonifici(rapporto)
+        except Exception:
+            logger.exception("FRENO AI BONIFICI | codice: controllo_fallito | messaggio: il controllo "
+                             "dei conti si e' rotto, nessun bonifico parte finche' una persona non "
+                             "ha guardato")
+            return [("*", "controllo_fallito", "se il registro del server dice che il giornale non "
+                     "si e' aperto, prima di «Ho guardato» va fatto riaccendere il server")], False
+
+    def _freno_ai_bonifici(self, pausa=None):
+        """Voce 457: se i conti dei soldi non tornano, o non si leggono, nessun bonifico parte da
+        solo. Lo chiama il giro orario PRIMA di ogni altro passo. Un conto storto si rilegge dopo
+        una pausa e ferma solo chi non torna in tutte e due le letture: un pagamento preso a meta'
+        non e' un guasto. Se il controllo stesso si rompe ferma tutti; se il fermo non si riesce a
+        scrivere, `_freno_rotto` tiene fermi tutti finche' un giro riesce. Non solleva."""
+        if getattr(self._sys, "payout", None) is None:
+            return
+        import time as _t
+        conti = self._conti_adesso()
+        if conti is None:
+            return                                    # archivi in memoria: niente da leggere
+        fermi, letto_tutto = conti
+        if fermi:
+            prima = {"*"} | {f[0] for f in fermi}
+            tutti = any(f[0] == "*" for f in fermi)
+            (pausa or _t.sleep)(_PAUSA_RILETTURA_S)
+            fermi, letto_tutto = self._conti_adesso() or conti
+            fermi = [f for f in fermi if tutti or f[0] in prima]
+        try:
+            self._ferma_e_avvisa(fermi, letto_tutto)
+            self._freno_rotto = False
+        except Exception:
+            self._freno_rotto = True
+            logger.exception("FRENO AI BONIFICI | codice: fermo_non_scritto | messaggio: i conti "
+                             "guardati adesso non si sono potuti scrivere, nessun bonifico parte "
+                             "finche' un giro non riesce")
+
+    def _ferma_e_avvisa(self, fermi, letto_tutto):
+        """Voce 457: scrive i fermi e dice i NUOVI una volta sola, un ERROR per uno (il watchdog
+        lo porta su Telegram) e una email per tutti. Solleva se non si riescono a scrivere."""
+        nuovi = self._sys.payout.segna_fermi(fermi, letto_tutto)
+        if not nuovi:
+            return
+        import html as _h
+        for chi, codice, perche in nuovi:
+            logger.error("BONIFICO FERMATO DAL FRENO | RIF: %s | codice: %s | messaggio: %s (%s): "
+                         "non parte finche' una persona non ha guardato dal pannello",
+                         "TUTTI" if chi == "*" else _rif_per_registro(chi), codice,
+                         _PERCHE_FERMO[codice], _testo_per_registro(perche))
+        cfg = self._sys.config
+        voci = "".join("<li>%s: %s (%s)</li>" % (
+            "Tutti i bonifici" if chi == "*" else "Prenotazione %s" % _h.escape(chi),
+            _h.escape(_PERCHE_FERMO[codice]), _h.escape(perche))
+            for chi, codice, perche in nuovi[:20])
+        if len(nuovi) > 20:
+            voci += "</ul><p>E altri %d.</p><ul>" % (len(nuovi) - 20)
+        _spedisci_email(
+            self._sys.email_provider,
+            getattr(cfg, "email_alert", "") or getattr(cfg, "email_mittente", "")
+            or "info@bookinvip.com",
+            "BookinVIP - Bonifici fermati: i conti non tornano (%d)" % len(nuovi),
+            "<p>Questi conti dei soldi non tornano, o non si riescono a leggere:</p><ul>%s</ul>"
+            "<p>I bonifici che ne dipendono sono fermi e i soldi restano dove sono. Ripartono "
+            "quando hai guardato e lo dici dal pannello admin, riquadro «Bonifici fermi».</p>"
+            % voci, "allarme_bonifici_fermi", "TUTTI")
+
+    def _conti_fermi(self, rif, rec, conti_letti=False):
+        """Voce 457: il codice del conto che ferma questo bonifico, '' = nessuno. Rifa' adesso i
+        conti di QUESTA prenotazione, e il bonifico non supera quello che spetta all'host. Fra un
+        giro e l'altro passa un'ora, e la conferma dell'ospite paga subito: chi non e' il giro
+        (`conti_letti`) rilegge anche i conti di tutti. Se quelli non tornano qui non si scrive
+        nessun fermo (puo' essere un pagamento preso a meta'): non parte, e decide il giro dopo,
+        che rilegge due volte. Non si sa -> non parte."""
+        pd = getattr(self._sys, "payout", None)
+        if pd is None:
+            return ""
+        if self._freno_rotto:
+            return "fermo_non_scritto"
+        try:
+            from fase202_invarianti_archivi import fermi_della_prenotazione
+            gz = getattr(self._sys, "garanzia", None)
+            st = (gz.stato(rif) if gz is not None else None) or {}
+            quota = (int(st["host_riceve_cents"])
+                     if st.get("stato") in ("rilasciato", "risolto") else None)
+            # un giornale non aperto all'avvio e un `info` rotto sono None: qui sollevano, non si sa
+            self._ferma_e_avvisa(fermi_della_prenotazione(
+                rec, self._sys.finanza.movimenti(rif), int(pd.info(rif)["minori"]), quota), False)
+            fermo = pd.fermo_di(rif)
+            if fermo or conti_letti:
+                return fermo
+            conti = self._conti_adesso()
+            if conti is None:
+                return ""                             # archivi in memoria: niente da leggere
+            guardati = pd.fermi_guardati()
+            storti = [f for f in conti[0] if f[0] in ("*", rif) and f not in guardati]
+            if conti[1] and not storti:
+                return ""
+            logger.error("BONIFICO FERMATO | RIF: %s | codice: conti_da_rileggere | messaggio: i "
+                         "conti riletti adesso non tornano (%s): non parte, decide il giro dopo",
+                         _rif_per_registro(rif), _testo_per_registro(str(storti[:3])))
+            return "conti_da_rileggere"
+        except Exception:
+            logger.error("BONIFICO FERMATO | RIF: %s | codice: conti_illeggibili | messaggio: non "
+                         "so se i conti di questa prenotazione tornano: non parte, ci riprova il "
+                         "giro dopo", _rif_per_registro(rif), exc_info=True)
+            return "conti_illeggibili"
 
     def _ritenta_bonifici_fermi(self):
         """R3 (revisione Trail of Bits del 20/10/2026, «autorizzato» del 21/10). Stripe NON
@@ -10226,7 +10422,7 @@ class RouterHTTP:
             try:
                 if not self._garanzia_chiusa(rif):
                     continue                          # soldi non ancora dell'host, o non si sa
-                self._trasferisci_all_host(rif, int(r["minori"]))
+                self._trasferisci_all_host(rif, int(r["minori"]), conti_letti=True)
                 ritentati += 1
             except Exception:
                 logger.warning("BONIFICO FERMO NON RITENTATO (ISOLATO) | RIF: %s",
@@ -18722,6 +18918,8 @@ def _non_sono_dell_host(sistema: Any, r: Dict[str, Any], in_corso: str = "") -> 
     riprova il prossimo bonifico."""
     from fase186_guardiano import quota_dell_host
     try:
+        if sistema.payout.fermo_di(r["prenotazione_id"]):
+            return True               # voce 457: conti che non tornano, forse quei soldi non ci sono
         rec = sistema.pagamenti_pendenti.info(r["prenotazione_id"])
         if rec is not None and rec["stato"] == "pagato":
             return r["prenotazione_id"] != in_corso and _aspetta_la_ritenuta(sistema, r)
@@ -19612,6 +19810,11 @@ def servi(sistema: Any, *, host: str = "127.0.0.1", porta: int = 8080,
 
         def _tick_garanzia():
             while True:
+                try:
+                    # voce 457: PRIMA di ogni passo che muove soldi
+                    router._freno_ai_bonifici()
+                except Exception:
+                    logger.error("freno ai bonifici fallito (thread TENUTO VIVO)", exc_info=True)
                 try:
                     # voce 316: PRIMA dei bonifici fermi, cosi' una penale maturata parte adesso
                     router._matura_penali_struttura()

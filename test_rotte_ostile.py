@@ -739,6 +739,13 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
                     body={"riferimento": rif_conf}, headers=BK,
                     valore={"stato": "pagato", "riferimento": rif_conf})
         self.assertEqual(self.sis.payout.stato_di(rif_conf), "pagato")
+        # I BONIFICI FERMI (voce 457): l'elenco dei conti che non tornano e «Ho guardato»
+        self.sis.payout.segna_fermi([(rif_conf, "I2", "un conto storto")], False)
+        bf = self.chiama("GET", "/api/admin/bonifici_fermi", 200, [("fermi", list)], headers=ADM)
+        self.assertEqual([(rif_conf, "I2")], [(f["chi"], f["codice"]) for f in bf["fermi"]])
+        self.chiama("POST", "/api/admin/bonifici_fermi/guardato", 200, [("id", int)],
+                    body={"id": bf["fermi"][0]["id"]}, headers=BK, valore={"stato": "guardato"})
+        self.assertEqual([], self.sis.payout.fermi_aperti())
 
         self.chiama("GET", "/api/admin/verifiche/fascicolo", 200, [("fascicolo", dict)],
                     query={"host_id": host_id}, headers=BK)
@@ -942,7 +949,7 @@ class TestGiroOstileTutteLeRotte(unittest.TestCase):
         inesistenti = provate - dichiarate
         self.assertEqual(inesistenti, set(),
                          "provate rotte che il router non dichiara: %s" % sorted(inesistenti))
-        self.assertEqual(len(dichiarate), 154,          # + le tre della regione di lancio (voce 322)
+        self.assertEqual(len(dichiarate), 156,          # + le due dei bonifici fermi (voce 457)
                          "il router ha %d rotte: la mappa del collaudo va aggiornata"
                          % len(dichiarate))
         # nessuna 5xx inattesa: solo le due dormienti dichiarate

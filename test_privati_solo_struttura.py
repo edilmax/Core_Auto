@@ -423,16 +423,21 @@ class TestIlBonificoRiguardaLaRegola(banco._BancoSoldiStruttura):
             con.execute("UPDATE pendenti SET corpo_json='{rotto' WHERE riferimento=?", (rif,))
         con.close()
         self.sys.garanzia.auto_rilascia(ora_ts=int(time.time()) + 40 * 86400)
-        with self.assertLogs("core_auto.server", level="ERROR") as reg:
-            self._giro(8)
-        # solo gli allarmi che dicono anche la causa
-        allarmi = [r.getMessage() for r in reg.records if rif in r.getMessage() and r.exc_info]
-        self.assertTrue(any("BONIFICO FERMATO | codice: corpo_illeggibile" in a for a in allarmi),
-                        reg.output)
-        self.r._trasferisci_all_host(rif, minori, a_mano=True)       # nemmeno a mano
-        self.assertEqual(self.sys.payout.info(rif)["minori"], minori)
-        self.assertEqual(self.sys.payout.stato_di(rif), "maturato")
-        self.assertEqual([x[3] for x in self.connect.bonifici], [b["riferimento"]])
+        # DUE difese in fila, ognuna provata da sola: il conto rifatto alla porta (voce 457: senza il
+        # corpo il dovuto non torna con l'incassato) e, tolto quello, la regola, che dice la causa
+        for freno, riga, con_la_causa in (
+                (self.r._conti_fermi, "BONIFICO FERMATO DAL FRENO | ", False),
+                (lambda *_a: "", "BONIFICO FERMATO | codice: corpo_illeggibile", True)):
+            with self.subTest(riga=riga), mock.patch.object(self.r, "_conti_fermi", freno):
+                with self.assertLogs("core_auto.server", level="ERROR") as reg:
+                    self._giro(8)
+                self.assertTrue(any(r.getMessage().startswith(riga) and rif in r.getMessage()
+                                    and bool(r.exc_info) is con_la_causa for r in reg.records),
+                                reg.output)
+                self.r._trasferisci_all_host(rif, minori, a_mano=True)       # nemmeno a mano
+                self.assertEqual(self.sys.payout.info(rif)["minori"], minori)
+                self.assertEqual(self.sys.payout.stato_di(rif), "maturato")
+                self.assertEqual([x[3] for x in self.connect.bonifici], [b["riferimento"]])
 
     def test_una_prenotazione_in_struttura_non_si_ferma_nemmeno_fuori_dalla_penale(self):
         """Lo stato costruito a mano (D19): il canone in struttura non passa da noi."""

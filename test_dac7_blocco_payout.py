@@ -13,7 +13,8 @@ Invarianti:
   5. GET /api/host/dac7_stato -> l'host VEDE l'avviso (bloccati + quanto è fermo + mancanti);
   6. conformità Bunker espone payout_fermi_cents per gli urgenti;
   7. kill-switch DAC7_BLOCCO_PAYOUT=0 -> mai bloccato;
-  8. FAIL-OPEN: motore finanza assente -> mai bloccato (soldi dovuti > leva di conformità).
+  8. motore finanza assente -> QUESTO cancello resta aperto, e il bonifico lo ferma il freno
+     (voce 457): senza giornale nessuno sa quanto e' entrato.
 """
 import hashlib
 import hmac
@@ -262,18 +263,24 @@ class TestBloccoPayoutDAC7(unittest.TestCase):
         self.r._trasferisci_all_host(rif, netto)
         self.assertEqual(len(self.connect.chiamate), 1)      # gate spento: paga
 
-    # ── 8) FAIL-OPEN: motore finanza rotto/assente -> mai congelare i bonifici ─
-    def test_fail_open_senza_finanza(self):
+    # ── 8) motore finanza rotto/assente -> questo cancello e' aperto, il freno no ─
+    def test_senza_finanza_questo_cancello_resta_aperto_e_il_freno_ferma(self):
+        """Voce 457. Prima il bonifico partiva: «dovuto» senza il giornale che dice quanto
+        l'ospite ha pagato."""
         self._sopra_soglia()
         rif = self._prenota_paga()
         vero_fc = self.sis.finanza
+        netto = self.sis.payout.riepilogo(self.hid)["EUR"]["maturato"]
         try:
             self.sis.finanza = None                          # "motore contabile giu'"
-            netto = self.sis.payout.riepilogo(self.hid)["EUR"]["maturato"]
-            self.r._trasferisci_all_host(rif, netto)
-            self.assertEqual(len(self.connect.chiamate), 1)  # il bonifico DOVUTO parte
+            self.assertEqual((False, []), self.r._dac7_payout_bloccato(self.hid))
+            with self.assertLogs("core_auto.server", "ERROR") as log:
+                self.assertEqual("conti_non_tornano", self.r._trasferisci_all_host(rif, netto))
         finally:
             self.sis.finanza = vero_fc
+        self.assertEqual(1, len([r for r in log.output if "codice: conti_illeggibili" in r]))
+        self.assertEqual(self.connect.chiamate, [])
+        self.assertEqual("maturato", self.sis.payout.stato_di(rif))
 
 
 class TestLAnnoDeiSoldiEQuelloItalianoAncheLaNotte(unittest.TestCase):

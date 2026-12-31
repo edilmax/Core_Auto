@@ -4584,7 +4584,12 @@ class TestUnBonificoTrattenutoNonPartePiu(_BancoDeiSoldiDelServer):
         quota = int(self.sis.garanzia.stato(rif)["host_riceve_cents"])
         _deve(0 < quota < pieno, "PREMESSA: la quota dell'host e' meno della riga vecchia",
               quota, pieno)
-        with self.ascolta() as righe:
+        with self.ascolta() as righe:             # voce 457: lo ferma per primo il freno...
+            self.assertEqual("conti_non_tornano", self.r._trasferisci_all_host(rif, quota))
+        self.assertEqual("oltre_dovuto", self.sis.payout.fermo_di(rif), "%r" % (righe,))
+        # ...e a freno spento (D19) la difesa che c'era prima regge da sola
+        with mock.patch.object(self.r, "_conti_fermi", return_value=""), \
+                self.ascolta() as righe:
             self.r._trasferisci_all_host(rif, quota)
         self.assertEqual([], self.connect.bonifici,
                          "LA RIGA VECCHIA 'trattenuto' E' PARTITA con la garanzia divisa: "
@@ -5276,7 +5281,7 @@ class TestIlGiroVeroDellaGaranzia(_BancoDeiSoldiDelServer):
     def test_177d_un_bonifico_che_esplode_nel_giro_lo_dice_con_la_traccia(self):
         self._pagata("casa-gv-d", "pi_gv_d")
 
-        def esplode(_rif, _importo):
+        def esplode(_rif, _importo, **_k):
             raise RuntimeError("Connect giu'")
         self.r._trasferisci_all_host = esplode
         with self.ascolta() as righe:
@@ -11038,7 +11043,12 @@ class TestLaPenaleFermataPartePoiQuandoLHostSiSblocca(_BancoDelBonificoLegato):
     def test_mai_oltre_la_quota_che_la_garanzia_assegna(self):
         rif, quota = self._penale_ferma("casa-d2d", "pi_d2d")
         _deve(self.sis.payout.imposta_importo(rif, quota + 500), "PREMESSA: registro gonfiato")
-        with self.ascolta() as righe:
+        with self.ascolta() as righe:             # voce 457: lo ferma per primo il freno...
+            self.assertEqual("conti_non_tornano", self.r._trasferisci_all_host(rif, quota + 500))
+        self.assertEqual("oltre_dovuto", self.sis.payout.fermo_di(rif), "%r" % (righe,))
+        # ...e a freno spento (D19) la difesa che c'era prima regge da sola
+        with mock.patch.object(self.r, "_conti_fermi", return_value=""), \
+                self.ascolta() as righe:
             self.r._trasferisci_all_host(rif, quota + 500)
         self.assertEqual([], self.connect.bonifici,
                          "BONIFICO OLTRE LA PENALE: garanzia %d, partiti %r"
@@ -15590,17 +15600,22 @@ class TestI9IlBonificoAspettaSeIlCorpoERotto(_BancoDeiBonifici):
         with con:
             con.execute("UPDATE pendenti SET corpo_json=? WHERE riferimento=?", ("{rotto", rif))
         con.close()
-        # Voce 351 (26/12): il primo a leggere il corpo adesso e' il freno della contestazione in
-        # arrivo; la difesa di prima (l'addebito) resta seconda e si prova da sola, senza archivio
-        for archivio, riga in ((self.sis.eventi_stripe, "BONIFICO FERMATO | "),
-                               (None, "BONIFICO FERMO | ")):
+        # TRE difese in fila, ognuna provata da sola (le altre davanti si tolgono): il conto rifatto
+        # alla porta (voce 457: senza il corpo il dovuto non torna con l'incassato), la contestazione
+        # in arrivo (voce 351), l'addebito
+        dal_freno = self.r._conti_fermi
+        for freno, archivio, riga, codice in (
+                (dal_freno, self.sis.eventi_stripe, "BONIFICO FERMATO DAL FRENO | ", "I2"),
+                (lambda *_a: "", self.sis.eventi_stripe, "BONIFICO FERMATO | ", "corpo_illeggibile"),
+                (lambda *_a: "", None, "BONIFICO FERMO | ", "corpo_illeggibile")):
             with self.subTest(riga=riga), \
+                    mock.patch.object(self.r, "_conti_fermi", freno), \
                     mock.patch.object(self.sis, "eventi_stripe", archivio), \
                     self.assertLogs("core_auto.server", level="ERROR") as log:
                 self.r._trasferisci_all_host(rif, netto)
                 self.assertEqual(stripe.bonifici, [], "bonifico partito su un corpo rotto")
                 self.assertEqual(self.sis.payout.stato_di(rif), "maturato")
-                self.assertTrue(any("codice: corpo_illeggibile" in r.getMessage()
+                self.assertTrue(any("codice: " + codice in r.getMessage()
                                     and r.getMessage().startswith(riga) for r in log.records
                                     if r.levelname == "ERROR"), log.output)
 
@@ -21484,29 +21499,42 @@ class TestF2_UnBonificoTornatoTuttoSiPuoRipagareAMano(_BancoDeiBonifici):
     def test_con_la_garanzia_divisa_dall_arbitro_non_si_ripaga_il_bonifico_pieno(self):
         """/code-review (2): 'trattenuto' con la garanzia 'risolto' e' la riga vecchia piena (voce
         144): ripagarla a mano dava all'host piu' della quota dell'arbitro. Decide una persona."""
-        divisa = {"stato": "risolto", "importo_host_cents": 1000, "host_riceve_cents": 100,
-                  "ospite_rimborso_cents": 900}
-        rif, netto, _tr, s, c = self._tornato_e_premuto(altri=(
-            mock.patch.object(self.sis.garanzia, "stato", return_value=divisa),))
+        self._fermo_dal_freno_e_anche_senza(
+            {"stato": "risolto", "importo_host_cents": 1000, "host_riceve_cents": 100,
+             "ospite_rimborso_cents": 900})
+
+    def _fermo_dal_freno_e_anche_senza(self, garanzia):
+        """Voce 457: il bonifico e' piu' della quota, e il freno lo ferma per primo. Poi il freno
+        si spegne (D19): la difesa che c'era prima deve reggere da sola."""
+        def finta():
+            return mock.patch.object(self.sis.garanzia, "stato", return_value=garanzia)
+        rif, netto, tr, s, c = self._tornato_e_premuto(altri=(finta(),))
+        self._resta_fermo(rif, netto, s, c, "conti_non_tornano")
+        with self._stornato_su_stripe(tr, netto), \
+                mock.patch.object(self.sis.garanzia, "conferma_ospite",      # l'ha gia' confermato
+                                  return_value={"ok": True}):
+            s, c = self._premo(rif, _LaBancaDellOspite(dict(self._LIBERA)), altri=(
+                finta(), mock.patch.object(self.r, "_conti_fermi", return_value="")))
         self._resta_fermo(rif, netto, s, c, "garanzia_divisa")
 
     def test_con_la_garanzia_tutta_all_host_si_ripaga(self):
         """(f2) secondo /code-review del 13/12: 'risolto' non vuol dire sempre «divisa». L'arbitro
         che da' tutto all'host (`risolvi` con rimborso zero) scrive 'risolto' con la quota piena:
         quel bonifico e' tutto dell'host, e il pannello diceva il falso «l'arbitro ha diviso»."""
-        intera = {"stato": "risolto", "importo_host_cents": 1000, "host_riceve_cents": 1000,
-                  "ospite_rimborso_cents": 0}
+        vera = self.sis.garanzia.stato
+
+        def intera(rif):      # la garanzia di QUELLA prenotazione, risolta tutta all'host
+            g = vera(rif)
+            return dict(g, stato="risolto", host_riceve_cents=g["importo_host_cents"])
         rif, netto, _tr, s, c = self._tornato_e_premuto(altri=(
-            mock.patch.object(self.sis.garanzia, "stato", return_value=intera),))
+            mock.patch.object(self.sis.garanzia, "stato", side_effect=intera),))
         self.assertEqual((s, c.get("stato")), (200, "preso_in_carico"), c)
         self.assertEqual(self._payout_host(rif), [netto, netto])
 
     def test_una_garanzia_risolta_senza_importo_si_ferma(self):
         # «non so quanto era» non e' «tutta all'host»: decide una persona
-        senza = {"stato": "risolto", "host_riceve_cents": 1000, "ospite_rimborso_cents": 0}
-        rif, netto, _tr, s, c = self._tornato_e_premuto(altri=(
-            mock.patch.object(self.sis.garanzia, "stato", return_value=senza),))
-        self._resta_fermo(rif, netto, s, c, "garanzia_divisa")
+        self._fermo_dal_freno_e_anche_senza(
+            {"stato": "risolto", "host_riceve_cents": 1000, "ospite_rimborso_cents": 0})
 
     def _giro_orario(self, esito):
         with mock.patch.object(self.sis.connect, "stato_versamento", return_value=esito,

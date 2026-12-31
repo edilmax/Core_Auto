@@ -742,7 +742,7 @@ class TestSeNonSiMettonoDAccordoSubentriamoNoi(unittest.TestCase):
         import fase83_server as S
         partiti = []
         with mock.patch.object(router, "_trasferisci_all_host",
-                               side_effect=lambda rif, cents: partiti.append((rif, cents))):
+                               side_effect=lambda rif, cents, **_k: partiti.append((rif, cents))):
             S._subentro_per_disaccordo(self.sis, ora_ts=ora)
             router._sblocca_garanzie_scadute(ora_ts=ora)
         return partiti

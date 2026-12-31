@@ -373,12 +373,17 @@ class TestAccesa(_Base):
         self.assertEqual(len(self._righe(rif, "ritenuta")), 1)
 
     def test_senza_finanza_si_ferma_e_dice_PERCHE(self):
-        """Sopravvissuti del giro sul diff (fase83:6660 e 6710): il motivo nella traccia."""
+        """Sopravvissuti del giro sul diff (fase83:6660 e 6710): il motivo nella traccia. Dalla voce
+        457 il freno arriva prima; col freno tolto la ritenuta ferma ancora da sola (D19)."""
         self._accendi()
         rif, _q = self._prenota_paga()
         pieno = self._maturato(rif)
         self.sis.finanza = None
-        with self.assertLogs("core_auto.server", level="ERROR") as log:
+        with self.assertLogs("core_auto.server", level="ERROR") as dal_freno:
+            self.assertEqual("conti_non_tornano", self.r._trasferisci_all_host(rif, pieno))
+        self.assertTrue(any("codice: conti_illeggibili" in r for r in dal_freno.output))
+        with mock.patch.object(self.r, "_conti_fermi", return_value=""), \
+                self.assertLogs("core_auto.server", level="ERROR") as log:
             self.r._trasferisci_all_host(rif, pieno)
         self.assertEqual(self.connect.chiamate, [])
         rec = [r for r in log.records if "RITENUTA NON OPERATA" in r.getMessage()]
