@@ -7207,13 +7207,13 @@ class RouterHTTP:
                 return 409, {"errore": "conti_ancora_illeggibili"}
             tolto = pd.fermo_guardato(numero, dimentica=cieco)
         except Exception:
-            logger.error("BONIFICI FERMI | codice: registro_illeggibile | ID: %d | messaggio: il "
-                         "fermo resta, ripremere fra poco", numero, exc_info=True)
+            logger.error("BONIFICI FERMI | codice: registro_illeggibile | ID: %s | messaggio: il "
+                         "fermo resta, ripremere fra poco", _rif_per_registro(numero), exc_info=True)
             return 503, {"errore": "registro_illeggibile"}
         if not tolto:
             return 409, {"errore": "gia_guardato"}
-        logger.warning("ADMIN_ACTION | OGGETTO: %d | AZIONE: bonifico_fermo_guardato | IP: %s",
-                       numero, self._client_ip(headers))
+        logger.warning("ADMIN_ACTION | OGGETTO: %s | AZIONE: bonifico_fermo_guardato | IP: %s",
+                       _rif_per_registro(numero), self._client_ip(headers))
         return 200, {"stato": "guardato", "id": numero}
 
     def _bonifici_stripe_di(self, riga, rif):
