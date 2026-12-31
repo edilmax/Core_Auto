@@ -48,6 +48,7 @@ TIPI_GIORNALE = ("nota_debito", "nota_credito", "penale_offset", "penale_incassa
                  #  con payout trattenuto -> netto=0 -> commissioni=lordo pieno = misreport al Fisco).
                  "commissione",
                  "sconto_commissione",  # DA3: il credito referral abbassa la commissione trattenuta
+                 "storno_sconto",       # voce 461: la parte di quello sconto che torna credito
                  # ── i tre movimenti nati il 2026-08-17, dopo il PRIMO pagamento vero ──
                  # Su una prova da 1,00 EUR incassata e poi rimborsata, il libro dichiarava
                  # cassa **0** e un **ricavo** di 30, mentre il saldo Stripe era **-0,27 EUR**
@@ -109,6 +110,7 @@ _CONTI_MOVIMENTO = {
     "tassa_stornata":  ("debiti_vs_host", "debiti_vs_host"),   # memoria: rimborsata con lui
     "commissione":     ("debiti_vs_host", "ricavi_commissioni"),     # cio' che tratteniamo all'host
     "sconto_commissione": ("ricavi_commissioni", "debiti_vs_host"),  # quella parte torna all'host
+    "storno_sconto":      ("debiti_vs_host", "ricavi_commissioni"),  # il contrario: torna credito
     # ── 2026-08-17: i tre che mancavano, e senza i quali il libro dice il falso ──
     # `costo_gateway`: la commissione che il gestore TRATTIENE sull'incasso. Prima l'`incasso`
     # scriveva il LORDO in cassa mentre in cassa arrivava il netto: la differenza -- soldi veri
@@ -147,6 +149,20 @@ _CONTI_MOVIMENTO = {
 
 def _cent(v: Any) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+def sconto_in_vigore(movimenti: List[Dict[str, Any]]) -> int:
+    """Voce 461: quanto credito dell'host vale ancora in SOLDI su una prenotazione, dalle sue righe del
+    giornale. E' cio' che si somma alla quota della garanzia per avere il suo bonifico. Dopo un rimborso
+    totale (`storna_prenotazione`) e' zero: lo sconto si e' annullato con la commissione."""
+    somma = {"sconto_commissione": 0, "storno_sconto": 0}
+    for m in movimenti:
+        tipo = m.get("tipo")
+        if tipo in ("storno_commissione", "debito_all_ospite"):
+            return 0
+        if tipo in somma:
+            somma[tipo] += int(m.get("importo_cents") or 0)
+    return max(0, somma["sconto_commissione"] - somma["storno_sconto"])
 
 
 class FinancialController:
@@ -348,6 +364,107 @@ class FinancialController:
         finally:
             con.close()
 
+    # ── LA MACCHINA CHE SI SPEGNE MENTRE PRENDE UNA QUOTA (voce 466, 31/12) ── la quota si scrive
+    # nel giornale, poi si toglie dal bonifico, poi si scrive il debito. Le tre cose stanno in
+    # archivi diversi: spenta in mezzo, qualcuna manca. Il debito vero si rifa' dal giornale, e il
+    # giornale si rimette a posto prima di crederci.
+    @staticmethod
+    def _com_era(r: Dict[str, Any]) -> str:
+        """La coda della causale: quanto valeva il bonifico prima di togliere la quota. Se vale
+        ancora cosi', la quota non e' uscita: anche se intanto e' partito o e' stato fermato."""
+        from fase101_stripe_connect import _importo_per_registro
+        return " (prima: %s)" % _importo_per_registro(r["minori"], r.get("valuta"))
+
+    def _nel_debito(self, q: Dict[str, Any]) -> bool:
+        """Il debito si scrive per ultimo: se conta gia' questa quota, chi la scriveva ha finito."""
+        nota_id = q["evento_id"].split(":", 2)[1]
+        manca = self.nota(nota_id)["importo_cents"] - self._gia_preso(nota_id, q["riferimento"])
+        return any(d["debito_id"] == nota_id and d["residuo_cents"] == manca
+                   for d in self.debiti_host(q["soggetto"].partition(":")[2]))
+
+    def _quella_uscita(self, r: Dict[str, Any], vive: List[Dict[str, Any]],
+                       bonifico: Dict[str, Any]) -> Dict[str, Any]:
+        """Due processi possono scrivere una quota ciascuno partendo dalla stessa cifra dello stesso
+        bonifico, ma il registro ne toglie una sola (`se_minori`): l'altra e' a meta' se chi la
+        scriveva si e' spento. E' uscita quella che il debito conta gia', o quella che spiega
+        quanto vale il bonifico adesso."""
+        def firma(q: Dict[str, Any]) -> Any:
+            return q["evento_id"].split(":", 2)[2], q["causale"].rpartition(" (prima: ")[2]
+        return max((q for q in vive if firma(q) == firma(r)), key=lambda q: (
+            self._nel_debito(q), q["causale"].endswith(self._com_era(
+                {"minori": bonifico["minori"] + q["importo_cents"], "valuta": q["valuta"]}))))
+
+    def ultima_quota_a_posto(self, payout: Any) -> bool:
+        """L'ultima quota del giornale e' uscita davvero dal bonifico? Se no si storna. Con lei si
+        guardano quelle dei dieci minuti prima: il giro dei 15 minuti e' un secondo processo, puo'
+        aver passato questo controllo un attimo prima e avere scritto le sue SOPRA quella a meta'.
+        Piu' indietro non serve: ogni strada che ne scrive una nuova passa prima di qui. False =
+        non si sa, o la sta scrivendo adesso un altro: chi chiama non muove niente e ci riprova."""
+        nota_id = pid = "-"
+        try:
+            con = self._apri()
+            try:
+                ultime = con.execute(
+                    "SELECT * FROM libro_giornale WHERE tipo='penale_offset' AND ts >= (SELECT ts "
+                    "FROM libro_giornale WHERE tipo='penale_offset' ORDER BY seq DESC LIMIT 1) - 600"
+                ).fetchall()
+            finally:
+                con.close()
+            # la penale che non puo' compensare riceve un registro vuoto: qui serve quello vero
+            payout = getattr(payout, "registro_vero", payout)
+            # le righe di prima della voce 466 non dicono quanto valeva il bonifico: non si giudicano
+            vive = [dict(r) for r in ultime if payout is not None and " (prima: " in r["causale"]
+                    and not self.esiste_evento("storno-" + r["evento_id"])]
+            for r in list(vive):
+                _, nota_id, pid = r["evento_id"].split(":", 2)
+                bonifico = payout.info(pid, solleva=True) or {"minori": 0, "valuta": r["valuta"]}
+                if self._nel_debito(r) or (not r["causale"].endswith(self._com_era(bonifico))
+                                           and self._quella_uscita(r, vive, bonifico) is r):
+                    continue
+                if self._now() - r["ts"] < 120:
+                    raise RuntimeError("scritta da meno di due minuti")
+                if self.registra(evento_id="storno-" + r["evento_id"], tipo="storno",
+                                 riferimento=r["riferimento"], soggetto=r["soggetto"],
+                                 conto_dare="crediti_vs_host", conto_avere="debiti_vs_host_payout",
+                                 importo_cents=r["importo_cents"], valuta=r["valuta"],
+                                 causale="storno: la quota non era uscita dal payout %s" % pid,
+                                 emittente="sistema") is None:
+                    raise RuntimeError("storno non scritto")
+                vive.remove(r)
+                logger.warning("QUOTA A META' STORNATA | NOTA: %s | PAYOUT: %s | la macchina si era "
+                               "fermata prima di toglierla dal bonifico", nota_id, pid)
+            return True
+        except Exception:
+            logger.error("PENALI FERME | codice: compensazione_da_verificare | NOTA: %s | PAYOUT: %s "
+                         "| messaggio: non si sa se l'ultima quota e' uscita dal bonifico: non si "
+                         "prende e non si restituisce niente, ci si riprova", nota_id, pid,
+                         exc_info=True)
+            return False
+
+    def _gia_preso(self, nota_id: str, riferimento: str) -> int:
+        """Quanto la nota ha gia' preso, dal giornale: dai bonifici e dalla carta (FB4), meno gli
+        storni."""
+        tot = 0
+        for m in self.movimenti(riferimento):
+            ev = str(m["evento_id"])
+            if ev.startswith(("offset:%s:" % nota_id, "carta:%s:" % nota_id)):
+                tot += int(m["importo_cents"])
+            elif ev.startswith("storno-offset:%s:" % nota_id):
+                tot -= int(m["importo_cents"])
+        return max(0, tot)
+
+    def _da_prendere(self, nota_id: str, riferimento: str) -> Optional[int]:
+        """Quanto manca a un debito: la nota meno il gia' preso. Mai dalla tabella dei debiti, che
+        si scrive per ultima. None = non si legge: non si prende niente."""
+        try:
+            n = self.nota(nota_id) or {}
+            return max(0, int(n["importo_cents"]) - self._gia_preso(nota_id, riferimento))
+        except Exception:
+            logger.error("DEBITO NON RISCOSSO | NOTA: %s | codice: debito_da_rileggere | "
+                         "messaggio: nota o giornale non si leggono, ci si riprova", nota_id,
+                         exc_info=True)
+            return None
+
     def movimenti(self, riferimento: str) -> List[Dict[str, Any]]:
         con = self._apri()
         try:
@@ -447,7 +564,7 @@ class FinancialController:
                 incassato += importo
                 soggetto_host = m.get("soggetto") or soggetto_host
                 valuta = m.get("valuta") or valuta
-            elif tipo == "commissione":
+            elif tipo in ("commissione", "storno_sconto"):
                 commissione += importo
             elif tipo == "sconto_commissione":
                 commissione -= importo
@@ -542,6 +659,8 @@ class FinancialController:
                     d["host"] = sog[5:]
             elif tipo == "sconto_commissione":
                 d["commissione"] -= imp
+            elif tipo == "storno_sconto":      # voce 461: quello sconto e' tornato credito
+                d["commissione"] += imp
             elif tipo == "rimborso":
                 d["rimborso"] += imp
         agg: Dict[str, Dict[str, Any]] = {}
@@ -808,6 +927,8 @@ class FinancialController:
         imp = _cent(penale_cents)
         if imp <= 0 or not (riferimento and host_id):
             return None
+        if not self.ultima_quota_a_posto(payout):
+            return None
         nota = self.emetti_nota(tipo="debito", riferimento=riferimento,
                                 soggetto="host:" + host_id, importo_cents=imp,
                                 valuta=valuta,
@@ -825,19 +946,7 @@ class FinancialController:
         # RESIDUO DALLA VERITA' DEL GIORNALE (principio del modulo): in replay le righe
         # payout gia' consumate NON esistono piu' -> ricalcolare da quelle direbbe il
         # falso. Si somma quanto gia' compensato (offset - storni) e si riparte da li'.
-        storico = 0
-        for m in self.movimenti(riferimento):
-            ev = str(m.get("evento_id") or "")
-            if (m.get("tipo") == "penale_offset"
-                    and ev.startswith("offset:%s:" % nota["nota_id"])):
-                storico += int(m.get("importo_cents") or 0)
-            elif (m.get("tipo") == "penale_incassata"   # variante FB4: gia' presa dalla carta
-                  and ev.startswith("carta:%s:" % nota["nota_id"])):
-                storico += int(m.get("importo_cents") or 0)
-            elif (m.get("tipo") == "storno"
-                  and ev.startswith("storno-offset:%s:" % nota["nota_id"])):
-                storico -= int(m.get("importo_cents") or 0)
-        residuo = max(0, imp - max(0, storico))
+        residuo = max(0, imp - self._gia_preso(nota["nota_id"], riferimento))
         righe = []
         if residuo > 0:
             try:
@@ -862,7 +971,8 @@ class FinancialController:
                                conto_dare="debiti_vs_host_payout",
                                conto_avere="crediti_vs_host",
                                importo_cents=quota, valuta=valuta,
-                               causale="compensazione penale su payout %s" % pid,
+                               causale="compensazione penale su payout %s%s"
+                                       % (pid, self._com_era(r)),
                                emittente=emittente)
             if mv is None:
                 continue                     # giornale prima: senza riga, non si tocca
@@ -871,8 +981,11 @@ class FinancialController:
             try:
                 # voce 139: solo se e' ANCORA 'maturato' (nel mezzo una contestazione puo'
                 # averlo fermato): se no `ok` e' False e segue lo storno
-                ok = (payout.imposta_importo(pid, disp - quota, solo_se_stato="maturato")
-                      if disp - quota > 0 else payout.rimuovi(pid, solo_se_stato="maturato"))
+                # voce 466: e solo se vale ancora quanto letto (l'altro processo puo' averne preso)
+                ok = (payout.imposta_importo(pid, disp - quota, solo_se_stato="maturato",
+                                             se_minori=disp)
+                      if disp - quota > 0
+                      else payout.rimuovi(pid, solo_se_stato="maturato", se_minori=disp))
             except Exception:
                 logger.warning("offset penale: ledger payout in errore (ISOLATO, "
                                "segue storno)", exc_info=True)
@@ -1024,7 +1137,9 @@ class FinancialController:
         non tocca processa_penale (money-path collaudato). Giornale prima del ledger,
         storno immediato se il ledger non si aggiorna (identico a Scatto ①).
         `salta_se` come in `processa_penale`: le righe che non sono soldi dell'host.
-        Ritorna {'riscossi_cents': n, 'debiti_saldati': k, 'debiti_aperti': j}."""
+        Ritorna {'riscossi_cents': n, 'debiti_saldati': k, 'debiti_aperti': j}, e 'ferme': True se
+        l'host deve o puo' dovere dei soldi e non si e' potuto guardare o scrivere (voce 466): chi
+        manda i bonifici aspetta il giro dopo, o quell'host parte pagato intero."""
         esito = {"riscossi_cents": 0, "debiti_saldati": 0, "debiti_aperti": 0}
         if not (isinstance(host_id, str) and host_id) or payout is None:
             return esito
@@ -1032,7 +1147,11 @@ class FinancialController:
             aperti = self.debiti_host(host_id, stato="aperto")
         except Exception:
             logger.warning("riscuoti: lettura debiti fallita (ISOLATA)", exc_info=True)
+            return dict(esito, ferme=True)
+        if not aperti:
             return esito
+        if not self.ultima_quota_a_posto(payout):
+            return dict(esito, ferme=True)
         for deb in aperti:
             nota_id = str(deb.get("debito_id") or "")
             rif_deb = str(deb.get("riferimento") or "")
@@ -1040,11 +1159,17 @@ class FinancialController:
             residuo = _cent(deb.get("residuo_cents"))
             if not nota_id or residuo <= 0:
                 continue
+            manca = self._da_prendere(nota_id, rif_deb)
+            if manca is None:
+                esito["ferme"] = True
+                continue
+            residuo = manca
             try:
                 righe = payout.elenca(host_id, stato="maturato", valuta=valuta) or []
             except Exception:
                 logger.warning("riscuoti: lettura payout fallita (ISOLATA)", exc_info=True)
                 righe = []
+                esito["ferme"] = True
             in_storno = False
             for r in righe:
                 if residuo <= 0:
@@ -1065,6 +1190,7 @@ class FinancialController:
                     logger.error("RISCOSSIONE INTERROTTA | NOTA: %s | codice: segnale_storno_"
                                  "illeggibile | messaggio: compensazione fermata a meta', il "
                                  "resto al prossimo giro", nota_id, exc_info=True)
+                    esito["ferme"] = True
                     break
                 if _partito:
                     in_storno = True
@@ -1076,14 +1202,20 @@ class FinancialController:
                                    conto_dare="debiti_vs_host_payout",
                                    conto_avere="crediti_vs_host",
                                    importo_cents=quota, valuta=valuta,
-                                   causale="riscossione debito su payout %s" % pid,
+                                   causale="riscossione debito su payout %s%s"
+                                           % (pid, self._com_era(r)),
                                    emittente=emittente)
-                if mv is None or mv.get("idempotente"):
-                    continue          # giornale giu' O payout gia' consumato per la nota
+                if mv is None:
+                    esito["ferme"] = True         # giornale giu': la quota si prende dopo
+                    continue
+                if mv.get("idempotente"):
+                    continue                      # payout gia' consumato per la nota
                 try:
-                    # voce 139: come in `processa_penale`, solo se e' ANCORA 'maturato'
-                    ok = (payout.imposta_importo(pid, disp - quota, solo_se_stato="maturato")
-                          if disp - quota > 0 else payout.rimuovi(pid, solo_se_stato="maturato"))
+                    # voci 139 e 466: come in `processa_penale`, solo se e' ANCORA come si e' letto
+                    ok = (payout.imposta_importo(pid, disp - quota, solo_se_stato="maturato",
+                                                 se_minori=disp)
+                          if disp - quota > 0
+                          else payout.rimuovi(pid, solo_se_stato="maturato", se_minori=disp))
                 except Exception:
                     logger.warning("riscossione debito: ledger payout in errore (ISOLATO, "
                                    "segue storno)", exc_info=True)
@@ -1105,7 +1237,8 @@ class FinancialController:
                 continue          # stornato: ne' saldato ne' aperto (lo chiude lo storno)
             if residuo != _cent(deb.get("residuo_cents")):
                 stato = "saldato" if residuo == 0 else "aperto"
-                self._debito_scrivi(nota_id, host_id, rif_deb, residuo, valuta, stato)
+                # voce 466: il debito per ULTIMO. Chiuso prima della nota, spenta in mezzo la nota
+                # restava 'emessa' per sempre; cosi' il debito e' ancora aperto e il giro dopo finisce
                 if residuo == 0:
                     esito["debiti_saldati"] += 1
                     con = self._apri()
@@ -1119,6 +1252,7 @@ class FinancialController:
                                    "riscosso alla fonte sui payout",
                                    str(host_id).replace("\r\n", "\\n").replace("\n", "\\n")
                                    .replace("\r", "\\r"), nota_id)
+                self._debito_scrivi(nota_id, host_id, rif_deb, residuo, valuta, stato)
             if residuo > 0:
                 esito["debiti_aperti"] += 1
         return esito
@@ -1126,7 +1260,8 @@ class FinancialController:
     # ── MOTORE PENALI, Scatto ③: RISCOSSIONE dei debiti scoperti sulla CARTA ─
     def riscuoti_da_carta(self, *, host_id: str, provider_carta: Any, customer: str,
                           payment_method: str, emittente: str = "sistema",
-                          ora_ts: Any = None, max_tentativi: int = 4) -> Dict[str, Any]:
+                          ora_ts: Any = None, max_tentativi: int = 4,
+                          payout: Any = None) -> Dict[str, Any]:
         """SCATTO ③: i debiti 'aperto' rimasti DOPO l'offset sui payout (host che cancella e
         poi sparisce = nessun incasso futuro) si addebitano OFF-SESSION sulla carta salvata.
         Ordine SICURO (denaro reale via Stripe): ADDEBITO prima, GIORNALE dopo — con la
@@ -1134,6 +1269,8 @@ class FinancialController:
         un retry (o crash a meta') NON addebita ne' registra due volte. Backoff su
         tentativi/prossimo_ts: una carta rifiutata non si martella. FAIL-SAFE: qualunque
         errore -> il debito resta 'aperto' (mai segnare saldato senza incasso vero).
+        `payout` (voce 466): il registro dei bonifici, per non chiedere alla carta quello che un
+        bonifico ha gia' dato.
         Ritorna {'incassati_cents', 'debiti_saldati', 'richiede_azione', 'falliti'}."""
         esito = {"incassati_cents": 0, "debiti_saldati": 0, "richiede_azione": 0, "falliti": 0}
         if not (isinstance(host_id, str) and host_id) or provider_carta is None:
@@ -1147,6 +1284,8 @@ class FinancialController:
             aperti = self.debiti_host(host_id, stato="aperto")
         except Exception:
             logger.warning("carta: lettura debiti fallita (ISOLATA)", exc_info=True)
+            return esito
+        if not (aperti and self.ultima_quota_a_posto(payout)):
             return esito
         for deb in aperti:
             nota_id = str(deb.get("debito_id") or "")
@@ -1164,6 +1303,15 @@ class FinancialController:
             # DB5 (8/11): lo storno della nota e' partito dopo la lettura dei debiti -> niente
             # addebito (si prenderebbero dalla carta soldi gia' da restituire)
             if self._storno_partito(nota_id):
+                continue
+            manca = self._da_prendere(nota_id, rif_deb)
+            if manca is None:
+                continue
+            residuo = manca
+            if residuo == 0:                   # gia' preso tutto: mancava solo di scriverlo
+                self._segna_nota_saldata(nota_id)
+                self._debito_scrivi(nota_id, host_id, rif_deb, 0, valuta, "saldato")
+                esito["debiti_saldati"] += 1
                 continue
             idem = "carta:%s:%d" % (nota_id, residuo)
             try:
@@ -1183,8 +1331,8 @@ class FinancialController:
                                    causale="penale riscossa su carta off-session %s"
                                            % r.get("pi", ""), emittente=emittente)
                 # anche se il giornale rifiuta il doppione (replay), il debito va saldato
-                self._debito_scrivi(nota_id, host_id, rif_deb, 0, valuta, "saldato")
                 self._segna_nota_saldata(nota_id)
+                self._debito_scrivi(nota_id, host_id, rif_deb, 0, valuta, "saldato")
                 esito["incassati_cents"] += residuo
                 esito["debiti_saldati"] += 1
                 from fase101_stripe_connect import _importo_per_registro   # r2-bis
@@ -1262,6 +1410,8 @@ class FinancialController:
         if str(n.get("stato")) == "stornata":
             return {"nota_id": nid, "nc_id": None, "riscosso_cents": 0,
                     "restituito_in_da_pagare": 0, "gia_stornata": True}
+        if not self.ultima_quota_a_posto(payout):
+            return None                       # si restituirebbe una quota mai uscita (voce 466)
         rif = str(n["riferimento"])
         val = str(n["valuta"])
         imp = _cent(n["importo_cents"])
@@ -1283,16 +1433,7 @@ class FinancialController:
         self._debito_scrivi(nid, host_id, rif, 0, val, "stornato")
         # quanto era GIA' stato riscosso: verita' dal giornale (offset - storni della nota),
         # letto DOPO la NC: una compensazione arrivata prima e' contata, dopo non ne arrivano
-        riscosso = 0
-        for m in self.movimenti(rif):
-            ev = str(m.get("evento_id") or "")
-            if m.get("tipo") == "penale_offset" and ev.startswith("offset:%s:" % nid):
-                riscosso += int(m.get("importo_cents") or 0)
-            elif m.get("tipo") == "penale_incassata" and ev.startswith("carta:%s:" % nid):
-                riscosso += int(m.get("importo_cents") or 0)   # FB4: presa dalla carta
-            elif m.get("tipo") == "storno" and ev.startswith("storno-offset:%s:" % nid):
-                riscosso -= int(m.get("importo_cents") or 0)
-        riscosso = max(0, riscosso)
+        riscosso = self._gia_preso(nid, rif)
         restituito = 0
         if riscosso > 0 and payout is not None:
             try:

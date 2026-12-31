@@ -466,7 +466,13 @@ class TestIlBonificoRiguardaLaRegola(banco._BancoSoldiStruttura):
         self.sys.ritenuta.imposta(accesa, motivo="prova", chi="prova")
 
     def _debito(self, cents):
-        self.sys.finanza._debito_scrivi("ND-1", self.hid, "rif-vecchio", cents, "EUR", "aperto")
+        """Una penale vecchia rimasta tutta scoperta, con la sua nota: il debito si rifa' da li'."""
+        class _NessunBonifico:
+            def elenca(self, *a, **k):
+                return []
+        self.sys.finanza.processa_penale(riferimento="rif-vecchio", host_id=self.hid,
+                                         penale_cents=cents, valuta="EUR",
+                                         payout=_NessunBonifico())
 
     def _aperti(self):
         return [d["residuo_cents"] for d in self.sys.finanza.debiti_host(self.hid, stato="aperto")]

@@ -439,9 +439,12 @@ class TestUnContoCheNonSiLeggeNonPaga(_BancoDelFreno):
 
     def test_se_i_debiti_dell_host_non_si_leggono_il_bonifico_aspetta(self):
         """Pagare intero chi ci deve dei soldi vuol dire non riprenderli piu'."""
+        penale = self.sis.finanza.processa_penale(     # nessun bonifico da cui prenderla: resta debito
+            riferimento="un-altra", host_id=self.hid, penale_cents=5000, valuta="EUR",
+            payout=self.sis.payout)
+        self.assertEqual(5000, penale["residuo_cents"], "premessa: il debito e' aperto")
         rif = self._pronta()
         netto = int(self.sis.payout.info(rif)["minori"])
-        self.sis.finanza._debito_scrivi("ND-prova", self.hid, "un-altra", 5000, "EUR", "aperto")
         with mock.patch.object(self.sis.finanza, "debiti_host",
                                side_effect=sqlite3.OperationalError("database is locked")):
             self._aspetta(rif, "debiti_illeggibili")
@@ -1072,6 +1075,12 @@ class TestDalRapportoAiFermi(unittest.TestCase):
                 ("la garanzia col credito", online + [riga("sconto_commissione", 6)], 90, 96),
                 ("il credito non supera l'incasso", online + [riga("sconto_commissione", 30)],
                  90, 100),
+                ("il credito gia' tornato all'host non si paga anche in soldi",
+                 online + [riga("sconto_commissione", 6), riga("storno_sconto", 6)], 90, 90),
+                ("il credito tornato a meta'",
+                 online + [riga("sconto_commissione", 6), riga("storno_sconto", 2)], 90, 94),
+                ("il credito di una prenotazione stornata",
+                 online + [riga("sconto_commissione", 6), riga("storno_commissione", 4)], 90, 90),
                 ("tutto all'ospite", online, 0, 0),
                 ("senza una garanzia decisa", online, None, 100),
                 ("un rimborso si conta altrove", online + [riga("rimborso", 40)], 90, 90),

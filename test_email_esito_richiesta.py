@@ -14,6 +14,7 @@ import contextlib
 import json
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 
@@ -42,10 +43,12 @@ def tearDownModule():
 
 class EmailFinta:
     def __init__(self):
-        self.inviate = []
+        self.inviate, self.arrivo = [], threading.Condition()
 
     def invia(self, a, oggetto, corpo):
-        self.inviate.append((a, oggetto, corpo))
+        with self.arrivo:
+            self.inviate.append((a, oggetto, corpo))
+            self.arrivo.notify_all()
         return True
 
 
@@ -103,19 +106,24 @@ class TestEmailEsitoRichiesta(unittest.TestCase):
         _, q = self.g("POST", "/api/concierge/quote",
                       {"alloggio_id": slug, "check_in": "2026-09-10",
                        "check_out": "2026-09-12", "party": 2, "credito_token": buono})
+        prima = len(self.sis.email_provider.inviate)
         _, b = self.g("POST", "/api/concierge/book",
                       {"quote_token": q["quote_token"], "email": "cliente@er.it"})
+        if self.sis.pagamenti_pendenti.info(b["riferimento"])["stato"] == "in_attesa":
+            self._al_cliente(prima)     # «completa il pagamento»: in ritardo passerebbe per la prossima
         return b["riferimento"]
 
-    def _al_cliente(self, da=0):
-        # le email partono in thread daemon: piccola attesa attiva
-        for _ in range(40):
-            got = [e for e in self.sis.email_provider.inviate[da:]
-                   if e[0] == "cliente@er.it"]
-            if got:
-                return got
-            time.sleep(0.05)
-        return []
+    def _al_cliente(self, da=0, entro=30):
+        """Le email le manda un filo a parte: si aspetta il SEGNALE che una è arrivata, non un tempo
+        (voce 464). Il limite scade solo se non parte davvero."""
+        posta = self.sis.email_provider
+
+        def nuove():
+            return [e for e in posta.inviate[da:] if e[0] == "cliente@er.it"]
+        with posta.arrivo:
+            self.assertTrue(posta.arrivo.wait_for(nuove, timeout=entro),
+                            "al cliente nessuna email nuova in %s secondi" % entro)
+            return nuove()
 
     def _scadenza_passata(self, ref):
         pp = self.sis.pagamenti_pendenti
